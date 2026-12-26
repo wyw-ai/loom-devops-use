@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 from io import BytesIO
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -10,6 +11,7 @@ from zipfile import ZipFile
 
 from executor.jobs import drain
 from host import adapter, catalog
+from manager import fabric
 from manager.interaction import interact
 from manager.state import Store
 from providers import runtime
@@ -107,6 +109,34 @@ class SelfHosting(TestCase):
         self.assertEqual((result["actual"], result["recovery"]), (first["actual"], "restored"))
         self.assertEqual(self.requests[-3:], [("apply", self.two), ("apply", self.one),
                                               ("probe", self.one)])
+
+    def test_self_inventory_counts_only_fresh_matching_pairs(self):
+        dep = self.finish(catalog.claim(self.db, "v1"))["deployment"]
+        original = self.db.get("deployment", dep)
+        with patch.dict(os.environ, LOOM_CLUSTER_NODES=""):
+            self.assertEqual(self.call("inspect", deployment=dep)["running_replicas"], 1)
+        fabric.initialize(self.db)
+        with patch.dict(os.environ, LOOM_CLUSTER_NODES="a,b,c,d"):
+            self.assertEqual(self.call("inspect", deployment=dep)["running_replicas"], 0)
+            for table in ("members", "executor_members"):
+                for node in "abcdx":
+                    old = table == "executor_members" and node == "c"
+                    artifact = self.two if node == "b" or (node == "d" and table == "members") else self.one
+                    self.db.db.execute(
+                        f"INSERT INTO loom_devops.{table} VALUES (%s,%s,'test',%s,"
+                        "clock_timestamp() - %s * interval '1 second')",
+                        (self.db.site_id, node, artifact, 30 if old else 0))
+            brief, = [row for row in self.call("inspect")["items"] if row.get("deployment") == dep]
+            info = self.call("inspect", deployment=dep)
+            detail = self.call("inspect", deployment=dep, view="replicas")
+            for row in (brief, info, detail):
+                self.assertEqual((row["replicas"], row["running_replicas"]), (4, 2))
+            for row in (info, detail):
+                self.assertTrue(row["mixed_versions"])
+                self.assertEqual(row["switching_replicas"], 1)
+            self.assertEqual([item["status"] for item in detail["items"]],
+                             ["running", "running", "unavailable", "switching"])
+            self.assertEqual(self.db.get("deployment", dep), original)
 
     def test_register_only_fixed_packages_and_preserve_existing_config(self):
         path = self.db.path / "site.json"

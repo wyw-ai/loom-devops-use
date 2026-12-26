@@ -497,7 +497,7 @@ def _unit(
 
 
 def describe_units(db, site, deployment, result):
-    from manager.units import members
+    from manager.units import cluster_snapshot, members
 
     release = db.get("release", deployment.get("release_id"), False)
     slot = site["environments"].get(deployment.get("environment"), {}).get("slots", {}).get(deployment.get("name"), {})
@@ -509,8 +509,11 @@ def describe_units(db, site, deployment, result):
         result["services"] = services
     if versions:
         result["unit_versions"] = versions
-    # The scale target applies per unit. Count the inventory, including fixed
-    # members and the manager cluster, without probing hosts for every list row.
+    if snapshot := cluster_snapshot(db, site, deployment):
+        _, counts = snapshot
+        result.update(counts)
+        return
+    # A normal workload's scale target applies per unit, including fixed members.
     state = deployment.get("state")
     if state in ("stopped", "removed"):
         result["running_replicas"] = 0

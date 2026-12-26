@@ -213,6 +213,8 @@ DevOps OIApp 在未指定页大小时分别取 4 条目录、6 条候选、5 条
 
 用 `inspect(view="replicas", deployment=...)` 读取容量、成员和当前策略。控制集群按节点核对 Manager 和 Executor，业务进程按所属部署计数。通过 `options(intent="scale", deployment=...)` 选择允许的目标，`preview(ref=..., replicas=...)` 填目标总数。策略参数只使用候选允许的字段。发布或扩缩只确认一次，接管时沿用原操作号查询 `get_operation`，不得以重复提交代替查证。
 
+控制集群在目录、部署详情和副本视图中分别用 `replicas` 和 `running_replicas` 表示已登记节点数和已核实运行的节点对数。同一节点的 Manager 与 Executor 须在最近四秒内均有心跳且摘要一致才计入。未初始化心跳表或成员缺失时不推定就绪。部署详情和副本视图另给出 `switching_replicas`（两端在线但摘要不同的节点数）与 `mixed_versions`（在线节点对中仍存在不同摘要）。同一节点两个角色均已切到新版本即可计入运行数，不必等其他节点也切换。
+
 普通应用的副本目标与控制节点数分开。自更新预览返回 `strategy=owner_last`、`units`、节点数和观察期。自更新的每步需收到执行回执，再核对新一代 Manager、Executor 的摘要和心跳。查询操作的 `steps` 可以看到 `takeover`、任期、目标与 `pair_ready`。调度交接不另建 Release。
 
 ```json

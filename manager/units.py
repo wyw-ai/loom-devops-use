@@ -39,6 +39,40 @@ def members(site, dep, release):
                        member=name, config=conf, item=row)
 
 
+def cluster_snapshot(db, site, dep):
+    """Count verified pairs, not configured slots. Never probe a host on a read."""
+    if not (site.get("self_deployment_ref") == dep.get("deployment")
+            and dep.get("deployment") and os.getenv("LOOM_CLUSTER_NODES")):
+        return None
+    from manager import fabric
+    # A native site may be inspected before its control tables are initialized.
+    # Keep reads side-effect free and avoid aborting the caller's transaction.
+    initialized = db.db.execute("""
+        SELECT to_regclass('loom_devops.members') IS NOT NULL
+           AND to_regclass('loom_devops.executor_members') IS NOT NULL
+           AND to_regclass('loom_devops.coordinator') IS NOT NULL
+    """).fetchone()[0]
+    pairs = fabric.members(db) if initialized else [dict(node=n) for n in fabric.nodes()]
+    versions = set()
+    running = switching = 0
+    for pair in pairs:
+        manager, executor = pair.get("manager", {}), pair.get("executor", {})
+        if dep["state"] != "running":
+            pair["status"] = dep["state"]
+        elif not (manager.get("ready") and executor.get("ready")):
+            pair["status"] = "unavailable"
+        else:
+            versions.update((manager["artifact"], executor["artifact"]))
+            if manager["artifact"] != executor["artifact"]:
+                pair["status"] = "switching"
+                switching += 1
+            else:
+                pair["status"] = "running"
+                running += 1
+    return pairs, dict(replicas=len(pairs), running_replicas=running,
+                       switching_replicas=switching, mixed_versions=len(versions) > 1)
+
+
 def inventory(db, site, grant, key):
     dep = db.get("deployment", label(key))
     grant.check("status", dep)
@@ -68,14 +102,15 @@ def inventory(db, site, grant, key):
     from manager.rollout import profile
     slot = slot_for(site, dep)
     result = dict(deployment=key, items=items, max_replicas=slot.get("max_replicas"))
-    if key == site.get("self_deployment_ref") and os.getenv("LOOM_CLUSTER_NODES"):
-        from manager import fabric
-        result.update(runtime="cluster", cluster=fabric.members(db))
+    if snapshot := cluster_snapshot(db, site, dep):
+        pairs, counts = snapshot
+        result.update(runtime="cluster", cluster=pairs, **counts)
+        statuses = {pair["node"]: pair["status"] for pair in pairs}
         for item in items:
-            pair = next(p for p in result["cluster"] if p["node"] == item["replica"])
-            if not all(pair.get(k, {}).get("ready") for k in ("manager", "executor")):
+            status = statuses[item["replica"]]
+            if status == "unavailable":
                 item.update(status="unavailable", health="unhealthy")
-            elif pair["manager"]["artifact"] != pair["executor"]["artifact"]:
+            elif status == "switching":
                 item.update(status="switching", health="unknown")
     elif config := profile(slot):
         result.update(config, rolling=dep.get("rolling", config["defaults"]))
