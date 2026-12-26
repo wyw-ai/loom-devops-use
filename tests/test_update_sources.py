@@ -73,6 +73,24 @@ class SourceUpdates(TestCase):
         self.assertEqual(history["items"][0]["origin"]["sha256"],self.item["sha256"])
         self.assertEqual(self.inspect()["update_state"],"unavailable")
 
+    def test_directory_does_not_inline_full_provenance(self):
+        from manager.interaction import directory_entry, public_names
+        row = dict(kind="deployment", project="demo", deployment=self.dep,
+                   domains=["one","two","three"], running_replicas=2,
+                   origin=self.item, routes=[{"data":"z"*9000}], units=["s"]*200)
+        small = directory_entry(row)
+        self.assertEqual(small,dict(kind="deployment",application="demo", deployment=self.dep,
+                         domains=["one","two"],domain_count=3,running_replicas=2))
+        t=self.t
+        self.inspect()
+        listing=t.ask("interaction.inspect",{})["items"]
+        self.assertFalse(any("origin" in x or "update_source" in x for x in listing))
+        self.assertEqual(t.ask("interaction.inspect",dict(application="demo"))["update_source"]["repository"],self.repo)
+        op=dict(operation_id="op-release",action="publish",deployment=self.dep)
+        self.assertEqual(public_names(dict(op,status="running"))["next"], "get_operation")
+        self.assertEqual(public_names(dict(op,status="succeeded"))["next"], "inspect")
+        self.assertNotIn("next",public_names(dict(op,status="failed")))
+
     def test_stale_or_corrupt_cannot_substitute(self):
         i=self.inspect()
         self.deliver(2)

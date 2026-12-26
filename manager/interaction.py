@@ -154,16 +154,40 @@ def public_names(row):
     if out.get("deployed") is False and out.get("release_id"):
         out.update(next="await_digest_approval",
                    hint="仅构建完成。待制品获批后用 options(intent=reuse) 选择此 release_id 和原位置，再预览。")
+    if out.get("operation_id") and out.get("action") == "publish":
+        if out.get("status") in ("queued", "running"):
+            out.update(next="get_operation",
+                       hint="滚动发布会等待副本交接。继续用原 operation_id 查询，不需日志或重复提交。")
+        elif out.get("status") == "succeeded" and out.get("deployment") and out.get("deployed") is not False:
+            out.update(next="inspect",
+                       hint="用 inspect(deployment=部署标识) 查看运行详情，核对 Release、来源和健康。")
     if out.get("kind") == "project":
         out["kind"] = "application"
     return out
+
+
+# Directory entries locate a deployment. Full receipts and routes belong to the
+# detail views, which remain accessible without a separate note-reading tool.
+DIRECTORY_FIELDS = frozenset("""
+    kind application environment deployment name display_name state health
+    version release_id replicas running_replicas ingress_status infrastructure
+""".split())
+
+
+def directory_entry(row):
+    entry = {k: v for k, v in public_names(row).items() if k in DIRECTORY_FIELDS}
+    if row.get("domains"):
+        entry["domains"] = row["domains"][:2]
+        if len(row["domains"]) > 2:
+            entry["domain_count"] = len(row["domains"])
+    return entry
 
 
 def observe(db, actor, action, args):
     args = args.copy()
     if action == "inspect" and args.keys() <= {"query", "limit", "cursor"}:
         page = api.call(db, actor, "discover", args)
-        page["items"] = [public_names(r) for r in page["items"]]
+        page["items"] = [directory_entry(r) for r in page["items"]]
         return page
     target = {k: args.pop(k) for k in ("application", "environment", "deployment") if k in args}
     require(len(target) == 1, "bad_target")
