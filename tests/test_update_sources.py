@@ -47,6 +47,37 @@ class SourceUpdates(TestCase):
     def inspect(self):
         return self.t.ask("interaction.inspect",dict(self.t.target,updates=True))
 
+    def test_stateful_main_release_checks_both_sides(self):
+        from manager.plan import compatible_data
+        t = self.t
+        t.slot.pop("compatible")
+        reviewed = self.s["revisions"]["one"]["digest"]
+        t.slot["data_contract"] = dict(source="source", artifact="version", repository=self.repo,
+                                       reviewed={"one": reviewed}, revision="a"*40)
+        t.write()
+        self.item["dependencies"] = {"data-contract": "a"*40}
+        (self.home/"1"/"receipt-1.json").write_text(json.dumps(self.item))
+        info = self.inspect()
+        option, = t.ask("interaction.options", dict(intent="update", **t.target))["items"]
+        plan = t.ask("interaction.preview", dict(ref=option["ref"], revision=info["candidate"]))
+        self.assertIn("plan_ref", plan)
+        t.ask("interaction.apply", dict(plan_ref=plan["plan_ref"], confirm=True))
+        drain(t.db)
+        self.assertEqual(self.inspect()["update_state"], "current")
+        old = dict(source="source", revision="one", digest=reviewed)
+        new = dict(source="source", revision="new", origin=info["candidate_origin"])
+        self.assertTrue(compatible_data(t.slot, new, old))
+        self.assertTrue(compatible_data(t.slot, new, new))
+        self.assertFalse(compatible_data(t.slot, new, dict(old, digest="b"*64)))
+        self.assertFalse(compatible_data(t.slot, dict(old, source="other"), new))
+        for change in (dict(dependencies={}), dict(dependencies={"data-contract": "b"*40}),
+                       dict(ref="dev"), dict(repository="other"), dict(artifact="other"),
+                       dict(verified=False), dict(run_id=None)):
+            bad = dict(new, origin=dict(new["origin"], **change))
+            self.assertFalse(compatible_data(t.slot, new, bad))
+            self.assertFalse(compatible_data(t.slot, bad, new))
+        self.assertFalse(compatible_data(dict(compatible=True, data_contract={}), new, old))
+
     def test_import_publish_and_origin_survive_source_change(self):
         t=self.t
         self.assertNotIn(str(self.home),str(t.ask("interaction.inspect",dict(application="demo"))))

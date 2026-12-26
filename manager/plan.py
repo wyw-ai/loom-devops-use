@@ -1,9 +1,40 @@
 """Build the same immutable proposal for preview, acceptance and the first executor step."""
 
+import re
+
 from manager import ingress, routing, resources
 from manager.state import now
 from providers.runtime import config_for, resolve, root_for
 from sdk.contract import Refusal, digest, new, require
+
+
+def compatible_data(slot, previous, candidate):
+    """Only bridge exact reviewed snapshots or matching main CI contracts, in either direction."""
+    if "data_contract" not in slot:
+        return slot.get("compatible") is True
+    policy = slot["data_contract"]
+    if not isinstance(policy, dict) or not all(
+        isinstance(policy.get(k), str) and policy[k] for k in ("source", "repository", "artifact", "revision")
+    ) or not re.fullmatch("[a-f0-9]{40}", policy["revision"]):
+        return False
+
+    def approved(row):
+        if not row or row.get("source") != policy["source"]:
+            return False
+        reviewed = policy.get("reviewed", {})
+        if (isinstance(reviewed, dict) and isinstance(row.get("digest"), str)
+                and re.fullmatch("[a-f0-9]{64}", row["digest"])
+                and reviewed.get(row["revision"]) == row["digest"]):
+            return True
+        proof = row.get("origin")
+        return (isinstance(proof, dict) and proof.get("verified") is True
+                and proof.get("kind") == "github_release" and proof.get("ref") == "main"
+                and all(proof.get(k) == policy[k] for k in ("repository", "artifact"))
+                and type(proof.get("run_id")) is int and proof["run_id"] > 0
+                and isinstance(proof.get("dependencies"), dict)
+                and proof["dependencies"].get("data-contract") == policy["revision"])
+
+    return approved(previous) and approved(candidate)
 
 
 def deployment_ref(environment, name):
@@ -218,10 +249,10 @@ def proposal(db, site, grant, action, args, *, project_record=None):
             )
             if any(b["mode"] == "dedicated" for b in selected.values()):
                 require(slot.get("sandbox"), "sandbox_unavailable")
-            if slot.get("data") and dep["state"] != "new":
-                require(slot.get("compatible") is True, "migration_review_required")
             if existing:
                 previous = db.get("release", dep["release_id"])
+                if slot.get("data") and dep["state"] != "new":
+                    require(compatible_data(slot, previous, candidate), "migration_review_required")
                 require(
                     spec["sequence"] == previous["spec"]["sequence"],
                     "topology_change_requires_handoff",

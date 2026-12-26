@@ -93,6 +93,7 @@ Object.assign(errorText,{
   quota_exceeded:'资源配额不足，请核对环境容量、已有分配和保留记录。',
   binding_denied:'没有使用此资源的权限，请核对环境授权。',
   allocation_review_required:'资源分配记录与当前配置不符，请管理员确认资源归属。',
+  migration_review_required:'当前版本或候选缺少已核准的数据兼容证明。请管理员核对数据格式、备份和回滚方案后再发布。',
   binding_change_requires_handoff:'本次变更会替换已绑定资源，请先让管理员确认迁移方案。',
   binding_delivery_unsupported:'当前运行方式不支持向此组件交付分配的资源。',
   invalid_allocation_provider:'资源提供方配置不完整，请联系管理员。',
