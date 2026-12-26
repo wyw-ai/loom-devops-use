@@ -73,6 +73,16 @@ def distribution_result(data):
     return result
 
 
+def host_request(name, args):
+    if name == "options":
+        return args.get("area") == "system" or args.get("intent") in ("initialize", "adopt_system")
+    if name in ("inspect", "history"):
+        return args.get("view") in ("system", "inventory")
+    fields = {"preview": ["ref"], "apply": ["plan_ref"], "get_operation": ["operation_id", "plan_ref"]}
+    return any(str(args.get(key, "")).startswith(("host-choice-", "host-plan-", "host-op-"))
+               for key in fields.get(name, []))
+
+
 def invoke(config, frame):
     ctx = frame["context"]
     ref = ctx["instance_ref"]
@@ -86,7 +96,11 @@ def invoke(config, frame):
         if identity == g["identity"] and ref == g["instance_ref"]
         and isinstance(g["actions"], list) and name in g["actions"]
     ]
-    path = Path(grant["grant_file"])
+    system = host_request(name, frame["input"])
+    if system and not (config.get("host_port") and grant.get("host_grant_file")):
+        return dict(state="blocked", code="host_not_connected", next="stop",
+                    hint="请设备管理员连接 DevOps 宿主并授权系统操作。未配置宿主不代表没有部署。")
+    path = Path(grant["host_grant_file" if system else "grant_file"])
     if not path.is_absolute() or path.is_symlink():
         raise ValueError()
     token = path.read_text(encoding="utf8").strip()
@@ -95,7 +109,7 @@ def invoke(config, frame):
         input=distribution_input(name, frame["input"]),
         request_id=ctx.get("idempotency_key") or frame["call_id"],
     )
-    url = "http://127.0.0.1:%d/v1/call" % int(config["port"])
+    url = "http://127.0.0.1:%d/v1/call" % int(config["host_port" if system else "port"])
     request = urllib.request.Request(
         url,
         json.dumps(body).encode(),

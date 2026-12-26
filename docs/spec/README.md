@@ -4,6 +4,7 @@
 
 | 要解决的问题 | 阅读位置 |
 | --- | --- |
+| 如何通过已有运维能力只读接入旧版，再接管 DevOps 或首次初始化 | [首次准备与交接](../host-management.md#handoff) · [验收条件](goals/acceptance.md#system-lifecycle) · [管理归属和执行权](architecture/deployment.md#system-lifecycle) · [宿主操作](reference/actions.md#system-lifecycle) |
 | 怎样把 OIApp 及受影响的 Bundle 一起发布到 Registry，保持设备不变 | [分发验收](goals/acceptance.md#distribution) · [批次与依赖归属](architecture/deployment.md#distribution) · [Agent 操作](reference/actions.md#distribution) · [站点与 CI](../registry.md#setup) |
 | 同一仓库如何交付多个服务，如何从主干构建更新指定部署 | [站点接入与制品清单](../update-sources.md#server-ci) · [交付与发布分工](architecture/deployment.md#sources) · [检查结果与更新步骤](reference/actions.md#updates) · [来源与更新验收](goals/acceptance.md#updates) |
 | 已有 Caddy、Nginx 如何登记、接管和归还 | [网关归属验收](goals/ingress.md#ownership) · [网关分工](architecture/ingress.md) · [交互契约](reference/ingress.md#gateway) |

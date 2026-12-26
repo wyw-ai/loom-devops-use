@@ -4,6 +4,8 @@ Loom DevOps 的目标是让人和 Agent 用同一套发布记录管理普通应�
 
 ## 第一次启动
 
+**从 OIS 发现或接管已有部署**请先看[首次准备与交接](docs/host-management.md#handoff)。优先复用已发布的实例。设备安装通道不可用时，管理员可通过目标已有的运维能力委托首次准备。从核验过的宿主包执行 `python -I -B host/prepare.py /srv/devops-control/request.json` 只读预览。身份和运行情况不明时不能直接创建新实例。
+
 **Docker 常驻部署**使用 `docker compose up -d --build --wait`，随后通过 DevOps 发布 DevOps 自己。双副本站点使用 `docker compose -f compose.cluster.yaml -p loom-cluster up -d --build --wait`。见[首次安装与不停机更新](docs/self-host.md)。用 `python cluster_compose.py 3 -o compose.three.yaml` 生成三组管理和执行节点，启动时将 `-f` 指向新文件。见 [N 副本接管与故障演练](docs/self-host.md#cluster)及[事件与多主机部署边界](docs/spec/architecture/distributed.md)。
 
 **本机快速体验**可在仓库根目录用普通用户运行下面一条命令。需要 Python 3.10+、venv、pip 和首次下载依赖所需的网络。

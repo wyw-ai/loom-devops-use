@@ -61,18 +61,18 @@ def initialize(db):
         db.db.execute(SCHEMA)
 
 
-def nodes():
-    values = os.environ["LOOM_CLUSTER_NODES"].split(",")
+def nodes(*, configured=None):
+    values = os.environ["LOOM_CLUSTER_NODES"].split(",") if configured is None else configured
     require(2 <= len(values) <= 32 and len(values) == len(set(values))
             and all(re.fullmatch(r"[a-z][a-z0-9-]{0,39}", v) for v in values), "bad_cluster")
     return values
 
 
-def executor_pool(env):
+def executor_pool(env, *, configured=None):
     """The operator alone binds executors with equivalent access to the target."""
     pool = env.get("executors", [env.get("executor")])
     require(isinstance(pool, list) and pool and all(isinstance(n, str) for n in pool)
-            and len(pool) == len(set(pool)) and set(pool) <= set(nodes())
+            and len(pool) == len(set(pool)) and set(pool) <= set(nodes(configured=configured))
             and not ("executors" in env and "executor" in env), "executor_binding_required")
     return pool
 
@@ -84,9 +84,9 @@ def live_executors(db, pool):
     return {row[0] for row in rows}
 
 
-def members(db):
+def members(db, *, configured=None):
     """Return only node identities, health and digests, never local addresses."""
-    result = {node: dict(node=node) for node in nodes()}
+    result = {node: dict(node=node) for node in nodes(configured=configured)}
     for role, table in (("manager", "members"), ("executor", "executor_members")):
         for node, artifact, alive in db.db.execute(
             f"SELECT node,artifact,seen_at>clock_timestamp()-interval '4 seconds' "

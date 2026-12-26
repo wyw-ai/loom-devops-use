@@ -1,0 +1,156 @@
+# 发现、接管和首次初始化
+
+一个 DevOps 实例对应一套受托管理范围。应用与环境仍分别管理，管理器使用自己的应用、部署和 Release。首次识别、备份、交接和操作记录由独立宿主处理。管理器退出期间可以继续查询交接状态。
+
+## 从 OIS 接入
+
+在 RA 的连接配置中填写 OIS 地址，按该 OIS 的授权流程选择已发布的 DevOps 实例。凭据只交给连接配置。先看已有实例，再看设备管理方是否已经委托指定发布者和目标设备的安装权限。普通消费授权不能代替软件安装或宿主操作权限。如果只有其他应用，不要批准无关实例，不要借用工作区或 SSH。由设备所有者发布已有实例，或完成以下一次性准备。
+
+1. 从经确认的发布渠道核实具体提交和三个摘要。CI 的 `bootstrap.json` 指向设备 Bundle，`devops-host-linux-amd64.zip` 交付独立的 Linux 宿主，`dist/manager.zip` 是可滚动更新的管理器。检查 `bootstrap-SHA256SUMS` 和归档内 `host-release.json`。同源校验文件只能检出损坏，受托清单的钉扎摘要应由独立可信渠道给出。
+2. 在目标 OIC 配置 [设备基础源和受托安装](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/cli.md#bootstrap)。无 Registry 时也可使用这份清单。设备需具备 Python 运行时。只给相应调用者授权目标应用和必要动作。RA 按已授权的 Host 和发布者发现、安装并刷新，成功的安装回执只证明工具已经发布。
+3. 在目标 Linux 宿主上，先由设备管理员独立核对宿主 ZIP 的 SHA-256，再解压到单独空目录。归档本身、虚拟环境、配置和运行数据都放在解压目录外。用安装了 requirements.txt 依赖的 Python 执行以下命令。宿主和 OIApp Worker 分开运行，Worker 无需 Docker 权限。
+
+<a id="handoff"></a>
+## 已有主机操作能力时的首次准备与交接
+
+在目标 OIS 上先查现成的 DevOps 及设备安装通道。若两者均不可用，仍可由管理员通过已有 Shell 等运维应用委托以下准备。管理员只需开放目标实例的发现和申请，使用者无需提供工具名。没有该权限时，保留原有业务和运行状态，说明需要设备所有者完成哪一步。
+
+1. 明确目标连接、主机和既有部署。按环境范围检查运行版本、入口和旧管理器归属。若只找到候选包或历史发布记录，运行版本仍待核实。
+2. 确认宿主归档来源、独立摘要及本机授权文件已就绪。由本机按下节步骤预览、审批、准备并发布 OIApp。不要将连接令牌、私有配置、命令历史或数据库内容返给模型。审批拒绝后遵守给出的操作边界。
+3. 按[实例发布与授权](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/cli.md#local-publication)核对注册及原配对的可见性。管理员按实际需要批准增量授权，旧版 OIS 需要重新配对。刷新目录，确认当前 Agent 可申请或使用目标实例。已有实例缺少权限时不重复安装。
+4. 使用 DevOps 的 `inspect` 核对管理范围和授予的业务权限。按[审批和回执](#receipt)完成接管，再由其自身的部署执行更新和复核。没有新版本时如实返回已是最新。无法证明首次交接可维持业务连续性时，保留现状和预览结果，不切换入口或停止原管理器。
+
+<a id="prepare"></a>
+## 本机准备入口
+
+既有管理器可先只读接入。准备机上能读取原状态目录，服务管理器注入原 LOOM_DEVOPS_DATABASE_URL 及已批准的 actor 对应环境变量。该变量须与本机专用 Manager 授权文件一致。只读时不填 project 就不访问 Docker。管理器离线仍可按原身份查看数据库台账，健康状态为未核实。无法核对身份时停止，不能另建空库替代。
+
+对已批准的消费配对，在相同的目标 OIC 上查预期身份。按此设备实际配置替换连接、实例和授权编号。不要用 OIS token 替代 grant-id。
+
+```sh
+oic --config "$OIC_CONFIG" app publication loom-devops --package loom-devops --connection default --grant-id "$GRANT_ID"
+```
+
+将输出的 instance_ref、expected_identity 分别填入下例 access 的 instance_ref、identity。先核对该实例在 OIS 的实际授权。宿主请求、策略和凭据用绝对路径，放在服务账号持有的 0700 专用目录，文件权限 0600。以下为 `/srv/devops-control/request.json` 的只读示例。
+
+```json
+{
+  "version": 1,
+  "archive": "/srv/kits/devops-host-linux-amd64.zip",
+  "sha256": "<经独立核验的宿主 ZIP 摘要>",
+  "host_port": 18894,
+  "access": {
+    "instance_ref": "<实例引用>",
+    "identity": "<OIC 对该配对的预期身份>",
+    "actions": ["inspect", "history"]
+  },
+  "target": {
+    "mode": "adopt",
+    "site": "/srv/old-devops/state",
+    "actor": "<已授权的原有管理主体>",
+    "port": 8850,
+    "agent_grant_file": "/srv/devops-control/manager.token"
+  }
+}
+```
+
+从已核验的解压目录预览。核对 commit、manager_sha256、host_actions 和 handoff。确认后用输出的 fingerprint 准备文件并在本机回环启动稳定宿主。
+
+```sh
+REQUEST=/srv/devops-control/request.json
+python -I -B host/prepare.py "$REQUEST"
+python -I -B host/prepare.py "$REQUEST" --apply "$FINGERPRINT" --serve
+```
+
+此处的 `--apply` 只创建同级 prepared 目录。目录内含 policy.json、oiapp.json、独立宿主凭据及配置核对记录。不会启动 Compose、停止旧端或修改既有授权。移除 `--serve` 可只生成文件。后续用 `python -I -B host/prepare.py "$REQUEST" --serve` 在前台重启，沿用同一操作日志。不要在运行中覆盖 prepared。只读转接管应由管理员在独立目录重新预览，先停止旧的只读宿主适配器再切换，保留旧材料。每个管理范围仅运行一个写入进程。
+
+在已授权的 OIC 上，首次建立新实例可用下列固定安装入口。现有实例先核对版本、权限和原配置，不重复创建或覆盖已有调用者。新宿主与基础 Bundle 内的应用清单和 Worker 字节一致。接入后再核对 OIS 发布状态及允许的动作。
+
+```sh
+oic --config "$OIC_CONFIG" install "$PWD/app/app.yaml" --run --name loom-devops --input @/srv/devops-control/prepared/oiapp.json --dry-run
+# 核准预览的应用包摘要后再执行，APP_SHA256 与宿主 ZIP 摘要分别核对。
+oic --config "$OIC_CONFIG" install "$PWD/app/app.yaml" --run --name loom-devops --input @/srv/devops-control/prepared/oiapp.json --sha256 "$APP_SHA256"
+oic --config "$OIC_CONFIG" app publication loom-devops --connection default --grant-id "$GRANT_ID"
+```
+
+核对 published、registered、instance_ref 和 expected_identity 后，先从原配对刷新目录。若普通实例已发布但原配对看不到，管理员可在 [OIS 增量授权流程](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/cli.md#local-publication)核对主体、实例和动作。仅将前一步的 scope 对象保存为 scope.json。授予新实例不会替代应用自身的 allowed_callers 约束。
+
+```sh
+ois --config "$OIS_CONFIG" extend-grant "$GRANT_ID" --input @scope.json --dry-run
+# 仅在授权管理员批准同一主体和动作范围后，使用该次预览返回的修订。
+ois --config "$OIS_CONFIG" extend-grant "$GRANT_ID" --input @scope.json --revision "$REVIEWED_REVISION"
+```
+
+让原调用方刷新目录，按新实例的实际来源调用 `inspect(view="system")` 和 `inspect(view="inventory")`。若宿主尚未连接、身份不匹配或返回不明，保留原组件并排查，不换另一个授权主体重试。
+
+### 准备可审批的接管或初始化
+
+在新的请求中为 access 增加 intent，已有系统填 adopt_system，空系统填 initialize。actions 至少包含 inspect、options、preview、apply、get_operation。宿主只开放选中的系统操作，管理器按原有权限校验日常操作。准备入口不提供免审批选项。
+
+- 旧版接管在只读 target 上补充下例的 project、container、ports、home、bindings。核准额外挂载后再逐项写 mounts。actor 未获自管目标范围时返回 self_grant_required。若确实允许该主体管理管理器自身，管理员可在 target 显式设置 register_self_for 为同一 actor，接管获批后仅补入自身项目、来源、环境和部署范围。原主体仍须具备相应操作与审批权限。
+- 空系统用独立 target，包含 mode、project、empty_project、port、pg_image、redis_image、agent_grant_file。该授权文件提前由本机管理员准备。PG 和 Redis 镜像必须已在本地并按实际镜像 ID 指定。禁止沿用旧状态路径。
+- 上述两种变更均要求授权使用本地 Linux amd64 Docker。首次初始化还需 Compose。预览返回 build_required 时，可用 `python -I -B host/prepare.py "$REQUEST" --build "$FINGERPRINT"` 构建固定的 Dockerfile.cluster，核对输出的镜像 ID 后写入 target.runtime_image，再次预览。构建要求基础镜像与依赖源或缓存可用。已有独立核准的本地镜像时可直接指定其 sha256 ID。构建不启动容器集群。
+- 管理器 ZIP、版本和来源自动来自核准的交付。默认上游为该仓库 main 的 GitHub Release，亦可指定同仓库、同分支、同制品的受信 CI inbox。接管前再次核实实际制品。分支已前进且内容改变时需要重新准备对应交付。handoff 中的缺项必须在业务操作前补齐，准备完成不代表已完成接管。
+
+### 手动策略及授权边界
+
+已经维护独立策略的管理员可直接从解压目录执行 `python -B -m host.lifecycle /srv/devops-control/policy.json`。自动准备的场景使用 `/srv/devops-control/prepared/policy.json`。定期备份策略目录、操作日志及恢复材料。
+
+以下为策略结构示意，尖括号内容由本机管理员替换。未授予写入意图时只读。不要把示例中的名称当作真实归属证据。若原主体缺少自管范围，手动策略同样要求管理员显式设置 target.register_self_for。
+
+```json
+{
+  "version": 1,
+  "port": 18894,
+  "callers": {
+    "operator": {
+      "token_file": "/srv/devops-control/operator.token",
+      "actions": ["inspect","options","preview","apply","get_operation","history"],
+      "intents": ["adopt_system"]
+    }
+  },
+  "target": {
+    "mode": "adopt",
+    "project": "<已核验的 Compose 项目>",
+    "service": "manager",
+    "container": "<单个现役管理器名称>",
+    "port": 8850,
+    "ports": [8851,8852],
+    "nodes": ["a","b"],
+    "site": "/srv/old-devops/state",
+    "home": "/srv/devops-pairs",
+    "actor": "<已有的管理主体>",
+    "bindings": {"production":"a,b"},
+    "mounts": [],
+    "runtime_image": "sha256:<本地镜像摘要>",
+    "package": "/opt/loom/dist/manager.zip",
+    "version": "<版本>",
+    "sha256": "<manager.zip 摘要>",
+    "upstream": {
+      "kind":"github_release","repository":"https://github.com/wyw-ai/loom-devops-use",
+      "ref":"main","manager":true,"artifact":"manager.zip"
+    },
+    "allow_management_pause": false
+  }
+}
+```
+
+- 旧系统必须是单个使用宿主网络的 Compose 管理器，有既存 PostgreSQL 身份、同路径绑定的状态目录、明确的管理端口和逐项核准的额外挂载。每个已有环境都要给出执行节点归属。注入 LOOM_DEVOPS_DATABASE_URL、LOOM_RESTORE_DATABASE_URL、LOOM_BUS_REDIS 和原有授权配置要求的环境变量。只备份本身份记录，保留旧容器和原配置。首次交接固定端口会短暂停止管理服务，默认阻断。只有已安排管理窗口且业务独立时，才能在宿主策略启用 allow_management_pause。
+- 恢复演练使用 `LOOM_RESTORE_DATABASE_URL` 指向独立空库，例如 `devops_rehearsal`。它的数据库名必须与备份来源不同，即使在不同主机或端口上也一样。目标已存在 `loom_devops` schema 时同样会报 `empty_restore_database_required`。遇到此错误请另选空库，保留原库。演练事务最终回滚。
+- 空环境首次安装使用 mode 为 initialize 的独立策略，指定新 project、empty_project 为 true、port、version、sha256、upstream、runtime_image、pg_image 和 redis_image。三个镜像使用已核验的本机 sha256 ID。agent_grant_file 指向本机专用的 Manager 凭据文件，与 OIApp 的 grant_file 一致。使用独立随机值，长度 32 到 256，只使用字母、数字、短横线和下划线，不得与宿主或 OIS 共用。不要指定旧状态路径或容器。调用者意图改为 initialize。项目、卷、网络或端口冲突时停止。已有系统身份损坏或查不到时不能自行转换成空环境。
+- OIApp 的本机配置使用 port 和 host_port 分别指向 Manager 和独立宿主。在 allowed_callers 中逐项绑定 identity、instance_ref、actions、grant_file 和 host_grant_file。两个文件分别引用 Manager 的凭据和该调用者独有的宿主凭据。设备安装授权、宿主操作授权、日常发布授权分别校验。凭据、数据库地址、命令和挂载路径不得进入模型参数。
+
+<a id="receipt"></a>
+## 从预览到回执
+
+在 [八个 Action](spec/reference/actions.md#system-lifecycle) 中先观察，再取候选。核对变更目标和影响后，管理员在宿主上对同一 plan_ref 先执行 review，再决定是否 approve。
+
+```sh
+POLICY=/srv/devops-control/prepared/policy.json
+python -B -m host.lifecycle "$POLICY" review "$PLAN"
+python -B -m host.lifecycle "$POLICY" approve "$PLAN"
+```
+
+审批本身不会启动变更。调用者在十分钟内重新查询计划，获准后提交同一个 plan_ref。明确授予无人值守权限时，可在调用者的 preapproved 中逐项列出已允许的意图。预检条件、凭据或现场变化时旧批准失效。提交超时沿原引用查进度，不能换计划盲重试。操作达到 unknown 后，人工核对宿主交接日志、执行权、入口与数据库事实，不能自动重放或擅自恢复旧写入者。
+
+接管完成后，用 self_deployment 按[真实来源与版本](update-sources.md)检查新提交。通过常规发布与回滚更新管理器。稳定宿主、数据库大版本和业务应用各自独立更新。查看 [多副本运行说明](self-host.md#cluster)。

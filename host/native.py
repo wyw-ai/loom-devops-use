@@ -41,9 +41,9 @@ def register(home, version, artifact, *, site):
         save(path, config)
 
 
-def prepare(db, home, actor, bindings):
-    """Explicit adoption. The operator supplies the existing host-to-executor map."""
-    nodes = fabric.nodes()
+def prepare(db, home, actor, bindings, *, configured=None):
+    """Read-only check shared by preview and commit. Never create a new store here."""
+    nodes = fabric.nodes(configured=configured)
     site = db.base_site()
     envs = site["environments"]
     require(not (home / "cluster.json").exists() and not (home / "enabled").exists()
@@ -53,16 +53,19 @@ def prepare(db, home, actor, bindings):
     require("devops" not in site["sources"] and "local" not in envs
             and not any(src["project"] == APPLICATION for src in site["sources"].values()),
             "self_slot_conflict")
-    require(actor in site["grants"], "unknown_actor")
+    require(actor in site["grants"] and actor != "@local", "unknown_actor")
+    require(not site.get("self_deployment_ref"), "already_managed")
+    require(not site.get("iterations") and not db.all("iteration_slot"),
+            "legacy_iteration_review_required")
     for name, grant in site["grants"].items():
         if name != actor:
             require(not {"*", APPLICATION}.intersection(grant.get("projects", ())),
                     "self_grant_conflict")
     for name, node in bindings.items():
         env = envs[name]
-        pool = fabric.executor_pool({"executors": node.split(",")})
+        pool = fabric.executor_pool({"executors": node.split(",")}, configured=nodes)
         if "executor" in env or "executors" in env:
-            require(fabric.executor_pool(env) == pool, "executor_conflict")
+            require(fabric.executor_pool(env, configured=nodes) == pool, "executor_conflict")
         require(not any(s.get("monitor") for s in env.get("slots", {}).values()),
                 "legacy_monitor_review_required")
         if "executors" not in env and len(pool) == 1:
@@ -90,6 +93,57 @@ def database(home):
     return Store(site)
 
 
+def serve_feeds(site, home):
+    """Dedicated importer for a host-owned socket, separate from the Managers."""
+    import socketserver
+    from host.feeds import Handler
+    path = home / "feeds.sock"
+    require(read(site / "site.json").get("source_socket") == str(path), "source_socket_changed")
+    with lock(home / ".feeds.lock"):
+        if path.is_socket() and not path.is_symlink():
+            path.unlink()
+        with socketserver.UnixStreamServer(str(path), Handler) as server:
+            server.site, server.home = site, home
+            server.serve_forever()
+
+
+def stage_adoption(db, home, args, data):
+    """Use the same checks and immutable package for rehearsal and live registration."""
+    site, key, nodes = db.path, str(db.site_id), fabric.nodes()
+    actor, version = args[1:3]
+    label(version)
+    main.validate_archive(data)
+    artifact = hashlib.sha256(data).hexdigest()
+    bindings = dict(item.split("=", 1) for item in args[3:])
+    with lock(home / ".setup.lock"), db.atomic():
+        require(len(bindings) == len(args[3:]) and (home / "bus.token").is_file(),
+                "invalid_bootstrap")
+        config = prepare(db, home, actor, bindings)
+        if args[0] == "adopt-with-feed":
+            from host.adoption import check_upstream
+            upstream = read(home / "upstream.json")
+            check_upstream(upstream)
+            require(not config.get("source_socket"), "source_socket_conflict")
+            config["sources"]["devops"]["upstream"] = upstream
+            config["source_socket"] = str(home / "feeds.sock")
+        fabric.initialize(db)
+        for node in nodes:
+            (home / node).mkdir(mode=0o700)
+        def install(root, revision, sha):
+            src = config["sources"]["devops"]
+            src["revisions"][revision] = catalog._source_tree(root, sha, APPLICATION)
+            if args[0] == "adopt-with-feed":
+                provenance = read(home / "origin.json")
+                require(provenance["origin"]["sha256"] == sha, "source_changed")
+                src["revisions"][revision].update(provenance)
+            src["current"] = revision
+        main.stage(home, version, artifact, data, install=install)
+        save(home / "cluster.json", dict(site=key, initial=artifact, nodes=nodes,
+                                        actor=actor, version=version))
+        save(site / "site.json", config)
+    return dict(site=key, artifact=artifact, state="staged")
+
+
 def run(args):
     os.umask(0o077)
     if args == ["edge"]:
@@ -104,31 +158,12 @@ def run(args):
     with closing(database(home)) as db:
         site = db.path
         key = str(db.site_id)
-        if len(args) >= 4 and args[0] == "adopt":
-            actor, version = args[1:3]
-            label(version)
-            data = sys.stdin.buffer.read(main.LIMIT + 1)
-            main.validate_archive(data)
-            artifact = hashlib.sha256(data).hexdigest()
-            bindings = dict(item.split("=", 1) for item in args[3:])
-            with lock(home / ".setup.lock"), db.atomic():
-                require(len(bindings) == len(args[3:]) and (home / "bus.token").is_file(),
-                        "invalid_bootstrap")
-                config = prepare(db, home, actor, bindings)
-                fabric.initialize(db)
-                for node in nodes:
-                    (home / node).mkdir(mode=0o700)
-                def install(root, revision, sha):
-                    src = config["sources"]["devops"]
-                    src["revisions"][revision] = catalog._source_tree(root, sha, APPLICATION)
-                    src["current"] = revision
-                main.stage(home, version, artifact, data, install=install)
-                save(home / "cluster.json", dict(site=key, initial=artifact, nodes=nodes,
-                                                actor=actor, version=version))
-                save(site / "site.json", config)
-            return dict(site=key, artifact=artifact, state="staged")
+        if len(args) >= 4 and args[0] in ("adopt", "adopt-with-feed"):
+            return stage_adoption(db, home, args, sys.stdin.buffer.read(main.LIMIT + 1))
         config = read(home / "cluster.json")
         require(config["site"] == key and config["nodes"] == nodes, "cluster_identity_changed")
+        if args == ["feeds"]:
+            return serve_feeds(site, home)
         if args == ["activate"]:
             with db.atomic():
                 require(all(o.get("deployment") == catalog.DEPLOYMENT

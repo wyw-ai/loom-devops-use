@@ -52,34 +52,38 @@ class Store:
             self.close()
             raise
 
+    @staticmethod
+    def create_schema(connection):
+        connection.execute("CREATE SCHEMA IF NOT EXISTS loom_devops")
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS loom_devops.sites (
+                id uuid PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now()
+            )
+        """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS loom_devops.documents (
+                site_id uuid NOT NULL REFERENCES loom_devops.sites(id),
+                kind text NOT NULL, id text NOT NULL, data json NOT NULL,
+                seq bigint GENERATED ALWAYS AS IDENTITY,
+                PRIMARY KEY (site_id, kind, id)
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS journal_order
+            ON loom_devops.documents (site_id, kind, seq DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS pending_operations
+            ON loom_devops.documents (site_id, seq)
+            WHERE kind='operation' AND data->>'status' NOT IN ('succeeded','failed')
+        """)
+
     def _create(self, marker, records):
         # Publish this site's ID only after the complete journal has committed.
         site = uuid.uuid4()
         with self.db.transaction():
             self.db.execute("SELECT pg_advisory_xact_lock(173121, 0)")
-            self.db.execute("CREATE SCHEMA IF NOT EXISTS loom_devops")
-            self.db.execute("""
-                CREATE TABLE IF NOT EXISTS loom_devops.sites (
-                    id uuid PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now()
-                )
-            """)
-            self.db.execute("""
-                CREATE TABLE IF NOT EXISTS loom_devops.documents (
-                    site_id uuid NOT NULL REFERENCES loom_devops.sites(id),
-                    kind text NOT NULL, id text NOT NULL, data json NOT NULL,
-                    seq bigint GENERATED ALWAYS AS IDENTITY,
-                    PRIMARY KEY (site_id, kind, id)
-                )
-            """)
-            self.db.execute("""
-                CREATE INDEX IF NOT EXISTS journal_order
-                ON loom_devops.documents (site_id, kind, seq DESC)
-            """)
-            self.db.execute("""
-                CREATE INDEX IF NOT EXISTS pending_operations
-                ON loom_devops.documents (site_id, seq)
-                WHERE kind='operation' AND data->>'status' NOT IN ('succeeded','failed')
-            """)
+            self.create_schema(self.db)
             self.db.execute("INSERT INTO loom_devops.sites(id) VALUES (%s)", (site,))
             if records is not None:
                 with self.db.cursor() as cur:

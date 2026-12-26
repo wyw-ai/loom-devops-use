@@ -224,3 +224,14 @@ DevOps OIApp 在未指定页大小时分别取 4 条目录、6 条候选、5 条
 - 仅在候选声明支持 `rolling` 时传入，字段和 `replicas` 同级。省略则继承。策略在扩缩成功后与部署一起保存，升级、重启、回退沿用。预览确认至少可用数和站点授权容量。时间单位均为秒。
 - OIC 逐个替换，允许先启动新成员，也可用不可用预算腾出槽位。两项预算不能同时为零。固定端口的 Docker 位置要求站点已配置优雅停止，拒绝临时新增与无法保留可用副本的变更。站点 GitHub 位置可设置 `max_replicas`，未配置时沿用两份容量。
 - Chat 与 PostgreSQL Registry 的新模板默认允许三份，初始一份。Registry 文件模式须先离线迁移。旧 Chat 独占端口要安排首次交接。管理台或 Agent 都不得为了完成一次普通发布自行中断旧实例。数据库备份与恢复按对应的数据服务流程进行。
+
+<a id="system-lifecycle"></a>
+## 宿主操作
+
+本机管理员使用[宿主准备命令](../../host-management.md#prepare)校验交付、绑定 OIC 实例并生成私有策略。准备命令不作为 Agent Action 暴露。只读策略开放 inspect 和明确选择的 history。升级需要宿主另外授予目标意图并审批计划，调用者不能在 Action 输入中变更身份、执行程序、工作目录或镜像。
+
+保持八个 Action，系统操作与应用日常操作使用同一 OIApp 实例。通过 inspect(view="system") 确认本机管理能力，inspect(view="inventory") 获取允许的运行清单。options(area="system") 返回已授权的动作、阻塞原因和建议下一步。只传候选 ref 预览，核对变更窗口及批准状态，再按原 plan_ref 提交。通过 get_operation 查询原操作。只有真实回执能改变完成状态。
+
+系统首次接管和首次初始化不等于普通应用发布。日常自更新查询系统自身的 deployment，复用 [更新来源检查与发布](#updates)。架构升级、宿主修复、已有应用运行接管和来源补全需各自的授权及可执行候选，不能转成任意命令或新建应用。
+
+系统候选由宿主按受托范围返回。空环境为 `initialize`，已有单管理器为 `adopt_system`。调用 options 时传 `area="system"` 即可，不需要指定意图或提供内部身份。返回 `host-choice-` 开头的引用只用于 preview。计划有效期十分钟。若 next 为 await_approval，等管理员按[宿主操作指南](../../host-management.md)核对，get_operation(plan_ref) 读到 approval 为 approved 后再提交。回执内的 operation_id 属于管理器正式发布，外层的 host-op 引用仍用于查询本次交接。unknown 必须先核实现场，不能重放。history(view="system") 仅显示当前调用者已提交的最近三十个操作。系统接口不可用时不能把设备判为空机。

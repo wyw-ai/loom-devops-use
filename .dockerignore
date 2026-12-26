@@ -20,6 +20,7 @@
 !web/app.js
 !web/inventory.js
 !web/fabric.js
+!web/distribution.js
 !web/theme.css
 !web/index.html
 !web/symbols.svg

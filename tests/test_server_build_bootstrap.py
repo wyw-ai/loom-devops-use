@@ -1,0 +1,65 @@
+"""Rebuild the independent host, management package and trusted device catalog."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from ci import bootstrap, build
+
+
+class Bootstrap(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.manager = self.root / "managed"
+        self.commit = "a"*40
+        with patch.object(build, "clean_commit", return_value=self.commit), \
+             patch.dict("os.environ", GITHUB_SHA=self.commit):
+            build.main(self.manager)
+        self.bridge = self.root / "bridge"
+        self.bridge.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00" + bytes(60))
+
+    def dist(self, target):
+        output = self.root / target
+        output.mkdir()
+        bootstrap.distribution(output,"1.0.7",self.commit,self.bridge,self.manager)
+        return output
+
+    def test_offline_kit_keeps_device_worker_separate_and_rebuildable(self):
+        a, b = self.dist("first"), self.dist("second")
+        self.assertEqual((a/"bootstrap-SHA256SUMS").read_bytes(),(b/"bootstrap-SHA256SUMS").read_bytes())
+        catalog = json.loads((a/"bootstrap.json").read_bytes())
+        entry, = catalog["packages"]
+        bundle = a/"loom-devops-base.zip"
+        self.assertEqual(entry["sha256"],bootstrap.sha(bundle))
+        self.assertIn(self.commit,entry["url"])
+        with ZipFile(bundle) as z:
+            self.assertEqual(len(z.namelist()),3)
+            self.assertEqual(json.loads(z.read("bundle.yaml"))["instances"][0]["config"],{})
+            self.assertEqual(len(json.loads(z.read("apps/loom-devops/app.yaml"))["actions"]),8)
+        with ZipFile(a/"devops-host-linux-amd64.zip") as z:
+            self.assertIsNone(z.testzip())
+            self.assertIn("host/lifecycle.py", z.namelist())
+            self.assertIn("host/prepare.py", z.namelist())
+            with ZipFile(bundle) as b:
+                for name in ("app.yaml", "worker.py"):
+                    self.assertEqual(z.read("app/"+name), b.read("apps/loom-devops/"+name))
+            self.assertIn("web/distribution.js",z.namelist())
+            self.assertIn(b"!web/distribution.js",z.read(".dockerignore"))
+            self.assertEqual(z.read("dist/manager.zip"),(self.manager/"manager.zip").read_bytes())
+            self.assertFalse(any(n.endswith((".token","site.json","site.id",".env",".sqlite"))
+                                 for n in z.namelist()))
+            for n in z.namelist():
+                if n.endswith(".py"):
+                    compile(z.read(n),n,"exec")
+
+    def test_rejects_wrong_cpu_and_unlinked_release(self):
+        self.bridge.write_bytes(b"\x7fELF" + bytes(80))
+        with self.assertRaisesRegex(ValueError,"Linux"):
+            self.dist("invalid")
+        (self.manager/"SHA256SUMS").write_text("mismatch")
+        with self.assertRaisesRegex(ValueError,"mismatched manager"):
+            self.dist("substituted")

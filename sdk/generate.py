@@ -61,12 +61,12 @@ PACKAGE = dict(registry=string("分发仓库 ID，查所有授权仓库可省略
 REF = dict(operation_id=string(), plan_ref=string())
 TOOLS = {
     "options": action(
-        "发布 OIApp 或 Bundle 到 Registry 用 intent=distribute 和 application 包名，自动重组受影响的 Bundle，不安装设备。"
+        "接管已有 DevOps 或初始化新系统用 area=system。发布 OIApp 或 Bundle 到 Registry 用 intent=distribute 和 application 包名，自动重组受影响的 Bundle，不安装设备。"
         "应用、发布、域名、公网节点和线路变更先用此工具。按应用或来源、服务名、域名搜候选。"
         "环境指站点内的环境，不是 Host。新部署选 launch，复用成品选 reuse，结果含各版本的使用方 used_by，无需逐个查详情。唯一匹配时以返回的 ref 调 preview，多解先确认。"
         "仅登记来源没有匹配项时停止，告知需要管理员批准。不要猜位置或 ID。", **OBJECT, **PAGING, **PACKAGE,
         query=string("应用、环境、来源、部署或域名的名称片段。要做的动作填 intent"),
-        area=string("不确定意图时仅传类别，查该类可用任务。资源供给见 inspect(environment)。", *AREAS),
+        area=string("首次接管或初始化 DevOps 用 system。资源供给见 inspect(environment)。", *AREAS, "system"),
         intent=string("已有 edge-use 用 gateway_attach，追加接管 gateway_adopt，归还 gateway_release，解除关联 gateway_detach。新建公网节点 edge_add，关联环境或切换线路 line_bind（WireGuard、FRP TCP、FRP WebSocket、直连），根域名 zone_add，解析 record_set，公网路由 route_set。GitHub 仅登记 github_register，授权来源登记 register，换源 switch_source，公开 GitHub 首发 connect，新部署 launch，更新 update，"
                       "复用 reuse，回滚 rollback，扩容缩容 scale，单副本操作 replica，重启 restart，停机 stop，下线 undeploy。其他任务可按 area 查。")),
     "preview": action(
@@ -92,11 +92,12 @@ TOOLS = {
         "查询发布进度、结果。提供 operation_id 或 plan_ref 之一。仅 succeeded 且 deployed 不为 false 才算完成，"
         "公网还要检查 routes。", **REF),
     "inspect": action(
+        "首次接管、升级 DevOps 自身先查 view=system。view=inventory 查授权范围内的运行对象和来源。已受管用 self_deployment 查更新。"
         "分发仓库和软件包用 view=distribution，可加 application 查已上架版本、候选及关联 Bundle。"
         "查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索。查单项时仅传 application、environment 或 deployment 之一，省略 view。更新前用 deployment 和 updates=true 核对真实来源与当前、候选版本。仅 available 通过 options(intent=update,deployment) 取新引用并用 candidate 作为 revision 预览。unavailable 或 diverged 时先核实。"
-        "用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。", view=string("", "network", "replicas","distribution"), **PACKAGE, **OBJECT, query=string(), updates=dict(type="boolean"), **PAGING),
+        "用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。", view=string("", "network", "replicas","distribution","system","inventory"), **PACKAGE, **OBJECT, query=string(), updates=dict(type="boolean"), **PAGING),
     "history": action(
-        "按应用、部署、环境三选一查看有权访问的历史操作、版本、备份或事件。分发历史用 view=distribution。", view=string("","distribution"), **PACKAGE, **OBJECT,
+        "按应用、部署、环境三选一查看有权访问的历史操作、版本、备份或事件。分发历史用 view=distribution。宿主操作用 view=system。", view=string("","distribution","system"), **PACKAGE, **OBJECT,
         kind=string("", "operation", "release", "backup", "incident"), ref=string(), **PAGING),
     "diagnose": action("用 operation_id 或 deployment 查失败原因、耗时和日志。查路由连接与日志传 view=traffic 和 route，副本日志传 view=replica_logs、deployment 和 replica。",
                        **dict(operation_id=string(), deployment=string(), since=string("起始时间，Unix 毫秒的十进制字符串"),

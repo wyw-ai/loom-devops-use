@@ -30,6 +30,18 @@ jobs:
             python3 -B loom-devops-use/ci/build.py --target "$target" --out "dist/$target"
             (cd "dist/$target" && sha256sum -c SHA256SUMS && python3 -m zipfile -t ./*.zip)
           done
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: loom-devops-use/bridge/go.mod
+          cache: false
+      - name: Package bootstrap distribution independently of the running Manager
+        working-directory: loom-devops-use
+        run: |
+          (cd bridge && CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o ../../event-bridge .)
+          version=$(git show -s --format=%ct HEAD)
+          python3 -B -m ci.bootstrap --out ../dist/bootstrap --version "1.0.$version" \
+            --commit "$GITHUB_SHA" --bus ../event-bridge --manager ../dist/manager
+          (cd ../dist/bootstrap && sha256sum -c bootstrap-SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: server-linux-amd64-${{ github.sha }}
@@ -39,8 +51,10 @@ jobs:
 
   deliver:
     needs: build
+    # A push tagged [artifacts-only] publishes to GitHub without delivering to a live installation.
     if: >-
       vars.LOOM_SERVER_DELIVERY == 'true' &&
+      (github.event_name != 'push' || !contains(github.event.head_commit.message, '[artifacts-only]')) &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
@@ -82,12 +96,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          (cd ../bootstrap && sha256sum -c bootstrap-SHA256SUMS)
+          cp ../bootstrap/* .
           tag="loom-ci-$GITHUB_SHA"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir existing
-            for f in manager.zip source.json SHA256SUMS; do cmp "existing/$f" "$f"; done
+            for f in manager.zip source.json SHA256SUMS loom-devops-base.zip bootstrap.json devops-host-linux-amd64.zip bootstrap-SHA256SUMS; do cmp "existing/$f" "$f"; done
             exit 0
           fi
+          guide="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/host-management.md#handoff"
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Linux amd64 $GITHUB_SHA" --notes "Manager and source metadata for $GITHUB_SHA." \
-            --latest=false manager.zip source.json SHA256SUMS
+            --title "Linux amd64 $GITHUB_SHA" \
+            --notes "Manager and source metadata for $GITHUB_SHA. For an existing installation, follow the [first connection and handoff guide]($guide). The trusted device catalog is bootstrap.json. The independent host kit is devops-host-linux-amd64.zip. Verify archive digests against an independently approved source before use." \
+            --latest=false manager.zip source.json SHA256SUMS loom-devops-base.zip bootstrap.json devops-host-linux-amd64.zip bootstrap-SHA256SUMS
