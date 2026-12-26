@@ -152,6 +152,7 @@ def run(home):
         digest = hashlib.sha256(package).hexdigest()
         initial = "initial-" + digest[:12]
         stage(home, initial, digest, package)
+        catalog.check_network(read(home / "site/site.json"), runtime=True)
         host = Supervisor(home, lambda d, port: command(home, d, port), ("0.0.0.0", PORT))
         claim = threading.Thread(target=claim_when_ready, args=(host, home, initial), daemon=True)
         claim.start()

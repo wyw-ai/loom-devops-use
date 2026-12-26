@@ -76,7 +76,9 @@ def invoke(config, frame):
                                   "要按多个条件选择变更，请用 options。")
             elif code == "invalid_fields":
                 props = ACTIONS[name]["input_schema"]["properties"]
-                result["missing"] = [k for k in props if k in detail.get("missing", [])]
+                result["missing"] = detail.get("missing", [])
+                result["extra"] = detail.get("extra", [])
+                result["hint"] = "对照候选 required、optional。仅标注 parameter=changes 的字段放在 changes 中。"
                 result["allowed_fields"] = list(props)
             return result
         return dict(error=code)

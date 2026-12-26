@@ -1,0 +1,145 @@
+"""Deployments own membership. No host addresses or commands from callers."""
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from manager.state import Grant
+from sdk.contract import fields, label, require
+
+
+def slot_for(site, dep):
+    env = site["environments"].get(dep["environment"], {})
+    slot = env.get("slots", {}).get(dep["name"])
+    require(slot and slot.get("project") == dep["project"], "unbound_deployment")
+    return slot
+
+
+def members(site, dep, release):
+    env = site["environments"][dep["environment"]]
+    slot = slot_for(site, dep)
+    spec = release.get("spec", {})
+    for unit in spec.get("sequence", list(slot.get("units", {}))):
+        conf = slot.get("units", {}).get(unit, {})
+        if "compose" in spec:
+            conf = next((s for s in spec["compose"]["steps"] if s["service"] == unit), {})
+        if dep.get("members") and dep["deployment"] == site.get("self_deployment_ref"):
+            for node in dep["members"]:
+                yield dict(replica=node, unit=unit, host=node, member=node, config=conf, item={})
+            continue
+        base = conf.get("members") or [dict(name=unit)]
+        count = dep.get("replicas", len(base) if conf.get("provider") == "docker" else 1)
+        if not conf.get("members") and count > 1:
+            base = [dict(name=str(i + 1)) for i in range(count)]
+        for row in base[:count]:
+            name = row["name"]
+            ident = f"{unit}.{name}" if len(slot.get("units", {})) > 1 and name != unit else name
+            yield dict(replica=ident, unit=unit, host=row.get("host") or conf.get("host")
+                       or slot.get("host") or env.get("host") or env.get("executor") or "local",
+                       member=name, config=conf, item=row)
+
+
+def inventory(db, site, grant, key):
+    dep = db.get("deployment", label(key))
+    grant.check("status", dep)
+    require(dep["state"] != "removed", "not_found")
+    release = db.get("release", dep["release_id"])
+    disabled = db.get("drain", key, False) or {}
+    exists = site.get("edge_control") and any(
+        r["deployment"] == key for r in (db.get("network", "desired", False) or {}).get("routes", {}).values())
+    items = []
+    replicas = list(members(site, dep, release))
+    for row in replicas:
+        conf, member = row.pop("config"), row.pop("item")
+        row.pop("member")
+        drained = disabled.get(row["replica"])
+        actions = []
+        if exists and grant.has("actions", "set_ingress") and dep["state"] == "running":
+            actions.append("resume" if drained else "drain")
+        if grant.has("audit", "logs") and member.get("log_file"):
+            actions.append("logs")
+        if grant.has("actions", "replica_terminal") and member.get("terminal_url"):
+            actions.append("terminal")
+        if grant.has("actions", "change_runtime") and grant.has("intents", "restart") and (
+                len(replicas) == 1 and key != site.get("self_deployment_ref")):
+            actions.append("restart")
+        items.append(dict(row, status="drained" if drained else dep["state"],
+                          health=dep.get("health", "unknown"), actions=actions))
+    return dict(deployment=key, items=items, max_replicas=slot_for(site, dep).get("max_replicas"))
+
+
+def details(db, actor, args, terminal=False):
+    fields(args, "deployment replica", "" if terminal else "view limit")
+    site = db.site()
+    grant = Grant(site, actor)
+    dep = db.get("deployment", label(args["deployment"]))
+    grant.check("replica_terminal" if terminal else "diagnose", dep)
+    rows = inventory(db, site, grant, dep["deployment"])["items"]
+    require(any(v["replica"] == args["replica"] and ("terminal" if terminal else "logs") in v["actions"]
+                for v in rows), "denied")
+    item = next(v["item"] for v in members(site, dep, db.get("release", dep["release_id"]))
+                if v["replica"] == args["replica"])
+    if terminal:
+        # The user authenticates at the site-configured gateway. Only allow static links.
+        url = item["terminal_url"]
+        parts = urlsplit(url)
+        require(parts.scheme == "https" and parts.hostname and not any(
+            (parts.username, parts.password, parts.query, parts.fragment)), "invalid_terminal")
+        with db.atomic():
+            from manager.state import now
+            from sdk.contract import new
+            db.put("terminal_access", new("access"), dict(actor=actor, at=now(), **args))
+        return dict(url=url)
+    n = args.get("limit", 50)
+    require(type(n) is int and 1 <= n <= 100)
+    path = Path(item["log_file"])
+    require(path.is_absolute() and path.is_file() and not path.is_symlink(), "logs_unavailable")
+    with path.open("rb") as f:
+        f.seek(max(0, f.seek(0, 2) - 16384))
+        import re
+        text = re.sub(r"(?i)(authorization|cookie|password|token|api[_-]?key)\s*[:=].*",
+                      r"\1 [redacted]", f.read(16384).decode("utf8", "replace"))
+        return dict(logs=text.splitlines()[-n:])
+
+
+def endpoints(site, dep, release):
+    names = site.get("edge_control", {}).get("allow_endpoints", [])
+    policy = site["environments"][dep["environment"]].get("ingress", {}).get(
+        "projects", {}).get(dep["project"], {})
+    allowed = policy.get("endpoints", names)
+    return {name: val for name, val in release["spec"].get("document", {}).get("endpoints", {}).items()
+            if name in allowed or "*" in allowed}
+
+
+def backends(site, dep, release, route, drained):
+    """Use only the operator's placement, not even a port from the application repo."""
+    ep = endpoints(site, dep, release).get(route["endpoint"])
+    require(ep, "endpoint_unavailable")
+    proto = route["protocol"]
+    require((proto in ("http", "https", "websocket") and ep["protocol"] in ("http", "https", "websocket"))
+            or (proto in ("tcp", "udp") and ep["protocol"] == proto), "endpoint_protocol_mismatch")
+    out = []
+    eligible = set()
+    for row in members(site, dep, release):
+        if row["unit"] != ep["unit"]:
+            continue
+        eligible.add(row["replica"])
+        if drained.get(row["replica"]):
+            continue
+        conf, member = row["config"], row["item"]
+        host = member.get("backend_host", "127.0.0.1")
+        port = member.get("port", conf.get("port"))
+        if conf.get("internal") and conf.get("provider") == "docker":
+            from providers.replicas import backends as pool
+            host, port = pool(site, dep, ep["unit"], conf, ep)[row["member"]].rsplit(":", 1)
+            port = int(port)
+        require(type(port) is int and 0 < port <= 65535, "missing_backend_port")
+        backend = dict(id=row["replica"], host=host, port=port, protocol=ep["protocol"],
+                       weight=route.get("weights", {}).get(row["replica"], 1))
+        if ep.get("health"):
+            backend["health"] = ep["health"]
+        if ep.get("tls_name"):
+            backend["server_name"] = ep["tls_name"]
+        out.append(backend)
+    require(out, "no_active_backends")
+    if route["policy"] == "weighted":
+        require(set(route["weights"]) == eligible, "review_traffic_weights")
+    return out

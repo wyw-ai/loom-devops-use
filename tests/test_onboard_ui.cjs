@@ -25,7 +25,7 @@ async function mockSite(page) {
   const calls = [], errors = [];
   const inputs = action => calls.filter(c => c.action === action).map(c => c.input);
   const environments = new Map([[base.environment, base]]);
-  let published = false, user;
+  let published = false, registered = false, user;
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', async route => {
     const request = route.request();
@@ -48,15 +48,24 @@ async function mockSite(page) {
     if (action === 'options') return reply({items:[],hint:'暂无可用的部署位置'});
     if (action === 'discover') {
       const items = Array.from(environments.keys(), environment => ({kind: 'environment', environment}));
-      if (published) items.push({kind: 'project', project: repo.project}, deployed);
+      if (published || registered) items.push({kind: 'project', project: repo.project});
+      if (published) items.push(deployed);
       const choices = {sources: [], slots: []};
       if (user !== 'legacy') choices.onboarding = {
-        environments: [...environments.values()], projects: published ? [{...repo, host: base.host}] : [],
+        environments: [...environments.values()], projects: published || registered ? [{...repo, host: base.host}] : [],
         can_manage: user === 'manager',
       };
       return reply({items, choices});
     }
+    if (action === 'interaction.options' && input.intent === 'github_register')
+      return reply({items:[{ref:'register-github'}]});
+    if (action === 'interaction.preview') return reply({...repo,plan_ref:'approved-register',approval:'approved',state:'ready'});
+    if (action === 'interaction.apply') {
+      registered=true;
+      return reply({status:'succeeded',action:'github_register',project:repo.project});
+    }
     if (action === 'status') {
+      if(input.target.project===repo.project)return reply(repo);
       return reply(input.target.deployment ? {...deployed, release_id:'release-demo', ingress_revision:1,
         ingress_status:'verified',routes:[{ingress_id:'entry',domain,path:'/',public_check:'passed',url:'https://'+domain+'/'}]}
         : environments.get(input.target.environment));
@@ -65,6 +74,7 @@ async function mockSite(page) {
       if (input.domain === 'taken.example.com') return reply({error: 'domain_conflict'}, 409);
       return reply({
         ...repo, ...service, domain: input.domain, updating: published,
+        entry_routes: input.domain?[{protocol:'https',port:443,domain:input.domain,path:'/',edges:['east'],policy:'round_robin'}]:[],
         plan_ref: 'plan-' + inputs(action).length, expires_in_seconds: 300, expires_at: Date.now() + 300000,
       });
     }
@@ -121,8 +131,30 @@ async function run(page, scenario) {
   await page.goto(origin);
   await login('manager');
   assert.equal(inputs('discover')[0].include_choices, true);
-  if (scenario === 'github') {
-    await el('create').filter({hasText: 'GitHub'}).click();
+  if (scenario === 'register') {
+    await el('create').click();
+    await el('taskBody').getByText('GitHub 仓库',{exact:true}).click();
+    await field('repository').fill(repo.repository);
+    await review();
+    await el('confirm').click();
+    await el('title').getByText(repo.project,{exact:true}).waitFor();
+    assert.deepEqual(inputs('interaction.preview'),[{ref:'register-github',changes:{repository:repo.repository}}]);
+    assert.deepEqual(inputs('interaction.apply'),[{plan_ref:'approved-register',confirm:true}]);
+    assert.equal(inputs('publish_github').length,0);
+    await el('create').click();
+    assert.ok(!await field('repository').isEditable());
+    assert.equal(await field('domain').inputValue(),'');
+    await review();
+    assert.deepEqual(inputs('preview_github'),[{repository:repo.repository,project:repo.project,environment:base.environment}]);
+    assert.match(await el('planView').innerText(),/不新增公网地址/);
+    await close('editor');
+    await el('back').click();
+    await el('list').locator('.app-name').filter({hasText:repo.project}).click();
+    await el('overview').getByText(repo.repository).waitFor();
+    await logout();
+  } else if (scenario === 'github') {
+    await el('create').click();
+    await el('taskBody').getByText('从 GitHub 登记并发布').click();
     await field('repository').waitFor();
     assert.ok(await el('advanced').isHidden());
     await field('repository').fill('https://example.com/example/hello');
@@ -149,6 +181,7 @@ async function run(page, scenario) {
     assert.ok(await el('confirm').isDisabled());
     const plan = await review();
     assert.ok(plan.includes(domain) && plan.includes(repo.commit.slice(0, 7)), plan);
+    assert.match(plan,/HTTPS · 443/);assert.match(plan,/轮询/);
     assert.doesNotMatch(await el('editor').innerText(), /fixture-manager/);
     assert.equal(await el('planView').locator('a[href*="' + domain + '"]').count(), 0);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -190,30 +223,29 @@ async function run(page, scenario) {
     await close('drawer');
     await logout();
     await login('legacy');
-    assert.equal(await el('create').innerText(),'登记应用');
+    assert.equal(await el('create').innerText(),'添加应用');
     await el('toggle').click();
     await el('menu').locator('[data-page=environment]').click();
     assert.ok(await el('create').isHidden());
-    await el('tasks').getByText('新建部署').click();
+    await el('list').locator('.environment-name').click();
+    await el('create').click();
     await el('fields').getByText('暂无可用的部署位置').waitFor();
     assert.ok(await el('preview').isDisabled());
     assert.deepEqual(inputs('options'), [{environment:'west',intent:'launch',limit:30}]);
   } else {
     const openEnvironments = async () => {
       await el('menu').locator('[data-page="environment"]').click();
-      await el('environmentTabs').locator('[data-page=environment]').click();
     };
     const openRow = async name => {
-      await el('envSelect').locator('option[value="'+name+'"]').waitFor({state:'attached'});
-      if(await el('envSelect').inputValue()!==name)await el('envSelect').selectOption(name);
-      await el('list').locator('button.resource').getByText(name, {exact: true}).click();
+      await el('list').locator('.environment-name').getByText(name,{exact:true}).click();
+      await el('sections').getByText('资源与依赖').click();
     };
     await openEnvironments();
     await openRow(base.environment);
-    await el('details').locator('.editEnvironment').click();
+    await el('create').click();
     for (const key of ['environment', 'base', 'capacity']) assert.ok(!await field(key).isEditable(), key);
     await close('editor');
-    await close('drawer');
+    await el('back').click();
 
     await el('create').click();
     const purpose = '展示 <em>QA</em> & 测试';
@@ -230,8 +262,8 @@ async function run(page, scenario) {
     assert.equal(await el('planView').locator('em').count(), 0);
     assert.deepEqual(inputs('configure_environment'), []);
     await el('confirm').click();
-    await openRow(child.environment);
-    await el('details').locator('.editEnvironment').click();
+    await el('title').getByText(child.environment,{exact:true}).waitFor();
+    await el('create').click();
     const create = {...child, expected_revision: 0};
     assert.deepEqual(inputs('configure_environment'), [create]);
     assert.equal(await field('purpose').inputValue(), purpose);
@@ -251,12 +283,11 @@ async function run(page, scenario) {
     await openEnvironments();
     assert.ok(await el('create').isHidden());
     await openRow(child.environment);
-    await el('details').getByText(purpose, {exact: true}).waitFor();
-    await el('details').getByText('已暂停', {exact: true}).waitFor();
-    assert.ok(await el('details').locator('.editEnvironment').isHidden());
-    assert.equal(await el('details').locator('em').count(), 0);
-    await el('change').click();
-    await el('create').click();
+    await el('list').getByText(purpose, {exact: true}).waitFor();
+    await el('list').getByText('已暂停', {exact: true}).waitFor();
+    assert.ok(await el('create').isHidden());
+    assert.equal(await el('list').locator('em').count(), 0);
+    await el('list').getByText('从 GitHub 登记并发布').click();
     assert.equal(await field('environment').inputValue(), child.environment);
     assert.ok(await el('preview').isDisabled());
     await field('environment').selectOption(base.environment);
@@ -348,13 +379,17 @@ async function offers(page) {
     assert.deepEqual(previews.at(-1),expected);
   };
   await page.goto(origin);
-  await el('list').getByText('web-main').waitFor();
+  await el('list').locator('.app-name').filter({hasText:'atlas'}).waitFor();
   assert.equal(await el('appCount').innerText(),'2');
   assert.equal(await el('envCount').innerText(),'2');
-  assert.deepEqual(await el('menu').locator('[data-page]').evaluateAll(rows=>rows.map(r=>r.dataset.page)),['project','environment']);
-  assert.ok(await el('envSelect').isHidden());
-  const group=el('list').locator('.app-group').filter({hasText:'atlas'});
-  assert.equal(await group.locator('.runtime-line').count(),3);
+  assert.deepEqual(await el('menu').locator('[data-page]').evaluateAll(rows=>rows.map(r=>r.dataset.page)),['project','environment','zone','edge']);
+  assert.equal(await el('envSelect').count(),0);
+  assert.doesNotMatch(await el('menu').innerText(),/atlas/);
+  await el('list').locator('.app-name').filter({hasText:'atlas'}).click();
+  const group=el('list');
+  assert.ok(await el('back').isVisible());
+  assert.equal(await group.locator('.app-name').count(),0);
+  assert.equal(await group.locator('.runtime-name').count(),3);
   assert.deepEqual(await group.locator('.version').allTextContents(),['r6','r5','r6']);
   assert.equal(await group.locator('a').count(),1);
   assert.equal(await group.locator('a').getAttribute('href'),'https://atlas.example.com/');
@@ -366,11 +401,16 @@ async function offers(page) {
   await el('details').getByText(/部署在 test/).waitFor();
   const qa=JSON.parse(await el('result').textContent());
   await close('drawer');
-  await click('环境');
-  assert.equal(await el('listTitle').innerText(),'已部署应用');
-  assert.equal(await el('list').locator('.service-name').count(),3);
+  const environment=async name=>{
+    await el('menu').locator('[data-page=environment]').click();
+    assert.equal(await el('list').locator('.environment-name').count(),2);
+    await el('list').locator('.environment-name').filter({hasText:name}).click();
+  };
+  await environment('prod');
+  assert.equal(await el('listTitle').innerText(),'应用');
+  assert.equal(await el('list').locator('button.run').count(),3);
   assert.equal(await el('list').getByText('qa').count(),0);
-  await el('environmentTabs').getByText('资源与配置').click();
+  await el('sections').getByText('资源与依赖').click();
   const pg=el('list').locator('.provider').filter({hasText:'PostgreSQL'});
   await pg.getByText('已用 1 / 4',{exact:false}).waitFor();
   assert.equal(await pg.locator('.allocation').count(),1);
@@ -382,17 +422,17 @@ async function offers(page) {
   await el('details').getByText('使用此部署的应用').waitFor();
   assert.equal(await el('summary').innerText(),'pg-main');
   await close('drawer');
-  await el('envSelect').selectOption('test');
+  await environment('test');
+  await el('sections').getByText('资源与依赖').click();
   await el('list').getByText('当前环境没有可见的资源。').waitFor();
   assert.equal(await el('list').locator('.provider').count(),0);
-  await el('environmentTabs').getByText('已部署应用').click();
-  await el('envSelect').selectOption('test');
+  await el('sections').getByText('应用',{exact:true}).click();
   await el('list').getByText('qa',{exact:true}).click();
   await el('details').getByText(/部署在 test/).waitFor();
   assert.deepEqual(JSON.parse(await el('result').textContent()),qa);
   await close('drawer');
-  await el('envSelect').selectOption('prod');
-  await el('tasks').getByText('新建部署').click();
+  await environment('prod');
+  await el('create').click();
   await el('fields').getByText('新建部署 · beta').waitFor();
   assert.ok(await el('preview').isDisabled());
   await el('fields').getByText('新建部署 · beta').click();
@@ -420,20 +460,22 @@ async function offers(page) {
   await preview({ref:'p1',bindings:{db:{mode:'shared',ref:'secondary'}}});
   assert.match(await el('planView').innerText(),/db → secondary/);
   await close('editor');
-  await el('envSelect').selectOption('test');
-  await click('应用');
-  await el('list').getByText('atlas',{exact:true}).click();
-  await el('details').getByText('qa',{exact:true}).waitFor();
-  await el('change').click();
+  await environment('test');
+  await el('menu').locator('[data-page=project]').click();
+  await el('list').locator('.app-name').filter({hasText:'atlas'}).click();
+  await el('list').getByText('qa',{exact:true}).waitFor();
+  await el('sections').locator('[data-section=locations]').click();
+  await el('create').click();
   await el('fields').getByText('新建部署 · beta').waitFor();
   assert.deepEqual(options.at(-1),{application:'atlas',intent:'launch',limit:30});
   await close('editor');
+  await el('sections').locator('[data-section=info]').click();
   await click('更换来源');
   await preview({ref:'s1'});
   assert.match(await el('planView').innerText(),/east-feed → mirror-feed/);
   assert.match(await el('planView').innerText(),/deploy\/web.json/);
   await close('editor');
-  await el('details').getByText('web-canary').click();
+  await el('list').getByText('web-canary').click();
   await el('updates').click();
   await el('details').getByText('east-feed → mirror-feed').waitFor();
   assert.match(await el('details').innerText(),/d1 → d2/);

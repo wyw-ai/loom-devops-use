@@ -7,11 +7,9 @@ from copy import deepcopy
 
 from executor.jobs import finish, remember, save
 from manager import fabric
-from manager.plan import deployment_ref, recheck
+from manager.plan import recheck
 from manager.state import Grant, now
 from sdk.contract import Refusal, digest, require
-
-SELF = deployment_ref("local", "manager")
 
 
 def _seconds(db):
@@ -28,7 +26,10 @@ def _start(db, op, node, epoch):
     else:
         recheck(db, site, grant, plan)
     hosts = fabric.nodes()
-    if op.get("deployment") != SELF:
+    own = site.get("self_deployment_ref")
+    if op.get("deployment") and op.get("project") == site.get("sources", {}).get("devops", {}).get("project"):
+        require(own, "self_deployment_ref_required")
+    if not own or op.get("deployment") != own:
         # Ordinary deployments stay pinned to their own host and data.
         env = site.get("environments", {}).get(op.get("environment"), {})
         target = env.get("executor", hosts[0] if not op.get("environment") else None)
@@ -38,7 +39,7 @@ def _start(db, op, node, epoch):
         require(op["project"] == site.get("sources", {}).get("devops", {}).get("project")
                 and op["project"] in ("devops", "devops-manager") and op["action"] in
                 ("publish", "deploy", "rollback", "healthcheck"), "unsupported_self_change")
-        previous = db.get("deployment", SELF, False)
+        previous = db.get("deployment", own, False)
         before = db.get("release", previous["release_id"])["artifacts"]["manager"] if previous else ""
         probe = op["action"] == "healthcheck"
         if probe:
@@ -46,6 +47,7 @@ def _start(db, op, node, epoch):
         else:
             candidate = plan["bound"]["candidate"]
             require(candidate["source"] == "devops" and not plan["bound"].get("network")
+                    and not plan["bound"].get("entry_change")
                     and not plan["bound"]["deployed"]["bindings"], "unsupported_self_change")
             artifact = site["sources"]["devops"]["revisions"][candidate["revision"]]["artifact"]
             require(candidate.get("artifacts", {"manager": artifact}) == {"manager": artifact},

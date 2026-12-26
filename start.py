@@ -11,6 +11,7 @@ import secrets
 import subprocess
 import sys
 import time
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
@@ -24,6 +25,9 @@ RUN = "running.json"
 TOKEN = "console.token"
 GRANT = "oi.token"
 HINTS = {
+    "edge_manager_url_required": "公网节点须配置 LOOM_DEVOPS_MANAGER_URL 为独立的 HTTPS 管理入口，不能包含路径、参数或凭据。本机回环演示请用 --edge-local。",
+    "edge_port_denied": "业务监听端口须与管理、数据库、SSH、FRP 控制及保留端口分开。检查 LOOM_DEVOPS_EDGE_PORTS。",
+    "edge_frpc_required": "请把 LOOM_EDGE_FRP_DIR 指向含 frpc 的受信目录。离线启动启用节点接入时必须提供本地程序。",
     "private_home_required": "请选择仓库外、仅当前用户可访问的专用空目录，使用 --home 或 LOOM_DEVOPS_HOME。",
     "python_install_failed": "请检查 Python venv、pip 和网络。离线时用 LOOM_DEVOPS_WHEELS 指向已下载的 wheels 目录。",
     "postgres_external_required": "此站点使用外部管理库，请用机密环境变量 LOOM_DEVOPS_DATABASE_URL 指向原库。",
@@ -48,6 +52,56 @@ HINTS = {
     "example_not_running": "示例部署未运行或不健康。先调用 inspect 和 diagnose，不会自动启动已停用的应用。",
     "example_unavailable": "此站点没有示例应用。请用 call inspect 查看现有目录。",
 }
+
+
+def edge_profile(*, local=False, offline=False, compose=False):
+    """Explicit first-install policy shared by the local launcher and the Compose host."""
+    url = os.getenv("LOOM_DEVOPS_MANAGER_URL", "").strip()
+    if not (local or url):
+        return None
+    require(not (local and url), "configuration_changed")
+    if url:
+        # Keep the callback origin fixed. Never infer it from the request Host.
+        try:
+            u = urlsplit(url)
+            valid = (u.scheme == "https" and u.hostname and u.port != 0
+                     and re.fullmatch(r"https://(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]+)?/?", url))
+        except ValueError:
+            valid = False
+        require(valid, "edge_manager_url_required")
+    reserved = {22, 65533, 5432, 6379, 8850}
+    try:
+        reserved.update(int(p) for p in os.getenv("LOOM_DEVOPS_RESERVED_PORTS", "").split(",") if p)
+        requested = os.getenv("LOOM_DEVOPS_EDGE_PORTS") or ("18080,18443" if local else "80,443")
+        ports = list(dict.fromkeys(int(p) for p in requested.split(",")))
+    except ValueError:
+        raise Refusal("edge_port_denied") from None
+    control = 17000 if local else 7000
+    require(all(1 <= p <= 65535 for p in reserved) and control not in reserved
+            and 0 < len(ports) <= 128 and all(
+                1 <= p <= 65535 and (p >= 1024 or not local and p in (80, 443))
+                and p != control and p not in reserved for p in ports), "edge_port_denied")
+    conf = dict(manager_url=url.rstrip("/"), ports=ports, control_port=control, min_port=1024,
+                reserved_ports=sorted(reserved), allow_endpoints=["web"] if local else ["*"],
+                environments=["local"], bind="127.0.0.1" if local else "0.0.0.0",
+                allow_loopback=local, loopback_only=local)
+    frp = os.getenv("LOOM_EDGE_FRP_DIR")
+    if compose:
+        conf["frp_dir"] = "/opt/loom/frp"
+    elif frp or offline:
+        require(frp and (Path(frp) / ("frpc.exe" if os.name == "nt" else "frpc")).is_file(),
+                "edge_frpc_required")
+        conf["frp_dir"] = str(Path(frp).resolve())
+    return conf
+
+
+def edge_grant(grant, *, operator=False):
+    """Only for new, explicitly network-enabled sites. Never repair revoked grants."""
+    actions = ["manage_network", "set_ingress"]
+    if operator:
+        actions.append("edge_installer")
+    return dict(grant, actions=grant["actions"] + actions, approvals=grant["approvals"] + actions,
+                edges=["*"], zones=["*"], domains=["*"], endpoints=["*"])
 
 
 def progress(message):
@@ -212,6 +266,8 @@ def status(home, run, *, created=False):
                   oi=dict(port=run["port"], grant_file=str(home / GRANT)),
                   environment="local", visible_items=len(directory["items"]))
     followup = ["call", "inspect"]
+    if run.get("edge_control"):
+        result["edge_control"] = run["edge_control"]
     if run.get("example_port"):
         example = dict(application="hello", status="available")
         row = next((row for row in directory["items"] if row.get("kind") == "deployment"
@@ -256,10 +312,17 @@ def up(home, args):
             require(args.external or os.name == "nt" or os.geteuid() != 0, "root_requires_external")
             require(not args.external or os.getenv(EXTERNAL), "postgres_external_required")
             save(home / CONFIG, dict(version=1, external=args.external, example=not args.empty,
-                                     port=args.port, initialized=False))
+                                     port=args.port, initialized=False,
+                                     edge=edge_profile(local=args.edge_local, offline=args.offline)))
         cfg = read(home / CONFIG)
         require(cfg.get("version") == 1 and not (args.external and not cfg["external"])
                 and not (args.empty and cfg["example"]), "configuration_changed")
+        edge = cfg.get("edge") or {}
+        url = os.getenv("LOOM_DEVOPS_MANAGER_URL", "").strip().rstrip("/")
+        require((not args.edge_local or edge.get("loopback_only")) and
+                (not url or url == edge.get("manager_url")), "configuration_changed")
+        if edge and cfg["initialized"]:
+            require(args.port in (None, 0, cfg["port"]), "configuration_changed")
         current = running(home)
         if current:
             require(args.port in (None, 0, current["port"]), "configuration_changed")
@@ -268,7 +331,7 @@ def up(home, args):
             require(os.getenv(EXTERNAL), "postgres_external_required")
         elif os.name != "nt":
             require(os.geteuid() != 0, "root_requires_external")
-        if args.port is not None:
+        if args.port is not None and not (edge and cfg["initialized"]):
             cfg["port"] = args.port
         exe = dependencies(home, cfg, args.offline)
         progress("正在启动管理库、管理台和执行器…")
@@ -361,6 +424,7 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""首次使用
   python start.py demo             启动并验证内置示例，返回管理台和示例地址
+  python start.py demo --edge-local  首次启用仅回环的节点与路由演示
   python start.py                  只启动，已有站点复用原数据
   python start.py doctor           检查环境和站点是否初始化
   python start.py status           查看启动进度或就绪状态
@@ -377,6 +441,7 @@ def main():
     parser.add_argument("--port", type=int, help="默认优先使用 8850，0 表示自动分配")
     parser.add_argument("--external", action="store_true", help="新站点使用环境变量指定的专用管理库")
     parser.add_argument("--empty", action="store_true", help="首次启动不准备示例应用")
+    parser.add_argument("--edge-local", action="store_true", help="新站点仅允许 127.0.0.1 节点和回环监听")
     parser.add_argument("--offline", action="store_true", help="禁止依赖下载")
     args = parser.parse_args()
     home = args.home.expanduser().absolute()

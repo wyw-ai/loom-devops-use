@@ -65,7 +65,7 @@
 
 ## GitHub 网页接入
 
-管理台在 `/v1/call` 开放三个额外操作。它们只接受明确授权的站点操作者，OIApp 通过 `github` 和 `apply` 使用相同的仓库预览与受理流程，不能配置站点资源。浏览器用 `discover(include_choices=true)` 返回的 `choices.onboarding` 展示可用环境、已登记仓库和管理权限。未授权时整个字段缺省。
+管理台通过 `/v1/call` 提供运行环境维护和公开仓库登记、发布。OIApp 通过 `options` 选择 `github_register`、`connect` 或发布意图，使用 `preview`、`apply` 走相同的审批与受理流程。站点资源配置由管理员负责。浏览器用 `discover(include_choices=true)` 返回的 `choices.onboarding` 展示可用环境、已登记仓库和管理权限。未授权时整个字段缺省。
 
 站点准备已有入口的环境和 Docker 内部桥，每个位置用一条独立的桥，命名以网关命名空间加连字符开头。把站点 Nginx 网关接入这些桥。只有网关和该服务的两个副本需要接入该桥。管理器须能从宿主机探测 Docker 分配的 RFC 1918 IPv4 地址，容器不发布宿主端口。网关重建时需恢复这些网络连接。下例为站点配置增量示意，需保留已有环境、权限与其他配置。
 
@@ -88,8 +88,8 @@
 }
 ```
 
-- 生产环境应把静态镜像固定到已验证的仓库摘要。位置顺序与网络名持久绑定，扩容时在数组末尾追加。基础环境必须已授权域名入口和公网节点。授权用户需要该环境的操作范围、查询、预检、登记、构建、部署、发布、入口操作权限，以及登记、发布与入口审批权。只有明确列入 `github_hosts` 的身份获得对应新项目、来源和环境范围。单独授予 `manage_environments` 可以编辑环境。对第三方仓库优先使用静态站点模式。开放 Dockerfile 等于允许操作者在 Docker 上构建并运行受信任代码，即使 RUN 禁止联网，守护进程仍可拉取基础镜像。
+- 生产环境应把静态镜像固定到已验证的仓库摘要。位置顺序与网络名持久绑定，扩容时在数组末尾追加。仅登记和内网发布无需域名。开放公网时需要获准的域名和可达的节点。授权用户需要该环境的操作范围、查询、预检、登记、构建、部署、发布、入口操作权限，以及登记、发布与入口审批权。只有明确列入 `github_hosts` 的身份获得对应新项目、来源和环境范围。单独授予 `manage_environments` 可以编辑环境。对第三方仓库优先使用静态站点模式。开放 Dockerfile 等于允许操作者在 Docker 上构建并运行受信任代码，即使 RUN 禁止联网，守护进程仍可拉取基础镜像。
 - `configure_environment` 接收 environment、base、purpose、capacity、paused 和 expected_revision。创建使用版本 0，更新需匹配当前版本。新环境继承主机的可用线路和域名范围，独立记录用途、准入状态和项目限额。不会复制其他项目或挂载。每个实例上限 1 CPU、512 MiB 内存、256 个进程。主机位置总数固定。
-- `preview_github` 接收 repository、environment、domain，可选 project、port。只接受公开 GitHub HTTPS 仓库，直接从 codeload 下载默认分支归档，核对提交，拒绝跳转、特殊文件和路径穿越。压缩包上限 32 MiB，解包上限 128 MiB、10000 项。站点生成单个 web 单元的清单。预览只写入临时快照与计划，未登记快照一小时后由下次预览清理。
+- `github_register` 通过八个公开 Action 单独登记，复用现有来源时可选 `launch` 或 `reuse`。当有多个 GitHub 资源池，站点用 `github_registration.host` 指定登记策略。`preview_github` 接收 repository、environment，可选 domain、project、port。只接受公开 GitHub HTTPS 仓库，直接从 codeload 下载默认分支归档，核对提交，拒绝跳转、特殊文件和路径穿越。压缩包上限 32 MiB，解包上限 128 MiB、10000 项。站点生成单个 web 单元的清单。预览只写入临时快照与计划，未登记快照一小时后由下次预览清理。
 - `publish_github` 接收确认的 plan_ref。五分钟内复核身份、策略、配置、容量、快照和路由指纹。单个 PostgreSQL 事务登记项目、来源和环境位置，再受理标准 publish。同一计划重复确认返回原操作。通过 get_operation 跟踪进度。首次失败并确认清理后释放位置，已有服务沿用发布恢复流程。不确定的结果须先核查。
 - 备份需同时保留站点配置、PostgreSQL 日志和状态目录下的 github 快照。运行中不要移除已分配的网络、池或已登记快照。应用回滚应在管理台操作。管理器回退至不识别动态项目的版本之前应先释放动态部署并确认网关一致。

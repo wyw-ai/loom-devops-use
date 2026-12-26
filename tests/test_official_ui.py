@@ -34,6 +34,9 @@ class OfficialUI(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_register_only_opens_application_without_publishing(self):
+        self.run_browser("register")
+
     def test_search_and_launch_on_mobile(self):
         self.run_browser("launch")
 

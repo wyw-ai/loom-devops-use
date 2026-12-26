@@ -29,6 +29,13 @@ HINT = {
     "quota_exceeded": "容量不足，请先核对环境配额和已有分配。",
     "stale_option": "候选已失效，重新查 options。",
     "stale_plan": "站点或部署已有变化，重新查询并核对后再预览。",
+    "no_active_backends": "至少保留一个可接流量的副本。先恢复摘流副本或移除入口。",
+    "listener_required": "站点没有唯一默认监听。请先确认是否仅发布内网，再用 route_set 选择协议和端口。",
+    "zone_missing": "请先登记此根域名或选择已登记域名。",
+    "dns_record_missing": "请先用 record_set 为此名称分配公网节点。",
+    "remove_routes_first": "请先核对公开入口，在批准后移除关联路由再下线。",
+    "review_traffic_weights": "副本集合与权重不符。请先确认新权重或调整为轮询，再变更副本数。",
+    "endpoint_unavailable": "新版不再提供已公开的端点。请先迁移或关闭相关路由。",
     "source_denied": "核对来源是否已获授权。",
     "invalid_fields": "只填写此项变更需要的业务选项，目标由引用确定。",
 }
@@ -80,6 +87,11 @@ def prepare(db, site, grant, args):
 def apply(db, actor, args):
     check("publish", args)
     ref = args["plan_ref"]
+    if ref.startswith("ctl-"):
+        from manager import surface
+        return surface.apply(db, actor, args)
+    if ref.startswith("reg-"):
+        return intake.register(db, actor, args)
     if ref.startswith("git-"):
         return intake.publish(db, actor, dict(plan_ref=ref))
     with db.atomic():
@@ -145,12 +157,48 @@ def interact(db, actor, action, args, request=None):
     require(action in TOOLS, "unknown_action")
     schema = TOOLS[action]["input_schema"]
     fields(args, " ".join(schema["required"]), " ".join(schema["properties"]))
-    if action == "preview" and label(args["ref"]).startswith("connect-"):
-        fields(args, "ref repository domain", "application port")
+    if action == "inspect" and args.get("view"):
+        from manager import edge_control, units, surface
         with db.atomic():
             site = db.site()
             grant = Grant(site, actor)
-            _, _, target, _ = Catalog(db, site, grant).select(args["ref"])
+            if args["view"] == "replicas":
+                fields(args, "view deployment")
+                return units.inventory(db, site, grant, args["deployment"])
+            fields(args, "view", "environment application deployment query")
+            require(args["view"] == "network", "invalid_input")
+            result = edge_control.inspect(db, site, grant, args)
+            result["intents"] = [k for k in surface.FORM if grant.has("actions", surface._cap(k))
+                                 and (k != "edge_reset" or result["can_issue_installer"])
+                                 and (k in ("app_edit", "github_register", "replica") or site.get("edge_control"))]
+            return result
+    if action == "diagnose" and args.get("view") in ("traffic", "replica_logs"):
+        from manager import edge_control, units
+        if args["view"] == "replica_logs":
+            return units.details(db, actor, args)
+        site = db.site()
+        return edge_control.traffic(db, site, Grant(site, actor), args)
+    if action == "preview" and label(args["ref"]).startswith("ctl-"):
+        from manager import surface
+        try:
+            return surface.preview(db, actor, args)
+        except Refusal as error:
+            if error.code == "denied":
+                raise
+            return dict(state="blocked", code=error.code, hint=HINT.get(error.code,
+                        "按 options 的 required、optional 和 hint 填写 changes，核对站点权限及约束。"),
+                        **{k:v for k,v in error.details.items() if k in ("missing","extra")})
+    if action == "preview" and (label(args["ref"]).startswith("connect-") or
+                                args["ref"].split("-")[-1].startswith("git")):
+        if args["ref"].startswith("connect-"):
+            fields(args, "ref repository", "domain application port")
+        else:
+            fields(args, "ref", "domain")
+        with db.atomic():
+            site = db.site()
+            grant = Grant(site, actor)
+            _, verb, target, _ = Catalog(db, site, grant).select(args["ref"])
+            require(verb == "publish_github", "stale_option")
         draft = {k: v for k, v in args.items() if k != "ref"}
         draft.update(target)
         if "application" in draft:
@@ -173,7 +221,7 @@ def interact(db, actor, action, args, request=None):
                 if error.code == "denied":
                     raise
                 result = dict(state="blocked", code=error.code,
-                              **{k: v for k, v in error.details.items() if k in ("missing", "dependency", "candidates")})
+                              **{k: v for k, v in error.details.items() if k in ("missing", "extra", "dependency", "candidates")})
             if result.get("code") in HINT:
                 result.setdefault("hint", HINT[result["code"]])
             return public_names(result)

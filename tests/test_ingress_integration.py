@@ -119,6 +119,19 @@ class IngressIntegration(unittest.TestCase):
     def preflight(self, action, **inputs):
         return self.ask("preflight", dict(action=action, input=inputs))
 
+    def test_published_site_resources_in_both_network_directories(self):
+        self.start()
+        for scope in (dict(environment="team"), self.target):
+            view = self.ask("interaction.inspect", dict(view="network", **scope))
+            self.assertFalse(view["routes"])
+            item, = view["external_routes"]
+            self.assertEqual(item["deployment"], self.target["deployment"])
+            self.assertEqual(item["domain"], self.host)
+            self.assertEqual(item["edges"], ["bj"])
+            self.assertTrue(item["external"])
+            self.assertTrue(any(self.host.endswith("." + z["zone"]) for z in view["zones"]))
+            self.assertTrue(any(e["edge"] == "bj" and e["external"] for e in view["edges"]))
+
     def test_publish_alias_stop_upgrade_and_withdraw(self):
         available = self.ask("status", dict(target=dict(environment="team")))
         self.assertIn("bj", available["network"]["edges"])

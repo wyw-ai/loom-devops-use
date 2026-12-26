@@ -4,6 +4,9 @@ x-host: &host
   pull_policy: never
   environment: &site
     LOOM_CLUSTER_NODES: a,b
+    LOOM_DEVOPS_MANAGER_URL: "${LOOM_DEVOPS_MANAGER_URL:-}"
+    LOOM_DEVOPS_EDGE_PORTS: "${LOOM_DEVOPS_EDGE_PORTS:-}"
+    LOOM_DEVOPS_RESERVED_PORTS: "${LOOM_DEVOPS_RESERVED_PORTS:-}"
   read_only: true
   tmpfs:
     - /tmp:rw,noexec,nosuid,size=64m
@@ -20,6 +23,9 @@ x-service: &service
   networks: [internal]
 x-manager: &manager
   <<: *service
+  # The shared DB, executors and Redis stay private. Only a network-enabled
+  # manager needs egress for DNS and its outgoing frpc control connection.
+  networks: [internal, "manager-link${LOOM_DEVOPS_MANAGER_URL:+-public}"]
   healthcheck:
     test: ["CMD", "python", "-I", "-B", "/opt/loom/host/main.py", "status"]
     interval: 3s
@@ -42,6 +48,8 @@ services:
         PYTHON_IMAGE: ${DEVOPS_PYTHON_IMAGE:-python:3.14-slim-bookworm}
         DEVOPS_GO_IMAGE: ${DEVOPS_GO_IMAGE:-golang:1.26-bookworm}
         DEVOPS_BUS_SHA256: ${DEVOPS_BUS_SHA256:-}
+        DEVOPS_BUNDLE_FRPC: "${LOOM_DEVOPS_MANAGER_URL:+1}"
+        DEVOPS_FRPC_SHA256: "${DEVOPS_FRPC_SHA256:-}"
     command: ["seed"]
     user: "0:0"
     network_mode: none
@@ -110,6 +118,8 @@ services:
       retries: 38
 networks:
   internal: {internal: true}
+  manager-link: {internal: true}
+  manager-link-public: {}
 volumes:
   state:
   bootstrap:

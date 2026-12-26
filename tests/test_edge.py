@@ -1,5 +1,6 @@
 """HA entrypoint. Exercise real sockets, including requests lost after delivery."""
 
+from contextlib import closing
 import json
 import socket
 import threading
@@ -89,6 +90,17 @@ class TestEdge(unittest.TestCase):
             return reply.status, reply.headers, reply.read()
         finally:
             client.close()
+
+    def test_agent_install_and_callbacks_via_cluster(self):
+        self.assertEqual(self.fetch(path="/edge/runtime.py")[0], 200)
+        for path in ("/edge/enroll", "/edge/sync"):
+            with closing(HTTPConnection(*self.pool.server_address, timeout=5)) as client:
+                client.request("POST", path, "{}", {"Authorization": "Bearer test"})
+                reply = client.getresponse()
+                self.assertEqual(reply.status, 200)
+                reply.read()
+        self.assertEqual([row[1]["Authorization"] for row in self.a.seen + self.b.seen],
+                         ["Bearer test", "Bearer test"])
 
     def test_rotation_stop_and_recovery(self):
         self.assertEqual([self.fetch(path="/health")[1]["X-DevOps-Upstream"] for _ in range(2)],

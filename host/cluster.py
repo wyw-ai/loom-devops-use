@@ -40,6 +40,7 @@ def initialize(home, database, stage, base):
             config = read(home / "cluster.json")
             require(config["nodes"] == fabric.nodes() and config["site"] == str(db.site_id),
                     "cluster_identity_changed")
+            catalog.check_network(db.base_site())
             artifact = config["initial"]
         else:
             require(not (home / "claimed").exists(), "existing_single_site")
@@ -55,6 +56,8 @@ def serve(home, database, command, supervisor, port, *, bind="0.0.0.0", local=LO
     require(config["nodes"] == fabric.nodes() and node in config["nodes"], "wrong_member")
     with closing(database(home)) as db:
         require(config["site"] == str(db.site_id), "wrong_site")
+        if not os.getenv("LOOM_NATIVE_SITE"):
+            catalog.check_network(db.base_site(), runtime=True)
     member = local / "member.json"
     identity = dict(site=config["site"], node=node)
     if member.exists():

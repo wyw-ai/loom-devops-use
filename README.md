@@ -18,7 +18,7 @@ python start.py demo
 
 ## 适用范围
 
-**已有可运行的站点管理器与独立 OIApp。** 管理台以应用、环境为入口。每份部署都能从两处打开，依赖由管理器核对并装配。一个 OIApp 实例提供八个 Action，管理器按业务动作独立授权。管理器支持本机 Docker、Kit 组合的逐副本发布、目标 OIC 的应用管理和站点提供的适配程序。已验证一个站点的独占执行、自动恢复与离线维护。多主机执行权迁移、通用桌面供应和所有上游的自动维护仍需开发。详见[安装、使用和验证](docs/running.md)。
+**已有可运行的站点管理器与独立 OIApp。** 管理台提供应用、环境、根域名管理和公网节点管理四个入口。每份部署都能从两处打开，依赖由管理器核对并装配。一个 OIApp 实例提供八个 Action，管理器按业务动作独立授权。管理器支持本机 Docker、Kit 组合的逐副本发布、目标 OIC 的应用管理和站点提供的适配程序。已验证一个站点的独占执行、自动恢复与离线维护。多主机执行权迁移、通用桌面供应和所有上游的自动维护仍需开发。详见[安装、使用和验证](docs/running.md)。
 
 **公网交付。** 管理员[登记可用域名、网关、线路和端点](docs/network-providers.md)后，Agent 发布时只需额外指定域名。已有部署可用 `options(intent=ingress)` 独立调整映射与负载。FRPS 离线时本地服务仍可先上线，公网验证通过后再返回可访问地址。见[交付验收与覆盖范围](docs/spec/goals/ingress.md)。
 
@@ -26,12 +26,13 @@ python start.py demo
 
 ## 从哪里开始
 
-- [发现应用](docs/console.md#发现应用)展示 Loom 和官方配套服务。站点[标记已批准的来源](docs/official-services.md)并分配运行位置后，在网页确认一次即可登记并上线。内置 [PostgreSQL 和 Redis 模板](docs/data-services.md)。
-- [从网页部署 GitHub 项目](docs/console.md)只需提供公开仓库、运行环境和域名。站点管理员先[配置部署资源和授权](docs/spec/reference/projects.md#github-网页接入)。管理台还支持已有来源发布、调整副本、回滚和排查故障。
+- [添加应用 → 从模板选择](docs/console.md#添加应用)展示 Loom 和官方配套服务。站点[标记已批准的来源](docs/official-services.md)并分配运行位置后，在网页确认一次即可登记并上线。内置 [PostgreSQL 和 Redis 模板](docs/data-services.md)。
+- [从网页部署 GitHub 项目](docs/console.md)可先登记公开仓库，发布时再指定运行环境和可选域名。站点管理员先[配置部署资源和授权](docs/spec/reference/projects.md#github-网页接入)。管理台还支持已有来源发布、调整副本、回滚和排查故障。
 - [One 项目发布](docs/iteration.md)说明离线申请、批准、Registry 分发、指定 Agent 验收、撤权与回退。维护者可以[按版本授权自动发布和持续探测](docs/iteration.md#supervision)。
 - [规范入口](docs/spec/README.md)汇总目标、架构和验收。
 - [本机 RA 验收](docs/ra-evaluation.md)从空白会话测试八种业务意图，并通过网页发送一句话完成真实发布。
 - [Agent 调用契约](docs/spec/reference/actions.md)列出候选、预检、提交、追踪和内部授权。
+- [接入公网节点](docs/edge-setup.md)和[管理台操作](docs/console.md#从零开通访问)说明如何接通 FRP、解析和应用路由。
 - [域名、穿透与反向代理](docs/spec/architecture/ingress.md)说明流量如何从公网到达副本。[入口声明与变更](docs/spec/reference/ingress.md)给出部署和单独调整入口的参数。
 - [运行环境与依赖声明](docs/spec/reference/runtime.md)说明怎样选择宿主、独占沙盒、共享资源和已有设备。
 - [Minecraft 验收](docs/spec/goals/minecraft.md)从第一次分配电脑走到保留存档重建、独立升级与恢复。

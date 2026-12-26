@@ -51,7 +51,7 @@ async function action(page, name, perform) {
 
 async function checkPage(page, authenticated) {
   if (authenticated) {
-    await page.locator('#list').getByText('primary').waitFor();
+    await page.locator('#list .app-name').filter({hasText:'demo'}).waitFor();
     assert.ok(await page.locator('#login').isHidden());
   } else {
     await page.locator('#credential:enabled').waitFor();
@@ -108,6 +108,7 @@ async function login(page, remember) {
     await resume(page, true);
     const other = await page.context().newPage();
     await resume(other, true);
+    await action(other,'status',()=>other.locator('#list .app-name').filter({hasText:'demo'}).click());
     await action(other, 'status', () => other.locator('#list').getByText('primary').click());
     await other.locator('#result').filter({hasText: /"version":\s*"one"/}).waitFor({state: 'attached'});
     await action(page, 'browser_logout', () => page.locator('#logout').click());

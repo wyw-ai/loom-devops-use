@@ -77,6 +77,15 @@ class Catalog:
             info.update(registration=True, title="登记并首次上线")
         if required:
             info["required"] = required
+        if kind == "scale":
+            info["hint"] = "用 preview(ref, replicas=目标副本总数)，参数与 ref 同级，不传 changes。"
+        if kind in ("register", "switch_source"):
+            info.update(optional=["manifest"], hint="用 preview(ref) 登记。仅修改清单路径时补传 manifest，应用名由引用确定。")
+        if kind in ("launch", "reuse", "update", "rollback"):
+            info["hint"] = ("用 preview(ref) 先预览，选填项与 ref 同级，不传 changes。"
+                            "新部署默认内部访问。已有入口沿用，配置节点路由用 route_set。")
+            info["optional"] = dict(launch=["domain", "bindings", "revision"], update=["domain", "bindings", "revision"],
+                                    reuse=["domain", "bindings"], rollback=[])[kind]
         needed = [action, "get_operation"]
         if action == "publish":
             needed.extend(["build", "deploy"])
@@ -153,6 +162,38 @@ class Catalog:
                     item["domains"] = domains
                 yield item, dep
 
+    def github_locations(self, wanted, args, key):
+        if not self.site.get("github") or not wanted.intersection({"launch", "reuse"}):
+            return
+        catalog = intake.choices(self.db, self.site, self.grant) or {}
+        for source in catalog.get("projects", []):
+            app = source["project"]
+            for env in catalog["environments"]:
+                if (env["host"] not in source["hosts"] or env["offline"] or env["paused"] or
+                        env["remaining"] <= 0 or env["used"] >= env["capacity"]):
+                    continue
+                loc = env["environment"]
+                if any(d["environment"] == loc and d["project"] == app for d in self.deps.values()):
+                    continue
+                row = dict(application=app, environment=loc, source=self.apps[app]["source"],
+                           name="git-" + app, repository=source["repository"])
+                if not scoped(args, row) or key and self.key(row) != key:
+                    continue
+                target = dict(project=app, environment=loc)
+                versions = [(None, source["commit"])] if "launch" in wanted else []
+                if "reuse" in wanted:
+                    self.index_releases()
+                    versions.extend((rid, rel["revision"]) for rid, rel in self.releases[app].items()
+                                    if rel["source"] == row["source"])
+                for rid, version in versions:
+                    kind = "reuse" if rid else "launch"
+                    data = dict(row, revision=version, intent=kind, title=INTENTS[kind], optional=["domain"])
+                    if rid:
+                        data.update(release_id=rid, used_by=self.consumers[rid])
+                    stamp = digest([self.site_hash, env, data, self.apps[app]])[:20]
+                    data["ref"] = f"{kind}-{self.key(data)}-git{stamp}"
+                    yield data, "publish_github", dict(target, **({"release_id": rid} if rid else {})), None
+
     def proposals(self, args, key=None):
         intent = args.get("intent")
         wanted = {intent} if intent else DEFAULT
@@ -164,11 +205,12 @@ class Catalog:
                     continue
                 ref = "connect-{}-{}".format(self.key(env), digest([self.site_hash, env])[:20])
                 row = dict(env, intent=intent, ref=ref, title=INTENTS[intent],
-                           required=["repository", "domain"], optional=["application", "port"])
+                           required=["repository"], optional=["domain", "application", "port"])
                 yield row, "publish_github", dict(environment=env["environment"]), None
             return
         if wanted & {"register", "switch_source", "remove", "build"}:
             yield from self.registrations(wanted, args, key)
+        yield from self.github_locations(wanted, args, key)
         for row, dep in self.places(wanted):
             if not scoped(args, row) or key and self.key(row) != key:
                 continue
@@ -276,6 +318,9 @@ class Catalog:
         q = q.strip().casefold()
         size = args.get("limit", 10)
         require(type(size) is int and 1 <= size <= 50)
+        from manager import surface
+        if args.get("intent") in surface.FORM:
+            return surface.options(self.db, self.site, self.grant, args)
         def matches(row):
             terms = [row.get(k) for k in ("application", "name", "source", "deployment",
                                           "environment", "release_id", "official")]

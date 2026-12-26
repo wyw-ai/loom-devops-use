@@ -17,16 +17,18 @@ from manager.local_pg import local_database
 from manager.plan import deployment_ref
 from manager.state import Store
 from sdk.contract import Refusal, require
-from start import CONFIG, EXTERNAL, GRANT, RUN, TOKEN, lock, read, save
+from start import CONFIG, EXTERNAL, GRANT, RUN, TOKEN, edge_grant, lock, read, save
 from web.server import serve, server_at
 
 CONSOLE = "LOOM_DEVOPS_LOCAL_CONSOLE"
 AGENT = "LOOM_DEVOPS_LOCAL_AGENT"
 
 
-def bootstrap(home, cfg, db):
+def bootstrap(home, cfg, db, stack, port):
     token = home / TOKEN
     path = db.path / "site.json"
+    sample = None
+    edge = cfg.get("edge")
     if cfg["initialized"]:
         require(str(db.site_id) == cfg["site_id"], "site_identity_changed")
     else:
@@ -37,7 +39,7 @@ def bootstrap(home, cfg, db):
         if not (home / GRANT).exists():
             save(home / GRANT, secrets.token_hex(32))
         if not path.exists():
-            sources, slots = example(home) if cfg["example"] else ({}, {})
+            sources, slots = example(home, ingress=bool(edge)) if cfg["example"] else ({}, {})
             actions = ("discover status history get_operation diagnose preflight save_project "
                        "build publish deploy rollback change_runtime undeploy healthcheck").split()
             operator = dict(token_env=CONSOLE, actions=actions, approvals=actions,
@@ -45,8 +47,25 @@ def bootstrap(home, cfg, db):
                             deployments=[deployment_ref("local", "web")] if slots else [], environments=["local"],
                             intents=["start", "stop", "restart"])
             agent = dict(operator, token_env=AGENT)
-            save(path, dict(version=1, sources=sources, grants={"operator": operator, "agent": agent},
-                            environments={"local": dict(slots=slots)}))
+            site = dict(version=1, sources=sources, grants={"operator": operator, "agent": agent},
+                        environments={"local": dict(slots=slots)})
+            if edge:
+                cfg["port"] = port
+                require(port not in edge["ports"] and port != edge["control_port"], "edge_port_denied")
+                if edge["loopback_only"]:
+                    edge["manager_url"] = f"http://127.0.0.1:{port}"
+                reserved = set(edge["reserved_ports"]) | {port}
+                if slots:
+                    sample = stack.enter_context(started(home))
+                    backend = urlsplit(sample).port
+                    require(backend not in edge["ports"] and backend != edge["control_port"], "edge_port_denied")
+                    slots["web"]["units"]["web"]["port"] = backend
+                    reserved.add(backend)
+                edge["reserved_ports"] = sorted(reserved)
+                site["edge_control"] = edge
+                site["grants"] = dict(operator=edge_grant(operator, operator=True), agent=edge_grant(agent))
+                save(home / CONFIG, cfg)
+            save(path, site)
         cfg.update(initialized=True, site_id=str(db.site_id))
         save(home / CONFIG, cfg)
     for name, file in ((CONSOLE, TOKEN), (AGENT, GRANT)):
@@ -54,7 +73,15 @@ def bootstrap(home, cfg, db):
         require(len(key) >= 24, "site_incomplete")
         os.environ[name] = key
     require(os.environ[CONSOLE] != os.environ[AGENT], "site_incomplete")
-    db.base_site()
+    site = db.base_site()
+    if cfg["example"] and sample is None:
+        slot = site["environments"]["local"]["slots"].get("web", {})
+        backend = slot.get("units", {}).get("web", {}).get("port", 0) if edge else 0
+        sample = stack.enter_context(started(home, backend))
+    conf = site.get("edge_control")
+    network = (dict(manager_url=conf["manager_url"], ports=conf.get("ports", [80, 443]),
+                    loopback_only=bool(conf.get("loopback_only"))) if conf else None)
+    return sample, network
 
 
 def bind(db, port):
@@ -78,8 +105,7 @@ def supervise(home, instance):
                stack.enter_context(local_database(home, Path(cfg["bin_dir"]))))
         db = stack.enter_context(closing(Store(home / "site", _url=url)))
         server = stack.enter_context(bind(db, cfg["port"]))
-        bootstrap(home, cfg, db)
-        sample = stack.enter_context(started(home)) if cfg["example"] else None
+        sample, network = bootstrap(home, cfg, db, stack, server.server_port)
         server.instance = instance
         stop = home / "stop"
         quitting = False
@@ -93,6 +119,7 @@ def supervise(home, instance):
 
         signal.signal(signal.SIGTERM, shutdown)
         save(home / RUN, dict(instance=instance, site_id=str(db.site_id), port=server.server_port,
+                             edge_control=network,
                              database="external" if cfg["external"] else "local",
                              example_port=urlsplit(sample).port if sample else None))
         try:

@@ -1,5 +1,41 @@
 # 站点网络接入
 
+新节点在[启用公网节点与回源](edge-setup.md)后使用管理台或 `options`、`preview`、`apply`。本页分别描述由本站登记的独立业务线路和站点已有的外部网关。一个节点名、一个根域名只能有一个写入方。已有网关在新节点清单中标注「站点维护」，不会被接入脚本重配。
+
+## 通过管理台接入
+
+一个正式站点 `site.json` 中的策略示例如下。网络地址、回源环境与可授权的端点由管理员设定。授权时同时限定应用、部署、环境、节点、根域、业务域名和端点。注意 `manage_network` 允许维护网络资源，`set_ingress` 决定能否修改应用入口。只有拥有 `edge_installer` 操作和审批权的人能取得一次性命令。Agent 不能通过参数替换管理地址、指向任意后端或读取密钥。
+
+```json
+{
+  "edge_control": {
+    "manager_url": "https://ops.example.net",
+    "ports": [80,443,9000],
+    "reserved_ports": [22,65533,5432,6379,8850],
+    "control_port": 7000,
+    "tunnel_port_start": 24300,
+    "environments": ["preview"],
+    "allow_endpoints": ["web","events"],
+    "default_listener": {"protocol":"https","port":443,"cert":"preview"},
+    "certificates": {"preview":["*.preview.example.com"]},
+    "dns": {
+      "preview.example.com": {
+        "kind":"cloudflare", "zone_id":"00000000000000000000000000000000",
+        "token_env":"LOOM_PREVIEW_DNS_TOKEN", "owner":"preview", "ttl":120
+      }
+    }
+  }
+}
+```
+
+- 公网节点独立目录下的 `certs/preview.crt` 与 `certs/preview.key` 用于上述 HTTPS 监听。证书由管理员提供。未配置唯一默认监听时请用 `route_set` 明确指定，不自动公开 443 或降级为明文。只有一个获准的非 443 端口时，简写域名可使用该 HTTP 端口。裸 IP 通过节点关联，不占用 DNS 区。
+- 默认使用系统 DNS。隔离站点可额外安装 `dnspython` 并通过 `dns_resolver` 设置独立 IPv4 地址和端口。`external` 模式只核验 A 记录，`managed` 要求按区授权的 Cloudflare 连接和属主标记。配置 `dns` 不会自行认领已有记录。涉及其他属主、状态漂移或无法判断写入结果时停止覆盖。当前管理台仅支持解除外部解析的登记，托管记录的删除需由站点管理员单独核对。
+- 零依赖的安装引导要求目标机有受支持的 Python 和访问管理地址的能力。脚本带十分钟有效、仅限一个节点的单次码，含码的浏览器响应禁止缓存。管理器只保存其摘要。授权变更或重新签发后旧邀请无法使用。同步调用必须由已绑定身份发起，返回的线路配置限当前节点，真实后端地址只存在回源侧。
+- 管理器侧运行回源进程和独立 DNS 观察任务，分别用站点级 PostgreSQL 锁选出唯一执行者。已加载的回源网关在数据库短暂不可达时保留最后配置。它必须能到达部署位置的实际后端，Docker 内部名需要可解析且共享受控网络。端口池应与原有 SSH 穿透、数据服务、控制端口和对外监听分开。DNS 核验、线路探测和流量上报均异步执行。
+- 站点原生运行位置可声明每个 unit 的 `members`，成员以 name 区分，可设置站点可达的 backend_host、port、host 标签、log_file 和 terminal_url。查看副本日志要求 `diagnose` 与 `audit.logs`，站点需提供已脱敏的专用日志。`replica_terminal` 只记录访问并返回已登记的 HTTPS 登录入口，实际鉴权和会话审计由该网关执行。
+
+## 站点预置网关
+
 应用在 `deploy` 或 `set_ingress` 里提交域名、端点等[入口参数](spec/reference/ingress.md)。管理员先登记下列 `site.network` 资源，配置中只写凭据引用。授权、主机及路径冲突由入口规划器在访问实际资源之前检查。网络适配器只对批准的边缘节点执行操作。
 
 ## 复用泛解析和公网网关

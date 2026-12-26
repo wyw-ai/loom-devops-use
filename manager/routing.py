@@ -39,6 +39,12 @@ def catalog(site, name, grant):
                 for s in grant.data.get("domains", [])
             ):
                 continue
+            if site.get("edge_control") and not any(
+                    pattern == z["name"] or pattern.endswith("."+z["name"])
+                    for z in net.get("zones", [])):
+                # Application-scoped allowances may refer to a registered edge zone.
+                # Its live links are loaded from the network registry, not site.network.
+                continue
             rules = ingress._zone(net, pattern)
             zones.add(rules[0]["name"])
             names = set(policy["allowed_edges"])

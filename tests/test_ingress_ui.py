@@ -67,9 +67,15 @@ async function check(page) {
     if (action === 'browser_login') return route.fulfill({json:{authenticated:true,ref:'fixture',expires_at:Date.now()+600000}});
     requests.push({action,input});
     if (action === 'discover') return route.fulfill({json:{items:input.query?[dep]:[env,dep,{kind:'project',project:'music'}],
-      choices:{sources:[{source:'repo',project:'music',registered:true,revisions:['r1','r2'],current:'r2'}],
+      choices:{network:true,sources:[{source:'repo',project:'music',registered:true,revisions:['r1','r2'],current:'r2'}],
       slots:[{environment:'test',project:'music',name:'music-next'}]}}});
-    if (action === 'status') return route.fulfill({json:input.target.environment?{...env,network}:passed?routed:
+    if (action === 'interaction.inspect' && input.view === 'network') return route.fulfill({json:{
+      zones:[{zone:'example.com',external:true,records:[]}],edges:[{edge:'bj',external:true,status:'external'}],
+      routes:[],lines:[{edge:'bj',environment:'test',transport:'frp',status:'external'}],intents:[],
+      external_routes:[{route:'ing-x',application:'music',domain:old.domain,environment:'test',deployment:dep.deployment,
+        path:old.path,edges:['bj'],status:passed?'verified':'pending',external:true}],
+    }});
+    if (action === 'status') return route.fulfill({json:input.target.project?{project:'music'}:input.target.environment?{...env,network}:passed?routed:
       {...dep,ingress_revision:3,ingress_status:'pending',ingress:[old],
        public_checks:[{domain:old.domain,business:'pending',code:'dns_not_ready'}]}});
     if (action === 'options') {
@@ -103,7 +109,8 @@ async function check(page) {
   const go = async kind => {
     await $('toggle').click();
     await $('menu').locator('[data-page="environment"]').click();
-    await $('environmentTabs').locator('[data-page="'+kind+'"]').click();
+    await $('list').locator('.environment-name').click();
+    await $('sections').locator('[data-section="'+(kind==='network'?'network':'resources')+'"]').click();
   };
   const preview = async (which='preflight') => {
     await $('preview').click();
@@ -114,19 +121,33 @@ async function check(page) {
   await page.goto('http://127.0.0.1:8585/');
   await page.getByLabel('管理凭据').fill('fixture');
   await page.getByLabel('管理凭据').press('Enter');
+  await $('list').locator('.app-name').click();
+  await $('sections').locator('[data-section=locations]').click();
   await $('list').getByText('music-prod').waitFor();
   assert.ok(!await $('topology').isVisible());
-  await $('tasks').getByText('新建部署').click();
+  await $('create').click();
   await $('fields').getByText('发布到 music-next').waitFor();
   await $('publishDomain').fill('new.example.com');
   assert.deepEqual(await preview('preview'),{ref:'test-placement',domain:'new.example.com'});
   await close('editor');
-  await $('tasks').getByText('绑定域名').click();
-  await $('taskBody').getByText(dep.name).click();
+  await $('list').getByText('域名与路由').click();
+  await $('addRoute').click();
   await $('routeDomain').waitFor();
   assert.ok(await $('change').isHidden());
   await close('drawer');
+  for (const [kind,entry] of [['zone','example.com'],['edge','bj']]){
+    await $('toggle').click();
+    await $('menu').locator('[data-page="'+kind+'"]').click();
+    await $('list').getByText(entry,{exact:true}).click();
+    await $('list').getByText('站点维护 · 只读',{exact:true}).waitFor();
+    assert.ok(await $('create').isHidden());
+    assert.equal(await $('list').getByText('日志与连接').count(),0);
+    await $('list').getByText('管理运行',{exact:true}).click();
+    await $('summary').getByText(dep.name).waitFor();
+    await close('drawer');
+  }
   await go('network');
+  await $('overview').getByText('站点维护 · 只读',{exact:true}).waitFor();
   await $('graph').locator('.station').first().waitFor();
   assert.equal(await $('graph').locator('a').count(),0);
   passed=true;
@@ -158,11 +179,8 @@ async function check(page) {
   await close('drawer');
   passed=false;
   await go('environment');
-  const envRow = $('list').locator('button.resource').filter({hasText:'test'});
-  await envRow.click();
-  await $('networkTab').click();
-  for (const key of Object.values(network)) await $('routes').getByText(key[0]).waitFor();
-  await close('drawer');
+  const envRow = $('list').locator('.inventory');
+  for (const key of Object.values(network)) await envRow.getByText(key[0]).first().waitFor();
   const previous = await envRow.elementHandle();
   const search = page.waitForResponse(response => {
     if (response.url() !== 'http://127.0.0.1:8585/v1/call') return false;
@@ -188,7 +206,7 @@ async function check(page) {
   assert.equal(await $('action').inputValue(),'apply');
   assert.ok(await $('advanced').isHidden());
   await $('fields').locator('[name=revision]').selectOption('r1');
-  assert.ok(await $('publishDomain').isHidden());
+  assert.equal(await $('publishDomain').inputValue(),'');
   assert.deepEqual(await preview('preview'),{ref:'update-prod',revision:'r1'});
   await close('editor');
   await $('networkTab').click();

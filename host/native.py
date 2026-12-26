@@ -68,6 +68,7 @@ def prepare(db, home, actor, bindings):
     argv = [sys.executable, "-I", "-B", str(main.BASE / "host/adapter.py"), str(home),
             catalog.DEPLOYMENT, str(db.path)]
     unit = dict(provider="native", argv=argv, timeout=75)
+    site["self_deployment_ref"] = catalog.DEPLOYMENT
     envs["local"] = dict(slots=dict(manager=dict(project=APPLICATION, units=dict(manager=unit))),
                          executor=nodes[0])
     site["sources"]["devops"] = dict(project=APPLICATION, builder=dict(argv=argv), revisions={})

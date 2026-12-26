@@ -34,6 +34,9 @@ class OnboardUI(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_registration_and_internal_github_publish(self):
+        self.run_browser("register")
+
     def test_github_publish_on_mobile(self):
         self.run_browser("github")
 

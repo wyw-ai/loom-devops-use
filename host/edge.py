@@ -115,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path not in ("/", "/health"):
+        if self.path not in ("/", "/health", "/edge/runtime.py"):
             return self.send_error(404)
         self.forward()
 
@@ -136,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
         headers = {k: self.headers[k] for k in REQUEST_HEADERS if k in self.headers}
         if len(body) != int(size) or any("\r" in v or "\n" in v for v in headers.values()):
             return self.send_error(400)
-        if post and self.path != "/v1/call":
+        if post and self.path not in ("/v1/call", "/edge/enroll", "/edge/sync"):
             return self.send_error(404)
         retry = not post or read_only(body)
         choices = self.server.candidates()
