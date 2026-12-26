@@ -6,6 +6,10 @@ on:
       target:
         type: string
         default: packages
+      packages:
+        description: Optional catalog recipe keys for the packages target
+        type: string
+        default: ''
   push:
     branches: [main]
     paths: [app/**, catalog/**, .github/workflows/registry-build.yml]
@@ -40,6 +44,7 @@ jobs:
     env:
       REPO: ${{ github.event.repository.name == 'memory-use' && 'loom-memory' || github.event.repository.name }}
       TARGET: ${{ inputs.target || 'packages' }}
+      RECIPES: ${{ inputs.packages || '' }}
     outputs:
       artifact-id: ${{ steps.archive.outputs.artifact-id }}
     steps:
@@ -89,10 +94,15 @@ jobs:
           # Use the Polaris-B release calendar (UTC+08) for both CI and operator builds.
           $seconds = git -C "src/$env:REPO" show -s --format=%ct HEAD
           $date = [DateTimeOffset]::FromUnixTimeSeconds($seconds).ToOffset([TimeSpan]::FromHours(8)).ToString('yyyy.Mdd', [cultureinfo]::InvariantCulture)
-          # Reserve 1..999 for operator-seeded snapshots of the same day.
-          $build = 1000 + [long]$env:GITHUB_RUN_NUMBER
+          # Reserve the next 99 numbers for derived releases (e.g. a rebuilt Bundle).
+          $build = 1000 + 100 * [long]$env:GITHUB_RUN_NUMBER
           $extra = @()
-          if ($env:TARGET -eq 'windows-code-mode') {
+          if ($env:RECIPES) {
+            if ($env:TARGET -ne 'packages' -or $env:RECIPES -cnotmatch '^[a-z0-9-]+(,[a-z0-9-]+)*$') {
+              throw 'Invalid recipe selection for this target'
+            }
+            $extra = @('--only', $env:RECIPES)
+          } elseif ($env:TARGET -eq 'windows-code-mode') {
             $extra = @('--only', 'code-mode', '--platform', 'windows')
           } elseif ($env:TARGET -ne 'packages') {
             $extra = @('--only', 'browser', '--browser', '--platform', $env:TARGET)

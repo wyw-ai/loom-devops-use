@@ -6,7 +6,7 @@
 
 ## 受管软件包从构建到上架
 
-1. 来源仓库在 main 有相应路径变动时调用公共工作流，也可在 main 手动触发。普通 CI 版本取提交的 UTC+08 日期和工作流运行序号加 1000。同一次运行的不同平台与重试沿用原版本。Windows Code Mode 使用独立的 Windows Runner 和 MSVC，先解压成品并通过启动和 Lua 求值检查。
+1. 来源仓库在 main 有相应路径变动时调用公共工作流，也可在 main 手动触发。普通 CI 版本取提交的 UTC+08 日期和 `1000 + 100 × 工作流运行序号`，每批留出 99 个后续版本号供 Bundle 重组等派生发布。调用方确认只有特定配方受影响时可向 `packages` 目标传入逗号分隔的 `packages` 配方名，省略时构建该目标的所有配方。同一次运行的不同平台与重试沿用原版本。Windows Code Mode 使用独立的 Windows Runner 和 MSVC，先解压成品并通过启动和 Lua 求值检查。
 2. 上传作业通过 GitHub OIDC 向 `https://devops-b.canfuu.com/registry/v1/upload` 分块交付。接收端核对工作流、仓库身份、可见性、提交、发布者、归档坐标和通道。受管包进入私有候选区。日志中的 `delivered` 只能证明交付。站点当前保留未列入 `managed` 的获准包的直接发布路径，迁入时须明确覆盖相关 App 和 Bundle。服务端 Release 仍按[来源交付流程](update-sources.md)处理。
 3. 已发布版本来自站点制品元数据及通道清单。候选按种类、包名、版本、来源仓库和提交组织。所需平台未到齐时，目录可以有候选，仍无法确认分发。若没有候选，先查来源 CI 与站点签收。当前管理台和 Agent 只消费已交付的候选，不会凭空触发 GitHub 构建。
 4. 预览 filesystem 时，站点用同平台、架构下已发布的最新 Workspace Bundle 和固定摘要的成员归档重建。保留 workspace、shell、skills 的版本、文件和声明，替换 filesystem。实际影响集合按清单解析。核对两个平台的 App 和 Bundle，允许派生 Bundle 使用独立的新版本。若该 Bundle 从未发布，先交付所有成员并单独发布首份 Bundle，站点不会猜测组合关系。
