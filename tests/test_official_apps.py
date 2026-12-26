@@ -28,7 +28,7 @@ class OfficialApps(unittest.TestCase):
     def args(self, kind):
         if kind == "chat":
             (self.payload / "oiapp").mkdir()
-            for path in ("chat.py", "server.py", "event_bus.py", "schema.sql", "oiapp/worker.py", "requirements.txt"):
+            for path in ("chat_runner.py", "chat.py", "server.py", "event_bus.py", "schema.sql", "oiapp/worker.py", "requirements.txt"):
                 (self.payload / path).touch()
             self.database.write_text("postgresql://example.invalid/test")
             self.redis.write_text("redis://example.invalid/0")

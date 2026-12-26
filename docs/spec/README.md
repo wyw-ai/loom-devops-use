@@ -5,7 +5,7 @@
 | 要解决的问题 | 阅读位置 |
 | --- | --- |
 | 怎样把 OIApp 及受影响的 Bundle 一起发布到 Registry，保持设备不变 | [分发验收](goals/acceptance.md#distribution) · [批次与依赖归属](architecture/deployment.md#distribution) · [Agent 操作](reference/actions.md#distribution) · [站点与 CI](../registry.md#setup) |
-| 运行中的包从哪来，怎样检查和确认下一版 | [来源与更新验收](goals/acceptance.md#updates) · [交付与发布分工](architecture/deployment.md#sources) · [检查结果与更新步骤](reference/actions.md#updates) · [站点接入](../update-sources.md) |
+| 同一仓库如何交付多个服务，如何从主干构建更新指定部署 | [站点接入与制品清单](../update-sources.md#server-ci) · [交付与发布分工](architecture/deployment.md#sources) · [检查结果与更新步骤](reference/actions.md#updates) · [来源与更新验收](goals/acceptance.md#updates) |
 | 已有 Caddy、Nginx 如何登记、接管和归还 | [网关归属验收](goals/ingress.md#ownership) · [网关分工](architecture/ingress.md) · [交互契约](reference/ingress.md#gateway) |
 | 页面与对象如何对应，如何验收从接入到回滚 | [五个入口与应用详情](architecture/console.md) · [跨入口验收](goals/acceptance.md#console) |
 | 怎样部署 DevOps 自己、更新期间如何继续接收请求 | [Compose 启动与自更新](../self-host.md) · [活动版本与执行权](architecture/distributed.md#local) |
@@ -41,7 +41,7 @@
 8. **指定域名即可交付服务。** 站点预先配置网络资源和授权。发布时根据目标环境、域名和项目端点解析访问路径，外网验收通过才报告公网可用。未申请入口的部署默认保持私有。
 9. **入口与版本可以独立变化。** 换域名、加别名、调整线路无需重建应用。副本滚动、重建、扩缩容无需改域名。操作者能从一个地址追到实际副本，也能从一条共享线路查到受影响的入口。
 10. **每对公网节点与环境独立选择回源方式。** 新建默认 WireGuard，支持 FRP TCP、FRP WebSocket 和受信直连。已有选择保持不变。更换线路时先说明对路由和长连接的影响，未经授权不得自动换协议或改动运维通道。
-11. **运行版本有据可查，检查更新不改变部署。** 应用显示下一次从哪里取版本，每份 Release 保留当次可核验的出处。缺证据、未绑定和检查失败都应如实说明。CI 交付候选，站点按授权发布到指定部署，管理器自身也遵守同一流程。
+11. **主干自动构建，站点按需发布。** 官方服务从 `main` 交付。同一提交的多份制品分别签收、检查、发布与回滚。管理台和只获 DevOps 授权的 Agent 可独立更新指定部署，包括管理器自身。检查不改变运行版本，每份 Release 保留当次可核验的出处。缺证据、未绑定和检查失败都应如实说明。
 12. **分发与设备升级独立授权。** 人和 Agent 能看清受管 OIApp 的来源、候选平台、受影响的 Bundle 和每项回执。站点按实际依赖重建，确认后上架。设备保留原版本、实例和权限，另行决定何时安装或升级。
 
 管理台和 OIApp 共用同一套候选、预检、受理和追踪逻辑。管理器内部保留细粒度的执行授权。站点通过[网络接入配置](../network-providers.md)限定管理范围。服务可独立部署，线路离线期间显示待验证。已接入的资源与待验收的拓扑见[公网交付验收](goals/ingress.md)。

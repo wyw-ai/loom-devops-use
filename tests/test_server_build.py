@@ -1,4 +1,4 @@
-"""The manager build is safe to run without OIDC or site configuration."""
+"""The manager, entry and probe build without OIDC or site configuration."""
 import hashlib
 import json
 import os
@@ -41,11 +41,62 @@ class ServerBuild(unittest.TestCase):
                                  for p in archive.namelist()))
 
     def test_another_commit_or_changed_tree_cannot_be_published(self):
-        for commits in (["b" * 40], [self.commit, "b" * 40]):
-            with self.subTest(commits=commits), patch.object(build, "clean_commit", side_effect=commits):
-                with self.assertRaises(SystemExit):
-                    build.main(self.out)
-                self.assertFalse(self.out.exists())
+        for target in ("manager", "entry", "probe"):
+            for commits in (["b" * 40], [self.commit, "b" * 40]):
+                with self.subTest(target=target, commits=commits), patch.object(
+                        build, "clean_commit", side_effect=commits):
+                    with self.assertRaises(SystemExit):
+                        build.main(self.out, target)
+                    self.assertFalse(self.out.exists())
+
+    def test_templates_are_independent_reproducible_docker_contexts(self):
+        expected = {
+            "entry": {"image/Dockerfile", "image/default.conf"},
+            "probe": {"site/Dockerfile", "site/default.conf", "site/index.html"},
+        }
+        for target, files in expected.items():
+            with self.subTest(target=target), patch.object(build, "clean_commit", return_value=self.commit):
+                out = self.out / target
+                other = self.out / (target + "-repeat")
+                build.main(out, target)
+                build.main(other, target)
+                name = target + "-server.zip"
+                self.assertEqual({p.name for p in out.iterdir()}, {name, "source.json", "SHA256SUMS"})
+                for p in out.iterdir():
+                    self.assertEqual(p.read_bytes(), (other / p.name).read_bytes())
+                data = (out / name).read_bytes()
+                digest = hashlib.sha256(data).hexdigest()
+                self.assertEqual((out / "SHA256SUMS").read_bytes(), f"{digest}  {name}\n".encode())
+                self.assertEqual(json.loads((out / "source.json").read_bytes()), {
+                    "schema": 1, "commit": self.commit, "repository": build.REPOSITORY,
+                    "artifact": name, "platform": "linux/amd64", "sha256": digest,
+                    "size": len(data), "dependencies": {},
+                })
+                with ZipFile(out / name) as archive:
+                    self.assertCountEqual(archive.namelist(), files)
+                    for path in files:
+                        text = archive.read(path).decode("utf-8")
+                        self.assertNotIn("\r", text)
+                        if path.endswith("/Dockerfile"):
+                            self.assertRegex(text, r"^FROM nginx@sha256:[0-9a-f]{64}\n")
+                    if target == "entry":
+                        conf = archive.read("image/default.conf")
+                        self.assertIn(b"unix:/run/loom/manager.sock:", conf)
+                        self.assertIn(b"unix:/run/loom/registry.sock:", conf)
+                        self.assertIn(b"limit_except POST", conf)
+                    else:
+                        self.assertIn(b"location = /health", archive.read("site/default.conf"))
+                        self.assertIn(b'<!--#echo var="hostname" -->', archive.read("site/index.html"))
+
+    def test_unrelated_site_files_are_not_included(self):
+        source = self.out.parent / "services/entry/image"
+        source.mkdir(parents=True)
+        for name in ("Dockerfile", "default.conf", ".env", "site.json"):
+            (source / name).write_bytes(b"hello\r\n")
+        with patch.object(build, "ROOT", self.out.parent.resolve()):
+            with ZipFile(build.build(self.out.parent, "entry")) as archive:
+                self.assertCountEqual(archive.namelist(), ["image/Dockerfile", "image/default.conf"])
+                self.assertEqual(archive.read("image/default.conf"), b"hello\n")
 
     def test_reject_untracked_inputs(self):
         with patch.object(build.subprocess, "check_output",

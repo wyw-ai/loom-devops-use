@@ -69,7 +69,6 @@ def build(output):
         "providers/official_apps.py",
         "providers/local_oic.py",
         "providers/local_bundle.py",
-        "providers/chat_runner.py",
         "providers/github.py",
         "manager/ingress.py",
         "manager/routing.py",

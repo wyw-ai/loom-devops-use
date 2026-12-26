@@ -20,6 +20,8 @@ python start.py demo
 
 **已有可运行的站点管理器与独立 OIApp。** 管理台提供应用、环境、分发仓库、根域名管理和网关管理五个入口。每份部署都能从应用和环境两处打开，依赖由管理器核对并装配。一个 OIApp 实例提供八个 Action，管理器按业务动作独立授权。管理器支持本机 Docker、Kit 组合的逐副本发布、目标 OIC 的应用管理和站点提供的适配程序。已验证一个站点的独占执行、自动恢复与离线维护。多主机执行权迁移、通用桌面供应和所有上游的自动维护仍需开发。详见[安装、使用和验证](docs/running.md)。
 
+**通过 DevOps 更新服务。** 接入[主干 CI](docs/update-sources.md#server-ci)后，推送到 `main` 会触发构建。站点逐件签收，同一仓库的管理器、入口和探针可各自发布。在「应用 → 详情 → 更新来源」检查目标部署，或让只获 DevOps 授权的 Agent 检查。核对候选、预览并确认后，按操作号验证运行版本和健康。后续更新无需开发工作区或 SSH。
+
 **OIApp 与 Bundle 分发。** 在[已配置的站点](docs/registry.md#setup)，CI 交付受管候选。管理台「分发仓库」或 Agent 可预览、确认并查回执。以更新 filesystem 为例，DevOps 按已发布的依赖关系重建受影响的 Workspace Bundle，保留其他成员的版本和摘要。上架不会安装软件、重启实例或更改设备授权。普通本机启动不附带 Registry 发布身份。
 
 **公网交付。** 管理员[登记可用域名、网关、线路和端点](docs/network-providers.md)后，Agent 发布时只需额外指定域名。每个公网节点与环境之间可[单独选择回源方式](docs/spec/reference/ingress.md#transport)，新建默认 WireGuard，也可选 FRP TCP、FRP WebSocket 或已获准的私网直连。用 `options(intent=line_bind)` 调整连接方式，托管入口用 `options(intent=route_set)` 调整路由与负载。线路离线时本地服务仍可先上线，公网验证通过后再返回可访问地址。见[交付验收与覆盖范围](docs/spec/goals/ingress.md)。
@@ -51,7 +53,9 @@ python start.py demo
 | 目标路径 | 维护内容 |
 | --- | --- |
 | `manager/` | 项目和部署清单、依赖计划、授权范围、发布记录、维护策略、跨主机协调 |
-| `catalog/` | OIApp 和 Bundle 构建、候选签收、依赖验证、重组与 Registry 发布。站点进程单独安装 |
+| `ci/`、`services/` | 服务端制品的构建与交付、管理台入口和公网探针的通用镜像模板 |
+| `catalog/` | 服务端制品签收，OIApp 和 Bundle 构建、候选签收、依赖验证、重组与 Registry 发布。站点进程单独安装 |
+| `host/` | 受信来源导入、管理器版本暂存与切换 |
 | `executor/` | 主机侧操作日志、执行权核验、检查点、切换、探测、回退和限定范围的产物清理 |
 | `providers/` | Docker、原生服务、OIC、Sandbox 的调用适配。目标还包括 DNS、证书、网关与隧道适配 |
 | `app/` | 普通 OIApp `loom-devops` 的清单、worker 和调用身份检查 |

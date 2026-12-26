@@ -2,13 +2,39 @@
 
 管理员先核对应用、运行 Release、已授权来源和回滚所需的旧快照。仅需查看或更新时，直接用[八个 Action 中的来源检查流程](spec/reference/actions.md#updates)。检查只刷新候选，CI 不直接上线。
 
-## 选择交付方式
+<a id="server-ci"></a>
 
-**服务端构建优先用 OIDC 签收。** 本仓[工作流](../.github/workflows/server-build.yml)从干净的触发提交生成 Linux amd64 的 `manager.zip`、`source.json` 和 `SHA256SUMS`。构建、送达站点、发布 GitHub Release 是独立结果。具体接入按下列顺序进行。
+## 接入主干 CI
 
-1. 在[现有 HTTPS 上传接收端](registry.md)部署匹配的 [ingest.py](../catalog/ingest.py) 和 [server_receipts.py](../catalog/server_receipts.py)。接收策略的 `audience` 为 `https://<主机名>/registry/v1/upload`。在 `servers["组织/仓库"]` 填真实仓库 `id`、`visibility`、制品名 `artifact` 和 `refs`。后者将完整引用如 `refs/heads/main` 映射到获准的 40 位提交。只有明确长期信任主分支时，才可对该分支使用 `follow`。
-2. 在 GitHub 仓库变量中设 `LOOM_SERVER_HOST` 为纯主机名，`LOOM_SERVER_DELIVERY=true`。本仓推送到 `main` 或 `codex/**` 可构建，也可手动触发。向站点交付还要求工作流允许该分支，当前为 `main` 和 `codex/gateway-management`。只给交付任务短时 OIDC 身份，无需站点发布凭据。
-3. 接收端核验仓库、事件、GitHub 托管运行器、工作流、分支和提交，再校验大小与 SHA-256。服务端文件上限 128 MiB。完整回执位于 `<spool>/servers/<run_id>/receipt-<run_attempt>.json`，同目录按摘要存放制品。此目录独立于公开 OIApp 包，导入器仅需读取。
+官方服务只从 `main` 交付。推送后由各仓的 `.github/workflows/server-build.yml` 构建，也可选定 `main` 手动触发。一个仓库可以交付多个可独立更新的应用。每份 Linux amd64 制品附单独的 `source.json` 和 `SHA256SUMS`，记录仓库、提交、制品名、平台、依赖提交、长度和摘要。
+
+| 仓库 | 应用与制品 | 导入方式 |
+| --- | --- | --- |
+| `wyw-ai/loom-devops-use` | 管理器 `manager.zip` | 宿主暂存 |
+| `wyw-ai/loom-devops-use` | 管理台入口 `entry-server.zip`、公网探针 `probe-server.zip` | 分别导入镜像构建目录 |
+| `wyw-ai/loom-remote-agent` | RA `loom-harness` | 替换模板内二进制 |
+| `wyw-ai/loom-oi` | OIS `ois` | 替换模板内二进制 |
+| `wyw-ai/loom-oi` | Registry 服务 `registry-server.zip` | OIApp 服务整包 |
+| `wyw-ai/loom-chat` | Chat 主服务 `chat-server.zip` | OIApp 服务整包 |
+
+本仓的[构建工作流](../.github/workflows/server-build.yml)在同一次运行中依次交付三个制品，另将管理器发布为公开 GitHub Release。构建成功、站点签收、公开 Release 和部署上线分别核实。服务端制品与[供设备安装的 OIApp 和 Bundle](registry.md#setup)分开管理。
+
+### 配置站点签收
+
+1. 在[现有 HTTPS 上传接收端](registry.md#setup)部署配套的 [ingest.py](../catalog/ingest.py) 和 [server_receipts.py](../catalog/server_receipts.py)。接收策略的 `audience` 为 `https://<主机名>/registry/v1/upload`。在 `servers["组织/仓库"]` 填真实仓库 `id`、`visibility`、获准的 `artifacts` 和 `refs`。下例仅展示单个仓库的规则，需替换示例 ID 和可见性。即使只收一种制品，也要填写不重复的字符串列表。
+
+   ```json
+   {
+     "id": 123456,
+     "visibility": "public",
+     "artifacts": ["manager.zip", "entry-server.zip", "probe-server.zip"],
+     "refs": {"refs/heads/main": "follow"}
+   }
+   ```
+
+2. 只有明确长期信任该仓主干时才用 `follow`，单次验收可换成核准的 40 位提交。迁移已有接收策略时将单个 `artifact` 改为 `artifacts` 列表，去掉开发分支授权，保留旧回执与回滚制品。同步更新并重载接收端及导入器。
+3. 在 GitHub 仓库变量中设 `LOOM_SERVER_HOST` 为纯主机名，`LOOM_SERVER_DELIVERY=true`。交付任务使用短时 OIDC 身份，无需站点登录、SSH 或发布凭据。
+4. 接收端核验仓库、事件、GitHub 托管运行器、工作流、分支、提交和获准制品，再校验长度与 SHA-256。单份文件上限 128 MiB。每个制品独立写入 `<spool>/servers/<run_id>/receipt-<run_attempt>-<artifact>.json`，同目录按摘要存放文件。重送同一份回执必须内容一致。一次运行若只送达部分制品，只能核实已有回执的部分。
 
 ## 让管理器检查候选
 
@@ -37,13 +63,32 @@
 | 固定镜像 | `kind="image"`，`location` 填镜像名，`ref` 填已批准的来源修订。该快照清单只能有一个 `registry` 或 `offline` 镜像制品。站点 `pins["镜像名:标签"]` 固定本地镜像 ID，构建时再次核对。检查不会遍历远端标签或自动拉取新镜像 |
 | 手工快照 | 仅人工导入时设 `kind="manual"`。缺少 `upstream` 表示未绑定。保留原有快照和 Release，不能推断上游版本 |
 
-普通服务端制品去掉 `manager`，用 `template` 指定已核准的模板修订，`replace` 指定模板中已有文件的相对路径，文件名必须与 `artifact` 一致。导入器校验模板并在副本中替换文件。管理器走专用暂存，限 `devops` 或 `devops-manager` 项目的 `manager.zip`，另受宿主的 32 MiB 包大小和依赖兼容检查约束。
+<a id="layouts"></a>
+
+### 从制品装配候选
+
+接收策略可以认可多个制品，每个应用的 `upstream.artifact` 只选一个。站点决定目标环境、部署清单、端口、挂载、数据目录和授权。新快照保留这些约束，发布时分别核对交付包、部署快照和运行单元的摘要。
+
+| 方式 | 适用范围 |
+| --- | --- |
+| `manager=true` | 限 `devops` 或 `devops-manager` 项目的 `manager.zip`。由宿主专用暂存，另受 32 MiB 和依赖兼容检查约束 |
+| 单文件 | RA 和 OIS 省略 `manager`，用 `template` 指定核准的模板修订，`replace` 指定模板内已有文件的相对路径，文件名必须与 `artifact` 一致 |
+| `layout="tree"` | 将 ZIP 内的文件装配到站点模板。入口包提供 [`image/`](../services/entry/image/)，探针包提供 [`site/`](../services/probe/site/)。入口镜像使用容器内固定的 `/run/loom/manager.sock`、`/run/loom/registry.sock`，由站点挂载并配置域名和路由 |
+| `layout="oiapp"` | 导入站点运行的 OIApp 服务整包。Chat 主服务包括 HTTP 服务和适配器，Registry 服务需保留已批准的发布操作。运行配置、索引和数据库归站点，沿用[首发时的实例与授权](official-services.md#一键部署-oi-registry-和-loom-chat) |
+
+两种 ZIP 都要设置 `ref="main"`、`template`（已核准的快照修订）和 `artifact`。清单固定为模板中的 `deploy/deployment.yaml`。ZIP 只接受普通文件，最多 4096 项，解包后总计不超过 256 MiB。
+
+- `tree` 的 `context` 必须匹配项目镜像的构建目录，例如 `image` 或 `site`。压缩包的路径保留该目录前缀，导入时整体替换这个目录。
+- `oiapp` 需指定对应的 `unit`、`package` 和独立绝对目录 `store`。例如 Registry 的前两项均为 `registry`，Chat 的两项分别为 `chat`、`loom-chat`。该目录由导入器写，运行账号只读，使用 systemd 时按需加入 `ReadWritePaths`。包根必须有匹配的 `app.yaml`。可用 `exports` 锁定允许导出的完整动作列表。导入器重算包目录摘要，在同一次站点写入中登记快照和匹配位置的可用版本，保留旧版本地址。检查阶段不启动实例。
 
 ## 验证与恢复
 
-授权操作者查询目标部署、执行 `check_updates` 并访问运行和候选两方来源。检查后对照提交、制品摘要和当前 Release，确认尚未切换。若返回 `unavailable`，核查收件回执、套接字、访问权限和在途操作。需要限定单次构建时，可在非本机调用者的授权中用 `updates_only[部署标识]` 绑定 `repository`、`commit`、`sha256`。它只允许向指定运行部署发布当前已核验的不同修订，参数仅限部署与修订，不额外授予发布权。
+授权操作者查询目标部署、执行 `check_updates` 并访问运行和候选两方来源。需要限定单次构建时，可在非本机调用者的授权中用 `updates_only[部署标识]` 绑定 `repository`、`commit`、`sha256`。它只允许向指定运行部署发布当前已核验的不同修订，参数仅限部署与修订，不额外授予发布权。
 
-获准后按[更新契约](spec/reference/actions.md#updates)预览和确认。自更新使用[原站点的管理器部署](self-host.md)，断线查原操作。完成后核对真实运行版本、健康和历史出处。回退时选择本部署曾成功且仍获准的 Release，保留现有数据。备份时一并保留站点配置、管理库、快照和自更新程序包。
+1. **检查。** 在[管理台](console.md#版本从哪里来)选定应用、环境和部署，或按 [Agent 契约](spec/reference/actions.md#updates)调用 `inspect(deployment=…,updates=true)`。核对当前 Release、来源、制品名、候选提交和摘要。遇到 `diverged` 先核对是否有意换源，遇到 `unavailable` 核查回执、套接字、授权与在途操作。检查不发布，已一致则跳过。
+2. **预览并发布。** 从 `options(intent="update",deployment=…)` 取得方案，使用检查所得的 `candidate` 作为 `revision` 预览。复核影响范围、备份和可回滚版本。授权确认后提交，断线凭原操作号查 `get_operation`。管理器使用[原部署自更新](self-host.md)。
+3. **验证。** 操作结束后回读部署，核对实际版本、出处、各副本健康与业务探针。按应用分别报告结果，不将其他制品的成功当作本次更新成功。服务更新不授予设备升级权限。
+4. **回滚。** 选择同一部署曾成功且仍获准的 Release，按 `rollback` 重新预览、确认并验证。保留当前数据，数据库恢复需单独批准。备份时保留站点配置、管理库、旧快照、运行包和自更新程序包。
 
 ## 长连接服务的滚动更新与重启
 

@@ -29,7 +29,7 @@ class ServerReceiptTests(unittest.TestCase):
         self.branch = "refs/heads/codex/test"
         self.repo = "example/server"
         self.commit = "a" * 40
-        self.rule = dict(id=120, visibility="private", artifact="manager.zip",
+        self.rule = dict(id=120, visibility="private", artifacts=["manager.zip", "entry-server.zip"],
                          refs={self.branch: self.commit, "refs/heads/main": "follow"})
         self.policy = dict(spool=str(self.spool), directory=str(self.registry),
                            audience="https://control.example.test/registry/v1/upload",
@@ -109,14 +109,31 @@ class ServerReceiptTests(unittest.TestCase):
             self.assertEqual(self.send("publish", self.size), self.size)
             self.assertEqual(self.send("begin"), self.size)
         self.assertEqual((self.root / self.sha).read_bytes(), self.data)
-        receipt = self.root / "receipt-1.json"
+        receipt = self.root / "receipt-1-manager.zip.json"
         self.assertEqual(json.loads(receipt.read_bytes()), self.authorize())
         with self.assertRaises(ValueError):
             self.send("publish", self.size, run_number="8")
         self.assertEqual(json.loads(receipt.read_bytes()), self.authorize())
         self.send("publish", self.size, run_attempt="2")
-        self.assertEqual(json.loads((self.root / "receipt-2.json").read_bytes())["sequence"], [7, 2])
-        self.assertEqual({p.name for p in self.root.iterdir()}, {self.sha, "receipt-1.json", "receipt-2.json"})
+        self.assertEqual(json.loads((self.root / "receipt-2-manager.zip.json").read_bytes())["sequence"], [7, 2])
+        self.assertEqual({p.name for p in self.root.iterdir()}, {self.sha, "receipt-1-manager.zip.json", "receipt-2-manager.zip.json"})
+
+    def test_independent_artifacts_in_one_attempt(self):
+        for name in self.rule["artifacts"]:
+            self.entry.update(path=name, artifact=name)
+            self.assertEqual(self.send("begin"), 0)
+            self.send("append", 0, self.data)
+            self.send("publish", self.size)
+            receipt = self.root / f"receipt-1-{name}.json"
+            self.assertEqual(json.loads(receipt.read_bytes()), self.authorize())
+            self.data += b"/second"
+            self.size = len(self.data)
+            self.sha = hashlib.sha256(self.data).hexdigest()
+            self.entry.update(size=self.size, size_bytes=self.size, sha256=self.sha)
+        self.assertEqual(len(list(self.root.glob("receipt-*.json"))), 2)
+        self.rule["artifacts"] = "entry-server.zip"
+        with self.assertRaises(ValueError):
+            self.authorize()
 
     def test_digest_mismatch_restarts_without_a_receipt(self):
         self.send("append", 0, b"x" * self.size)
@@ -127,7 +144,7 @@ class ServerReceiptTests(unittest.TestCase):
         self.send("append", 0, self.data[:5])
         with self.assertRaises(ValueError):
             self.send("publish", 5)
-        self.assertFalse((self.root / "receipt-1.json").exists())
+        self.assertFalse((self.root / "receipt-1-manager.zip.json").exists())
         self.assertEqual(self.send("begin"), 5)
 
     def test_runs_and_public_package_storage_are_disjoint(self):
@@ -139,7 +156,7 @@ class ServerReceiptTests(unittest.TestCase):
         self.send("append", 0, self.data, run_id="322")
         self.send("publish", self.size, run_id="322")
         self.assertEqual(self.send("begin"), 4)
-        self.assertFalse((self.root / "receipt-1.json").exists())
+        self.assertFalse((self.root / "receipt-1-manager.zip.json").exists())
         self.assertEqual(sentinel.read_bytes(), b"other package")
         self.assertEqual(list(self.registry.iterdir()), [])
 
@@ -185,4 +202,4 @@ class ServerReceiptTests(unittest.TestCase):
         self.assertEqual(self.post("append", 2, b"gap"), (422,))
         self.assertEqual(self.post("append", 0, self.data), (200, self.size))
         self.assertEqual(self.post("publish", self.size), (200, self.size))
-        self.assertEqual(json.loads((self.root / "receipt-1.json").read_bytes()), self.authorize())
+        self.assertEqual(json.loads((self.root / "receipt-1-manager.zip.json").read_bytes()), self.authorize())

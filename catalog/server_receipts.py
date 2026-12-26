@@ -27,6 +27,9 @@ def authorize(policy, entry, claims):
     # Branch validation is explicit and bound to a reviewed commit. Main can
     # be followed by policy once operators elect to trust its CI.
     pin = rule["refs"].get(ref)
+    artifacts = rule["artifacts"]
+    require(isinstance(artifacts, list) and 0 < len(artifacts) <= 64 and
+            all(isinstance(name, str) for name in artifacts) and len(set(artifacts)) == len(artifacts))
     if not (entry["kind"] == "server" and entry["schema"] == 1
             and entry["repository"] == "https://github.com/" + repo
             and str(rule["id"]) == claims["repository_id"]
@@ -37,7 +40,7 @@ def authorize(policy, entry, claims):
             and claims["sha"] == entry["commit"]
             and (pin == claims["sha"] or (ref == "refs/heads/main" and pin == "follow"))
             and entry["platform"] == "linux/amd64"
-            and entry["artifact"] == rule["artifact"] == entry["path"]):
+            and entry["artifact"] == entry["path"] and entry["artifact"] in artifacts):
         raise PermissionError("unexpected delivery identity")
     require(re.fullmatch(r"[a-zA-Z0-9_.-]+", entry["artifact"]) and
             re.fullmatch("[a-f0-9]{40}", entry["commit"]) and
@@ -94,7 +97,7 @@ def receive(policy, msg, data):
         raise ValueError("digest mismatch")
     if src == part:
         part.replace(target)
-    receipt = root / ("receipt-%d.json" % item["sequence"][1])
+    receipt = root / ("receipt-%d-%s.json" % (item["sequence"][1], item["artifact"]))
     if receipt.exists():
         require(json.loads(receipt.read_bytes()) == item)
     else:

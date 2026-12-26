@@ -68,6 +68,8 @@ DevOps OIApp 在未指定页大小时分别取 4 条目录、6 条候选、5 条
 | `inspect(deployment=…)`、`history(application=…,kind="release",ref=…)` | `origin` 对应运行或指定的 Release。可含仓库、分支、提交、依赖提交、平台、运行号、制品与 SHA-256，按实际证据返回。来源权限不足时省略 |
 | `inspect(deployment=…,updates=true)` | 先核验 `check_updates` 及运行、候选两方来源权限。返回 `current_release_id`、运行出处 `origin`、当前配置 `update_source`、候选出处 `candidate_origin`、`update_state`、`change` 和 `hint` |
 
+对已绑定主干 CI 的部署，核对 `update_source` 与 `candidate_origin` 的仓库、`main` 分支和制品名，再核对候选提交、运行号和摘要。同一个提交或运行号可能对应多个制品。只报告站点已签收的版本，不能据此断言远端主干没有更新。多应用请求按部署逐项检查、确认与报告。更新 Chat 或 Registry 服务用 `update`，向设备可见目录上架包另用 [`distribute`](#distribution)。不借用设备管理、工作区或远程终端权限。
+
 优先读 Release 保存的证据。旧记录仅在原来源的修订与快照摘要吻合时读取对应证据，网页登记的 GitHub 快照可据此还原仓库与提交。无依据时返回历史快照、`verified=false`，候选也可能缺少出处。不得用今天的配置、文件名或相似版本补写历史。`verified` 的范围随来源而定，例如工作区只核对快照内容。
 
 检查比较运行与候选两组字段，分别为 `current_source / source`、`current / candidate`、`current_digest / candidate_digest`、`current_manifest / candidate_manifest`。按 `update_state` 决定下一步，不能仅凭 `change` 判断版本新旧。

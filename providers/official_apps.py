@@ -43,7 +43,7 @@ def _package(kind, source, dest):
         return
     for name in ("chat.py", "server.py", "schema.sql", "event_bus.py", "oiapp/worker.py", "requirements.txt"):
         shutil.copyfile(inside(source, name), dest / Path(name).name)
-    shutil.copyfile(Path(__file__).with_name("chat_runner.py"), dest / "chat_runner.py")
+    shutil.copyfile(inside(source, "chat_runner.py"), dest / "chat_runner.py")
     spec = inside(source, "oiapp/app.yaml").read_text(encoding="utf8")
     command = "[python, -B, -X, utf8, worker.py]"
     require(spec.count(command) == 1, "invalid_chat_package")

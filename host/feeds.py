@@ -15,7 +15,7 @@ import socket
 import socketserver
 import tempfile
 
-from host import catalog, main, remote_feeds
+from host import catalog, main, package_feed, remote_feeds
 from manager.state import Store
 from sdk.contract import Refusal, digest, label, require
 from sdk.manifest import inside, snapshot, sha
@@ -124,7 +124,11 @@ def snapshot_candidate(home, config, src):
         proof=dict(identity(config),verified=True,sha256=desc["digest"])
         return "ws-"+desc["digest"][:20],dict(desc,origin=proof)
     version,proof,body,sequence=artifact(config)
-    if config.get("manager"):
+    if config.get("layout") in ("tree", "oiapp"):
+        require(config["kind"] == "github_release" and config["ref"] == "main"
+                and not config.get("manager"), "wrong_artifact")
+        desc = package_feed.prepare(root, config, src, body)
+    elif config.get("manager"):
         require(config["artifact"]=="manager.zip" and
                 src["project"] in ("devops-manager","devops"),"wrong_artifact")
         def install(base, rev, value):
@@ -158,12 +162,23 @@ def sync(db,home,key,expected):
         source=current["sources"][key]
         require(digest(source)==expected and not db.pending(),"busy")
         revisions=source["revisions"]
-        require(version not in source.get("retired",[]) and revisions.get(version,desc)==desc,"version_conflict")
+        require(version not in source.get("retired",[]), "version_conflict")
+        prior = revisions.get(version)
+        if prior is not None and prior != desc:
+            # A rerun of the same trusted build may get a newer run or attempt.
+            # Preserve the origin of existing Releases and advance the receipt watermark only.
+            def content(row):
+                return {**row, "sequence": None,
+                        "origin": {**row.get("origin", {}), "run_id": None}}
+            require(desc.get("sequence") and prior.get("sequence")
+                    and prior["sequence"] < desc["sequence"] and content(prior) == content(desc),
+                    "version_conflict")
         previous=revisions.get(source.get("current"),{})
         if (previous.get("sequence") and desc.get("sequence") and previous!=desc
                 and previous["origin"]["ref"]==desc["origin"]["ref"]):
             require(previous["sequence"]<desc["sequence"],"older_delivery")
-        if source.get("current")!=version:
+        bound = package_feed.bind(current, key, config, desc)
+        if bound or source.get("current")!=version or prior!=desc:
             revisions[version]=desc
             source["current"]=version
             save(db.path/"site.json",current)

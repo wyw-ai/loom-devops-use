@@ -12,7 +12,8 @@ on:
         default: ''
   push:
     branches: [main]
-    paths: [app/**, catalog/**, .github/workflows/registry-build.yml]
+    # The server receipt handler only stages server builds, never a device package.
+    paths: [app/**, catalog/**, '!catalog/server_receipts.py']
   workflow_dispatch:
     inputs:
       source:

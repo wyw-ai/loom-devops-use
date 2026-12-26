@@ -83,6 +83,21 @@ class SourceUpdates(TestCase):
         del cfg["transport"], cfg["inbox"]
         self.assertEqual(sources.describe(self.s)["delivery"], "github_release")
 
+    def test_rerun_same_build_keeps_the_revision_and_rejects_old_receipts(self):
+        first = self.inspect()
+        record = dict(self.item, run_id=9, sequence=[2, 1])
+        folder = self.home / "9"
+        folder.mkdir()
+        sha = record["sha256"]
+        (folder/sha).write_bytes((self.home/"1"/sha).read_bytes())
+        receipt = folder / "receipt-1-version.json"
+        receipt.write_text(json.dumps(record))
+        second = self.inspect()
+        self.assertEqual(second["candidate"], first["candidate"])
+        self.assertEqual(second["candidate_origin"]["run_id"], 9)
+        receipt.unlink()
+        self.assertEqual(self.inspect()["update_state"], "unavailable")
+
     def test_directory_does_not_inline_full_provenance(self):
         from manager.interaction import directory_entry, public_names
         row = dict(kind="deployment", project="demo", deployment=self.dep,
