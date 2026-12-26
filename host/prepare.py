@@ -3,12 +3,10 @@ import argparse
 from contextlib import closing
 import hashlib
 import hmac
-import json
 import os
 from pathlib import Path
 import re
 import secrets
-import socket
 import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -64,12 +62,12 @@ def verify_kit(archive, expected):
 
 def _assignment(access, mode):
     from sdk.generate import TOOLS
-    fields(access, "instance_ref identity actions", "intent")
+    fields(access, "instance_ref identity actions", "intent ois_instance_id")
     ref = label(access["instance_ref"])
     identity = access["identity"]
     require(isinstance(identity, str) and len(identity) <= 512
             and re.fullmatch(r"(?:connection:[A-Za-z0-9_-]+:)?(?:paired:[A-Za-z0-9_.-]+:"
-                             + re.escape(ref) + r"|consumer:" + re.escape(ref) + r":[A-Za-z0-9_]+)",
+                             + re.escape(ref) + r"|consumer:" + re.escape(ref) + r":[A-Za-z0-9_.-]+)",
                              identity), "invalid_consumer_binding")
     actions = access["actions"]
     require(isinstance(actions, list) and len(actions) == len(set(actions)) and
@@ -93,6 +91,15 @@ def _recipe(path):
     require(request["version"] == 1, "invalid_host_request")
     mode = request["target"]["mode"]
     require(mode in ("initialize", "adopt"), "invalid_host_request")
+    access = request["access"]
+    if "publication_file" in access:
+        from host.oi_binding import checked_publication
+        fields(access, "publication_file actions", "intent")
+        receipt = checked_publication(_file(private(access.pop("publication_file")), 65536), planned=True)
+        access.update(instance_ref=receipt["instance_ref"], identity=receipt["expected_identity"],
+                      ois_instance_id=receipt["instance_id"])
+    else:
+        fields(access, "instance_ref identity actions", "intent")
     common = "mode port agent_grant_file"
     if mode == "adopt" and not request["access"].get("intent"):
         fields(request["target"], common + " actor site", "project grant_env")
@@ -204,13 +211,24 @@ def plan(path):
     rule = dict(token_file=key, actions=actions, intents=[intent] if intent else [])
     control = dict(version=1, port=request["host_port"], target=cfg, callers=dict(operator=rule))
     access.update(grant_file=cfg["agent_grant_file"], host_grant_file=key)
-    app = dict(port=cfg["port"], host_port=request["host_port"], allowed_callers=[access])
-    fingerprint = digest([control, app, engine, request["sha256"], evidence, token])
+    app = dict(port=cfg["port"], host_port=request["host_port"])
+    binding = None
+    if "ois_instance_id" in access:
+        from host.oi_binding import principal, worker
+        ref = access.pop("instance_ref")
+        issuer = access.pop("ois_instance_id")
+        access.update(principal(ref, access.pop("identity")))
+        binding = dict(app, version=1, instance_ref=ref, ois_instance_id=issuer, grants=[access])
+        worker.validate_policy(binding)
+        app["binding_file"] = str(out / "binding.json")
+    else:
+        app["allowed_callers"] = [access]
+    fingerprint = digest([control, app, binding, engine, request["sha256"], evidence, token])
     view = dict(state="ready", code="ok", mode=cfg["mode"], project=cfg.get("project"),
                 commit=release["commit"], manager_sha256=release["manager_sha256"],
                 host_actions=actions, intent=intent, handoff=conditions, fingerprint=fingerprint,
                 next="prepare_host", stops_current_manager=False)
-    return view, (out, control, app, digest(request))
+    return view, (out, control, app, binding, digest(request))
 
 
 def execute(path, *, apply=None, build=None):
@@ -232,13 +250,15 @@ def execute(path, *, apply=None, build=None):
         require(re.fullmatch("sha256:[0-9a-f]{64}", image), "runtime_image_required")
         return dict(state="built", runtime_image=image, next="set_target_runtime_image_and_preview")
     require(view["state"] == "ready" and files, "runtime_image_required")
-    out, control, app, source = files
+    out, control, app, binding, source = files
     # A new private directory only. No edits to a prior installation, no service changes.
     with TemporaryDirectory(dir=out.parent) as tmp:
         stage = Path(tmp)
         save(stage / "host.token", secrets.token_hex(32))
         save(stage / "policy.json", control)
         save(stage / "oiapp.json", app)
+        if binding is not None:
+            save(stage / "binding.json", binding)
         save(stage / "prepared.json", dict(request=source, policy=digest(control), app=digest(app)))
         require(not out.exists() and not out.is_symlink(), "already_prepared")
         stage.rename(out)

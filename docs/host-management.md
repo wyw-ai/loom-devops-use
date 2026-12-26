@@ -22,6 +22,30 @@
 3. 按[实例发布与授权](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/cli.md#local-publication)核对注册及原配对的可见性。管理员按实际需要批准增量授权，旧版 OIS 需要重新配对。刷新目录，确认当前 Agent 可申请或使用目标实例。已有实例缺少权限时不重复安装。
 4. 使用 DevOps 的 `inspect` 核对管理范围和授予的业务权限。按[审批和回执](#receipt)完成接管，再由其自身的部署执行更新和复核。没有新版本时如实返回已是最新。无法证明首次交接可维持业务连续性时，保留现状和预览结果，不切换入口或停止原管理器。
 
+<a id="binding"></a>
+## 把已发布的实例接到运行中的 Manager
+
+OIS 决定消费者能发现和请求什么。固定消费者可按实例选择 Action，普通消费配对按实例批准。Worker 根据 OIC 已固定的 OIS 编号、实例引用、连接和调用身份查本机授权。Manager 还会核对具体操作、项目、环境和部署。两个 Agent 共用同一消费身份时，这层无法区分它们。如需独立撤销，应分别配对。
+
+在 OIC 所在机器上，以运行 OIC 的服务账号执行以下命令。需要支持 `context.ois_instance_id` 的 OIC、已固定目标 OIS 的连接，以及支持 `interaction.inspect` 的 Manager。使用已核验的宿主发行包。设备基础 Bundle 的默认配置无需手填调用方。
+
+```sh
+python -I -B host/oi_binding.py bind --oic-config "$OIC_CONFIG" --grant-id "$GRANT_ID" --home "$LOOM_DEVOPS_HOME"
+```
+
+- 运行中的本机快速安装会自动提供当前端口和专用 OI 授权文件。其他安装将 `--home "$LOOM_DEVOPS_HOME"` 换成 `--port "$MANAGER_PORT" --grant-file "$MANAGER_GRANT_FILE"`，文件须与已获准的 Manager 主体对应。管理台登录凭据和 OIS 管理凭据不用于此处。
+- 配对编号取自原消费者目录。固定消费者将 `--grant-id "$GRANT_ID"` 换为 `--consumer-env "$CONSUMER_ENV_NAME"`，传变量名称。非默认连接指定 `--connection`，改过实例名指定 `--app`。此命令只绑定该消费者。OIC 回执描述预期身份，无法证明 OIS 已允许消费。
+- 默认只开放 `inspect`。增加动作需显式指定 `--actions inspect,history` 等清单，变更已有记录需附 `--replace`。命令先通过回环连接验证 Manager 的只读查询，成功后原子写入 `~/.loom-devops-oi/<OIS编号>.<实例引用>.json`。如 Worker 配置了绝对路径 `binding_file`，命令也要传 `--file` 指向同一文件。使用专属目录和受限文件权限。显式配置 `allowed_callers` 时沿用固定名单，空名单也不会读取动态绑定。迁移时先核对已有调用方并切换实例配置。
+- 用原 RA 连接再执行 `inspect` 核对已知应用和版本。仅有绑定成功回执无法证明 Agent 可调用，空清单也无法证明有发布权。启动自更新前还应验证宿主和管理器的授权。旧管理器仅提供旧动作时，先走下文的只读接入。
+- 撤销时执行 `python -I -B host/oi_binding.py revoke --oic-config "$OIC_CONFIG" --grant-id "$GRANT_ID"`。指定连接、实例和文件的方式与绑定相同。离线时可用 `revoke --file "$BINDING_FILE" --grant-id "$GRANT_ID"`。存在同名的多个连接时需按连接撤销。下一次调用生效，已受理的任务仍需按原操作号跟进。
+
+| 结果 | 处理 |
+| --- | --- |
+| 消费目录没有实例或动作 | 核对 OIC 发布状态和原消费者的 OIS 授权 |
+| `BINDING_REQUIRED`、`BINDING_MISMATCH` | 核对当前发布回执、OIS 编号、端口和 Worker 配置 |
+| `ACCESS_DENIED` | 核对调用主体和所请求的 Action，避免重复安装 |
+| `MANAGER_GRANT_DENIED`、`HOST_GRANT_DENIED` | 分别核对管理器的业务权限或宿主的接管授权，重复批准 RA 工具无效 |
+
 <a id="prepare"></a>
 ## 本机准备入口
 
@@ -30,10 +54,11 @@
 对已批准的消费配对，在相同的目标 OIC 上查预期身份。按此设备实际配置替换连接、实例和授权编号。不要用 OIS token 替代 grant-id。
 
 ```sh
-oic --config "$OIC_CONFIG" app publication loom-devops --package loom-devops --connection default --grant-id "$GRANT_ID"
+umask 077
+oic --config "$OIC_CONFIG" --json app publication loom-devops --package loom-devops --connection default --grant-id "$GRANT_ID" > /srv/devops-control/publication.json
 ```
 
-将输出的 instance_ref、expected_identity 分别填入下例 access 的 instance_ref、identity。先核对该实例在 OIS 的实际授权。宿主请求、策略和凭据用绝对路径，放在服务账号持有的 0700 专用目录，文件权限 0600。以下为 `/srv/devops-control/request.json` 的只读示例。
+在 access 中引用本机生成的回执。准备入口推导实例和调用者，核对部署、连接和包名。仅在新实例准备阶段可使用明确标记待安装或待创建的回执，实际授权需在发布后复核。预览到应用之间若目标或身份变化，需重新确认。宿主请求、回执、策略和凭据用绝对路径，放在服务账号持有的 0700 专用目录，文件权限 0600。以下为 `/srv/devops-control/request.json` 的只读示例。
 
 ```json
 {
@@ -42,8 +67,7 @@ oic --config "$OIC_CONFIG" app publication loom-devops --package loom-devops --c
   "sha256": "<经独立核验的宿主 ZIP 摘要>",
   "host_port": 18894,
   "access": {
-    "instance_ref": "<实例引用>",
-    "identity": "<OIC 对该配对的预期身份>",
+    "publication_file": "/srv/devops-control/publication.json",
     "actions": ["inspect", "history"]
   },
   "target": {
@@ -75,7 +99,7 @@ oic --config "$OIC_CONFIG" install "$PWD/app/app.yaml" --run --name loom-devops 
 oic --config "$OIC_CONFIG" app publication loom-devops --connection default --grant-id "$GRANT_ID"
 ```
 
-核对 published、registered、instance_ref 和 expected_identity 后，先从原配对刷新目录。若普通实例已发布但原配对看不到，管理员可在 [OIS 增量授权流程](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/cli.md#local-publication)核对主体、实例和动作。仅将前一步的 scope 对象保存为 scope.json。授予新实例不会替代应用自身的 allowed_callers 约束。
+核对 published、registered、instance_ref 和 expected_identity 后，先从原配对刷新目录。若普通实例已发布但原配对看不到，管理员可在 [OIS 增量授权流程](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/cli.md#local-publication)核对主体、实例和动作。仅将前一步的 scope 对象保存为 scope.json。授予新实例后仍受本机调用方策略约束。
 
 ```sh
 ois --config "$OIS_CONFIG" extend-grant "$GRANT_ID" --input @scope.json --dry-run
@@ -140,7 +164,7 @@ ois --config "$OIS_CONFIG" extend-grant "$GRANT_ID" --input @scope.json --revisi
 - 旧系统必须是单个使用宿主网络的 Compose 管理器，有既存 PostgreSQL 身份、同路径绑定的状态目录、明确的管理端口和逐项核准的额外挂载。每个已有环境都要给出执行节点归属。注入 LOOM_DEVOPS_DATABASE_URL、LOOM_RESTORE_DATABASE_URL、LOOM_BUS_REDIS 和原有授权配置要求的环境变量。只备份本身份记录，保留旧容器和原配置。首次交接固定端口会短暂停止管理服务，默认阻断。只有已安排管理窗口且业务独立时，才能在宿主策略启用 allow_management_pause。
 - 恢复演练使用 `LOOM_RESTORE_DATABASE_URL` 指向独立空库，例如 `devops_rehearsal`。它的数据库名必须与备份来源不同，即使在不同主机或端口上也一样。目标已存在 `loom_devops` schema 时同样会报 `empty_restore_database_required`。遇到此错误请另选空库，保留原库。演练事务最终回滚。
 - 空环境首次安装使用 mode 为 initialize 的独立策略，指定新 project、empty_project 为 true、port、version、sha256、upstream、runtime_image、pg_image 和 redis_image。三个镜像使用已核验的本机 sha256 ID。agent_grant_file 指向本机专用的 Manager 凭据文件，与 OIApp 的 grant_file 一致。使用独立随机值，长度 32 到 256，只使用字母、数字、短横线和下划线，不得与宿主或 OIS 共用。不要指定旧状态路径或容器。调用者意图改为 initialize。项目、卷、网络或端口冲突时停止。已有系统身份损坏或查不到时不能自行转换成空环境。
-- OIApp 的本机配置使用 port 和 host_port 分别指向 Manager 和独立宿主。在 allowed_callers 中逐项绑定 identity、instance_ref、actions、grant_file 和 host_grant_file。两个文件分别引用 Manager 的凭据和该调用者独有的宿主凭据。设备安装授权、宿主操作授权、日常发布授权分别校验。凭据、数据库地址、命令和挂载路径不得进入模型参数。
+- OIApp 的本机配置使用 port 和 host_port 分别指向 Manager 和独立宿主。使用发布回执时，准备入口生成的 oiapp.json 通过 binding_file 引用同目录的 binding.json。每个调用者分别引用 Manager 授权文件和独立的宿主授权文件。设备安装授权、宿主操作授权、日常发布授权分别校验。凭据、数据库地址、命令和挂载路径不得进入模型参数。
 
 <a id="receipt"></a>
 ## 从预览到回执

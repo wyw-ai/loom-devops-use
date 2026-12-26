@@ -1,6 +1,9 @@
 """Rebuild the independent host, management package and trusted device catalog."""
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -64,6 +67,22 @@ class Bootstrap(TestCase):
             for n in z.namelist():
                 if n.endswith(".py"):
                     compile(z.read(n),n,"exec")
+
+    def test_binding_cli_runs_from_extracted_host_kit(self):
+        kit = self.root / "extracted"
+        with ZipFile(self.dist("binding") / "devops-host-linux-amd64.zip") as archive:
+            archive.extractall(kit)
+        for name in ("host/oi_binding.py", "app/worker.py", "app/app.yaml"):
+            self.assertTrue((kit / name).is_file(), name)
+        # The checkout, PYTHONPATH and site packages must not supply missing imports.
+        result = subprocess.run(
+            [sys.executable, "-E", "-S", "-B", "-m", "host.oi_binding", "--help"],
+            cwd=kit, env={k: v for k, v in os.environ.items() if k.upper() in {"SYSTEMROOT", "WINDIR"}},
+            capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+        self.assertIn(b"--consumer-env", result.stdout)
+        self.assertIn(b"--grant-id", result.stdout)
 
     def test_rejects_wrong_cpu_and_unlinked_release(self):
         self.bridge.write_bytes(b"\x7fELF" + bytes(80))

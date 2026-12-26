@@ -124,7 +124,11 @@ flowchart TB
 
 ## OI 如何发布和授权
 
-OIC 将就绪的 `loom-devops` 实例登记到 OIS，同一实例提供[八个 Action](../reference/actions.md)。下表是管理器授权维度。OIS 仅开放需要的查询、预览、提交和观测入口。授予 apply 不自动授予某个业务变更。站点按通道、实例和消费者在 OIS 的 `instance_grants` 列出可调用的动作。在 OIC 的 `app_config` 为每项调用方授权配置 `allowed_callers`，每项给出 `instance_ref`、`identity`、`actions` 和 `grant_file`。身份格式为 `consumer:<实例引用>:<credential_env>`。只有一个授权同时匹配实例、身份和动作时，worker 才读取对应站点授权文件。缺少授权或多项匹配均拒绝。单机 CLI 和 Web 共用管理器的校验与操作记录，不要求所有站点安装 OIS。
+OIC 将就绪的 `loom-devops` 实例登记到 OIS，同一实例提供[八个 Action](../reference/actions.md)。固定消费者由 OIS 的 `instance_grants` 按通道、实例、消费凭据选择动作。普通消费配对按实例批准。两者都要经过 Worker 的调用方校验，再由 Manager 按下表核对业务权限。共享消费凭据的 Agent 对 Worker 是同一身份。单机 CLI 和 Web 共用管理器的校验与操作记录，不要求安装 OIS。
+
+默认 Bundle 使用[本机绑定](../../host-management.md#binding)。由设备所有者指定获准的配对编号或固定消费凭据变量名，OIC 从目标连接推导调用身份和实例引用，DevOps 验证当前 Manager 专用授权可以执行只读查询，再原子保存。在线装配默认只批准 `inspect`。宿主准备可预先读取可信的本机发布回执，沿用独立的 Manager 和宿主授权检查。回执本身不授予访问权。
+
+每次执行按 OIC 可信上下文的 `ois_instance_id`、`instance_ref` 和 `access_identity` 核对唯一记录，保留次连接作用域，校验 Action 后才读取授权文件。实例显式指定 `binding_file` 时使用该文件。显式 `allowed_callers` 为固定名单，不能叠加动态规则。无匹配、重复、跨 OIS 或身份缺失时拒绝，授权修改从下一次调用生效。撤销不取消已受理的任务。以原消费者读到已知部署作为接入验收，发布和接管仍需逐项核权。
 
 | 授权组 | 默认用途 | 授权例子 |
 | --- | --- | --- |

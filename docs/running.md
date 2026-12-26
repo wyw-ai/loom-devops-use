@@ -176,6 +176,8 @@ OIApp 单元另带 `host`/`channel`，用于区分同一包名在不同 OIC 上�
 
 ## OI 实例与管理器的授权
 
+已发布实例从[本机绑定入口](host-management.md#binding)接入。使用本机授权文件和 OIC 回执，默认只开放 `inspect`。先从原消费连接读到预期应用、部署和版本，再判断发布条件。部署自更新另见[宿主准备与交接](host-management.md#prepare)。
+
 [八个任务入口](spec/reference/actions.md)替换原 OI 动作集。升级时同步更换管理器、OIApp、OIS 的实例授权和 OIC 上的调用者白名单。外层动作名和站点内部权限分开维护，见[实例授权](spec/architecture/deployment.md#services)。例如允许查候选至少需要 OI 的 `options` 和站点的 `discover/status/preflight`。仅有读取和预检权时不能执行。通过 OI 只读查询使用 `inspect` 与 `history`，仍按站点授权范围返回。
 
 旧隔离记录只有标签时，不能确定制品身份。维护器返回 `invalid_quarantine`，暂停该部署的自动处理。管理员需在切换前核对故障版本并按来源、修订、摘要、清单与制品版本记录重建隔离项。

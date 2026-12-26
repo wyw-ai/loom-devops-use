@@ -86,24 +86,31 @@ def poll(fn, what):
 
 class Probe(BaseHTTPRequestHandler):
     """Offline plumbing check. Never started for an actual trial."""
+    code = "return tools.call('loom_devops_options', {})"
+
     def log_message(self, *_):
         pass
 
-    def do_POST(self):
-        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+    def message(self, req):
         last = req["messages"][-1]
         msg = {"role": "assistant", "content": "probe complete"}
         if last["role"] == "user":
             tool, args = "search_tools", {"query": "loom-devops"}
         elif last["role"] == "tool" and sum(x["role"] == "tool" for x in req["messages"]) == 1:
-            tool, args = "code_exec", {"code": "return tools.call('loom_devops_options', {})"}
+            tool, args = "code_exec", {"code": self.code}
         else:
             tool = None
         if tool:
             msg = dict(role="assistant", tool_calls=[
                 dict(id=secrets.token_hex(4), type="function",
                      function=dict(name=tool, arguments=compact(args)))])
-        payload = compact(dict(choices=[dict(message=msg, finish_reason="tool_calls" if tool else "stop")])).encode()
+        return msg
+
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        msg = self.message(req)
+        finish = "tool_calls" if "tool_calls" in msg else "stop"
+        payload = compact(dict(choices=[dict(message=msg, finish_reason=finish)])).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
@@ -151,7 +158,8 @@ def redis(stack, root, env):
     return addr
 
 
-def bootstrap(stack, root, cfg):
+def bootstrap(stack, root, cfg, *, actions=None, devops_config=None, install=False,
+              probe_handler=Probe, after_publish=None):
     env = {k: v for k, v in os.environ.items() if k.upper() in {
         "PATH", "WINDIR", "HOME", "USERPROFILE", "TEMP", "TMP", "SYSTEMROOT",
         "APPDATA", "LOCALAPPDATA", "TMPDIR", "PYTHONUTF8", "PYTHONDONTWRITEBYTECODE"}}
@@ -166,8 +174,9 @@ def bootstrap(stack, root, cfg):
     doc = json.loads(manifest.read_text("utf8"))
     doc["runtime"]["command"][0] = sys.executable
     save(manifest, doc)
-    actions = list(doc["actions"])
-    ref = instance_ref("lab", "lab", "loom-devops", "")
+    if actions is None:
+        actions = list(doc["actions"])
+    ref = instance_ref("lab", "lab", "loom-devops", "loom-devops" if install else "")
     grants = [dict(channel="lab", app=code, actions=names, access=dict(credential_env="TEST_USER"))
               for code, names in [("loom-devops", actions), ("code-mode", ["execute"])]]
     server = dict(
@@ -183,10 +192,7 @@ def bootstrap(stack, root, cfg):
     client = dict(
         version=1, state_dir="./oic", host=dict(id="lab", name="Lab"), channel=dict(id="lab"),
         ois=dict(url=origin, credential_env="TEST_CHANNEL"),
-        app_config={"code-mode": dict(state_dir=str(root / "programs")),
-                    "loom-devops": dict(port=cfg.port, allowed_callers=[dict(
-                        instance_ref=ref, identity=f"consumer:{ref}:TEST_USER",
-                        actions=actions, grant_file=str(cfg.grant_file.resolve(strict=True)))])})
+        app_config={"code-mode": dict(state_dir=str(root / "programs"))})
     suffix = ".exe" if os.name == "nt" else ""
     def launch(tag, obj, settings):
         conf = root / (tag + ".yaml")
@@ -194,17 +200,27 @@ def bootstrap(stack, root, cfg):
         cmd = [Path(os.environ["LOOM_OI_BIN"]) / (tag + suffix), "--config", conf]
         start(stack, root, tag, [*cmd, "start", "--foreground"], settings)
         return cmd
-    launch("ois", server, dict(env, **device, **shared, TEST_ADMIN=secrets.token_hex(32)))
+    ois_admin = secrets.token_hex(32)
+    launch("ois", server, dict(env, **device, **shared, TEST_ADMIN=ois_admin))
     instance = poll(lambda: request(origin, "/.well-known/loom-oi"), "OIS startup")["instance_id"]
+    if not install:
+        if devops_config is None:
+            devops_config = dict(port=cfg.port, allowed_callers=[dict(
+                instance_ref=ref, identity=f"consumer:{ref}:TEST_USER",
+                actions=actions, grant_file=str(cfg.grant_file.resolve(strict=True)))])
+        client["app_config"]["loom-devops"] = devops_config
+    client["ois"]["instance_id"] = instance
     oicenv = dict(env, **device)
     cmd = launch("oic", client, oicenv)
     def ctl(*args):
         return subprocess.run([*cmd, *args], cwd=root, env=oicenv, capture_output=True, timeout=35)
     poll(lambda: (root / "oic/control.json").is_file() and ctl("status").returncode == 0, "OIC startup")
-    for path in [Path(os.environ["LOOM_CODE_MODE_APP"]).resolve(strict=True), manifest]:
-        result = ctl("load", path)
+    mode = Path(os.environ["LOOM_CODE_MODE_APP"]).resolve(strict=True)
+    setup = ("install", manifest, "--run") if install else ("load", manifest)
+    for args in [("load", mode), setup]:
+        result = ctl(*args)
         if result.returncode:
-            raise RuntimeError(f"cannot load {path.name} " + result.stderr.decode(errors="replace")[:360])
+            raise RuntimeError(f"cannot {args[0]} {args[1].name} " + result.stderr.decode(errors="replace")[:360])
 
     def executor():
         rows = request(origin, "/api/v1/consumer/instances", shared["TEST_USER"])["instances"]
@@ -216,6 +232,8 @@ def bootstrap(stack, root, cfg):
                 redis_url_env="TEST_REDIS", consumer_token_env="TEST_USER",
                 executor=dict(instance_ref=poll(executor, "OI app registration"), action="execute",
                               expected_source=dict(channel="lab", app="code-mode", action="execute")))
+    if after_publish:
+        after_publish(origin, ois_admin, ref)
     auth = secrets.token_hex(24)
     bind = f"127.0.0.1:{port()}"
     settings = dict(env, **shared, LOOM_BIND=bind, LOOM_HOME=str(root / "home"),
@@ -228,7 +246,7 @@ def bootstrap(stack, root, cfg):
         model = "deepseek-flash"
     else:
         model = "offline"
-        probe = ThreadingHTTPServer(("127.0.0.1", 0), Probe)
+        probe = ThreadingHTTPServer(("127.0.0.1", 0), probe_handler)
         stack.callback(probe.server_close)
         threading.Thread(target=probe.serve_forever, daemon=True).start()
         stack.callback(probe.shutdown)
@@ -237,7 +255,8 @@ def bootstrap(stack, root, cfg):
     proc = start(stack, root, "ra", [os.environ["LOOM_TEST_BIN"]], settings)
     url = "http://" + bind
     poll(lambda: request(url, "/health", auth).get("status") == "ok", "RA startup")
-    access = dict(url=url, token=auth, model=model, instance_ref=ref, actions=actions)
+    access = dict(url=url, token=auth, model=model, instance_ref=ref, actions=actions,
+                  ois_instance_id=instance)
     return proc, access
 
 def api(access, path, data=None, method=None):
@@ -283,8 +302,9 @@ def serve(root, cfg):
             time.sleep(0.3)
 
 
-def collect(root, cfg):
-    access = json.loads((root / "access.json").read_text("utf8"))
+def collect(root, cfg, access=None):
+    if access is None:
+        access = json.loads((root / "access.json").read_text("utf8"))
     folder = root / "runs"
     folder.mkdir(exist_ok=True)
     path = folder / (cfg.label + ".json")
@@ -328,6 +348,7 @@ def collect(root, cfg):
     save(path, trial)
     print(trial["status"], len(models), "model calls", trial["elapsed"], "seconds",
           [((c["source"] or {}).get("action") or c["tool_id"], c["status"]) for c in trial["calls"]], flush=True)
+    return trial
 
 
 def main():

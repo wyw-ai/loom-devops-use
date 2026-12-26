@@ -13,7 +13,8 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from app.worker import invoke
+from app.worker import BindingError, invoke, resolve
+from providers.oic import instance_ref
 from ci import bootstrap as packages, build
 from host import adoption_docker, bootstrap, catalog, inventory, lifecycle, prepare
 from manager.state import Store
@@ -140,6 +141,38 @@ class PrepareHost(unittest.TestCase):
         with self.assertRaisesRegex(Refusal,"existing_manager_grant_required"):
             prepare.execute(self.path,apply=result["fingerprint"])
         self.assertFalse(self.out.exists())
+
+    def test_prepared_consumer_derived_from_pinned_publication(self):
+        old = self.legacy()
+        pub = self.root / "publication.json"
+        ref = instance_ref("ch", "host", "loom-devops", "loom-devops")
+        who = f"consumer:{ref}:ops.team"
+        receipt = dict(instance_id="ois_fixture", host="host", channel="ch", app="loom-devops",
+                       package="loom-devops", instance_ref=ref, expected_identity=who,
+                       connected=True, created=False, ready=False, registered=False, published=False,
+                       next="review_install_plan")
+        save(pub, receipt)
+        access = dict(publication_file=str(pub), actions=["inspect"])
+        save(self.path, dict(self.request, access=access))
+        preview = prepare.execute(self.path)
+        self.assertEqual(preview["host_actions"], ["inspect"])
+        save(pub, dict(receipt, instance_id="ois_other"))
+        with self.assertRaisesRegex(Refusal, "stale_plan"):
+            prepare.execute(self.path, apply=preview["fingerprint"])
+        save(pub, receipt)
+        prepare.execute(self.path, apply=preview["fingerprint"])
+        app = read(self.out / "oiapp.json")
+        ctx = dict(ois_instance_id=receipt["instance_id"], access_identity=who, instance_ref=ref)
+        config, row = resolve(app, ctx, "inspect")
+        self.assertEqual(config["host_port"], self.request["host_port"])
+        self.assertEqual(row["host_grant_file"], str(self.out / "host.token"))
+        self.assertEqual(row["grant_file"], str(self.grant))
+        self.assertNotIn(self.token, (self.out / "binding.json").read_text())
+        with self.assertRaisesRegex(BindingError, "binding_mismatch"):
+            resolve(app, dict(ctx, ois_instance_id="ois_other"), "inspect")
+        with self.assertRaisesRegex(BindingError, "access_denied"):
+            resolve(app, ctx, "apply")
+        self.assertEqual((self.root / "state/site.json").read_bytes(), old)
 
     def test_explicit_adoption_only_plans_with_approved_existing_actor(self):
         old = self.legacy()

@@ -1,6 +1,9 @@
 """No Docker access. Map a trusted OIC identity and explicit actions to a site grant."""
 
 import json
+import os
+import re
+import stat
 import sys
 import urllib.error
 import urllib.request
@@ -83,19 +86,164 @@ def host_request(name, args):
                for key in fields.get(name, []))
 
 
+class BindingError(ValueError):
+    """A fixed diagnostic code, never an exception containing paths or secrets."""
+
+
+def private_text(name, limit):
+    path = Path(name)
+    if not path.is_absolute() or path.resolve(strict=True) != path or not stat.S_ISREG(path.stat().st_mode):
+        raise BindingError("binding_invalid")
+    with path.open("rb") as f:
+        info = os.fstat(f.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_size > limit
+            or (os.name != "nt" and (info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o077))
+        ):
+            raise BindingError("binding_invalid")
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise BindingError("binding_invalid")
+    return data.decode("utf8")
+
+
+def policy_path(issuer, ref):
+    # The OIC process account owns this directory. No path comes from action arguments.
+    if not (
+        isinstance(issuer, str)
+        and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", issuer)
+        and isinstance(ref, str)
+        and re.fullmatch(r"inst-[0-9a-f]{30}", ref)
+    ):
+        raise BindingError("binding_required")
+    return Path.home() / ".loom-devops-oi" / (issuer + "." + ref + ".json")
+
+
+def caller_id(ref, row):
+    fields = set(row)
+    common = {"actions", "grant_file"}
+    if not common <= fields or fields - common - {
+        "grant_id",
+        "consumer_env",
+        "connection_scope",
+        "host_grant_file",
+    }:
+        raise BindingError("binding_invalid")
+    scope = row.get("connection_scope")
+    if "connection_scope" in row and not re.fullmatch("[0-9a-f]{64}", scope):
+        raise BindingError("binding_invalid")
+    prefix = "connection:" + scope + ":" if scope else ""
+    if "grant_id" in row and "consumer_env" not in row and re.fullmatch("grant_[0-9a-f]{32}", row["grant_id"]):
+        return prefix + "paired:" + row["grant_id"] + ":" + ref
+    if (
+        "consumer_env" in row
+        and "grant_id" not in row
+        and re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", row["consumer_env"])
+    ):
+        return prefix + "consumer:" + ref + ":" + row["consumer_env"]
+    raise BindingError("binding_invalid")
+
+
+def validate_policy(policy):
+    if (
+        not isinstance(policy, dict)
+        or type(policy.get("version")) is not int
+        or policy["version"] != 1
+        or set(policy) - {"version", "instance_ref", "ois_instance_id", "grants", "port", "host_port"}
+        or not re.fullmatch("inst-[0-9a-f]{30}", policy.get("instance_ref", ""))
+        or not isinstance(policy.get("grants"), list)
+    ):
+        raise BindingError("binding_invalid")
+    policy_path(policy.get("ois_instance_id"), policy["instance_ref"])
+    for key in ("port", "host_port"):
+        if key in policy and not (type(policy[key]) is int and 1024 <= policy[key] <= 65535):
+            raise BindingError("binding_invalid")
+    bindings = {}
+    for row in policy["grants"]:
+        if not isinstance(row, dict):
+            raise BindingError("binding_invalid")
+        who = caller_id(policy["instance_ref"], row)
+        actions = row["actions"]
+        if (
+            who in bindings
+            or not isinstance(actions, list)
+            or not actions
+            or len(actions) != len(set(actions))
+            or not set(actions) <= ACTIONS.keys()
+            or any(
+                not isinstance(row[k], str) or not Path(row[k]).is_absolute()
+                for k in ("grant_file", "host_grant_file")
+                if k in row
+            )
+        ):
+            raise BindingError("binding_invalid")
+        bindings[who] = row
+    return bindings
+
+
+def resolve(config, ctx, name):
+    ref, who = ctx["instance_ref"], ctx["access_identity"]
+    if not who or not ref or name not in ACTIONS:
+        raise ValueError()
+    if "allowed_callers" in config:
+        if "binding_file" in config:
+            raise BindingError("binding_invalid")
+        if not config["allowed_callers"]:
+            raise BindingError("binding_required")
+        (grant,) = [
+            g
+            for g in config["allowed_callers"]
+            if who == g["identity"]
+            and ref == g["instance_ref"]
+            and isinstance(g["actions"], list)
+            and name in g["actions"]
+        ]
+        return config, grant
+    issuer = ctx.get("ois_instance_id")
+    try:
+        explicit = "binding_file" in config
+        path = config["binding_file"] if explicit else policy_path(issuer, ref)
+        doc = read_policy(path)
+        grants = validate_policy(doc)
+        if doc["instance_ref"] != ref or doc["ois_instance_id"] != issuer:
+            raise BindingError("binding_mismatch")
+        grant = grants.get(who)
+        if grant is None or name not in grant["actions"]:
+            raise BindingError("access_denied")
+        cfg = {}
+        for key in ("port", "host_port"):
+            if key in config and key in doc and config[key] != doc[key]:
+                raise BindingError("binding_mismatch")
+            if key in config or key in doc:
+                cfg[key] = config.get(key, doc.get(key))
+        if "port" not in cfg:
+            raise BindingError("binding_invalid")
+        if any(type(port) is not int or not 1024 <= port <= 65535 for port in cfg.values()):
+            raise BindingError("binding_invalid")
+        return cfg, grant
+    except FileNotFoundError:
+        raise BindingError("binding_required") from None
+    except BindingError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        raise BindingError("binding_invalid") from None
+
+
+def read_policy(path):
+    def unique(entries):
+        obj = dict(entries)
+        if len(entries) != len(obj):
+            raise BindingError("binding_invalid")
+        return obj
+
+    return json.loads(private_text(path, 65536), object_pairs_hook=unique)
+
+
 def invoke(config, frame):
     ctx = frame["context"]
-    ref = ctx["instance_ref"]
     name = frame["handler"]
-    identity = ctx["access_identity"]
-    if not identity or not ref or name not in ACTIONS:
-        raise ValueError()
-    (grant,) = [
-        g
-        for g in config["allowed_callers"]
-        if identity == g["identity"] and ref == g["instance_ref"]
-        and isinstance(g["actions"], list) and name in g["actions"]
-    ]
+    config, grant = resolve(config, ctx, name)
     system = host_request(name, frame["input"])
     if system and not (config.get("host_port") and grant.get("host_grant_file")):
         if name == "inspect" and frame["input"].get("view") == "inventory":
@@ -107,7 +255,13 @@ def invoke(config, frame):
     path = Path(grant["host_grant_file" if system else "grant_file"])
     if not path.is_absolute() or path.is_symlink():
         raise ValueError()
-    token = path.read_text(encoding="utf8").strip()
+    try:
+        token = (path.read_text(encoding="utf8") if "allowed_callers" in config
+                 else private_text(path, 4096)).strip()
+    except (OSError, UnicodeError, RuntimeError):
+        raise BindingError("grant_unavailable") from None
+    if not token or not token.isascii() or not token.isprintable():
+        raise BindingError("grant_unavailable")
     body = dict(
         action="interaction." + name,
         input=distribution_input(name, frame["input"]),
@@ -128,6 +282,9 @@ def invoke(config, frame):
         with client.open(request, timeout=120 if snapshot else 25) as r:
             return distribution_result(json.load(r))
     except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            e.close()
+            raise BindingError("host_grant_denied" if system else "manager_grant_denied") from None
         detail = json.load(e)
         code = detail.get("error", "request_rejected")
         if code in ("invalid_fields", "invalid_input", "bad_reference", "bad_target", "stale_option",
@@ -153,7 +310,7 @@ def main():
     packet = json.loads(stream.readline(MAX_FRAME_BYTES))
     if packet.get("type") != "start" or packet.get("protocol") != 1:
         return 2
-    config = packet["config"]
+    config = packet.get("config") or {}
     emit(
         type="ready",
         protocol=1,
@@ -173,11 +330,24 @@ def main():
                 emit(type="result", call_id=cid, result=result)
                 continue
             code = result["error"]
+        except BindingError as e:
+            code = str(e)
         except (KeyError, ValueError, TypeError):
             code = "access_denied"
         except OSError:
             code = "manager_unavailable"
-        emit(type="error", call_id=cid, error=dict(code=code.upper(), message=code))
+        hint = {
+            "binding_required": ("本机固定调用名单为空。请设备所有者核对当前 OIS 身份并配置调用方，或切换到动态绑定。"
+                                 if "allowed_callers" in config else
+                                 "应用已发布，尚未绑定站点授权。请设备所有者核对固定 OIS 连接后使用 host.oi_binding。"),
+            "access_denied": "当前调用方、实例或操作不在本机允许范围。请核对原身份的授权，勿重复安装。",
+            "binding_mismatch": "绑定与当前 OIS、实例或管理端口不匹配。请核对本机发布回执。",
+            "binding_invalid": "本机绑定文件无效，请设备所有者核对权限和配置。",
+            "manager_grant_denied": "Manager 拒绝了当前站点授权。请核对站点角色和操作范围。重复申请 RA 权限无效。",
+            "host_grant_denied": "宿主拒绝了当前授权，请核对接管权限。",
+            "grant_unavailable": "本机站点授权文件不可用，请设备所有者检查。",
+        }.get(code, code)
+        emit(type="error", call_id=cid, error=dict(code=code.upper(), message=hint))
 
 
 if __name__ == "__main__":
