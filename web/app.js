@@ -222,7 +222,7 @@ async function call(action,input,credential){
   if(!loginRef&&!['browser_login','browser_resume'].includes(action))throw stale;
   const headers={'Content-Type':'application/json','X-Loom-Console':loginRef||'1'};
   if(credential)headers.Authorization='Bearer '+credential;
-  const timeout=action==='preview_github'?120000:action==='check_updates'?60000:30000;
+  const timeout=['preview_github','interaction.preview'].includes(action)?120000:action==='check_updates'?60000:30000;
   const id=epoch,controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
   let r,data;
   try{
@@ -396,6 +396,7 @@ function help(){
   const r=businessDeployments()[0];
   const items=[
     ['grid','应用','在「添加应用」登记 GitHub 仓库，或从模板选择「仅登记」「一键拉起」。在发布页管理 Release、重启和回滚。','project'],
+    ['box','分发仓库','对比 OIApp 和 Bundle 版本，预览关联变更，发布后查看仓库回执。已安装的设备不会自动升级。','distribution'],
     ['server','环境',r?'例如应用 '+r.project+' 在 '+r.environment+' 中的部署名为 '+nameOf(r)+'。打开环境查看资源、运行副本和线路。':'查看主机、依赖分配、运行副本和线路。','environment'],
     ['world','根域名管理','将根记录、泛解析或单个名称关联到公网节点。外部 DNS 还需要在域名服务商处配置解析。','zone'],
     ['flow','网关管理','新建公网入口，或关联已安装 edge-use 的网关。先核对现有监听、路由与归属，再选择本站托管的配置。线路就绪后可在应用的「环境」页添加域名或裸 IP 入口。','edge']
@@ -414,6 +415,11 @@ function addApplication(){
   choice('cluster','从模板选择','查找官方应用和基础服务。可预览并一键拉起。',()=>discoverServices());
   if((choices.sources||[]).some(s=>!s.registered&&!s.official))
     choice('machines','站点已授权来源','从当前站点提供的来源中选择。',registerApp);
+  const remote=node('button','identity resource upcoming',svg('tunnel','directory-art'),
+    node('span','grow',node('b','','跨设备工作区发布'),node('small','','从已接入的设备选择工作区，打包后发送到目标环境。')),
+    node('span','badge','Coming soon'));
+  remote.type='button';remote.disabled=true;
+  body.append(remote);
   if(choices.onboarding)body.append(button('从 GitHub 登记并发布',()=>{$('picker').close();githubEditor()},'text','branch'));
 }
 // An official entry describes the product. All launch choices come from the

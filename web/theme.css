@@ -582,6 +582,14 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
 .identity .ico{color:var(--muted)}
 #taskBody .identity{background:var(--paper)}
 #taskBody .identity:hover{background:var(--soft)}
+#taskBody .upcoming:disabled{opacity:1;background:var(--paper);color:var(--second)}
+#taskBody .upcoming b{color:var(--second)}
+#taskBody .upcoming .directory-art{opacity:.65}
+#taskBody .upcoming .badge{flex:none;white-space:nowrap}
+@media(max-width:480px){
+  #taskBody .upcoming{display:grid;grid-template-columns:auto 1fr;gap:6px 15px}
+  #taskBody .upcoming .badge{grid-column:2}
+}
 #managedRoutes>.primary{margin-bottom:15px}
 #managedRoutes h3{margin-top:18px}
 .route-flow{display:flex;align-items:center;gap:7px;background:var(--bg);padding:16px 10px;border-radius:12px;margin:18px 0}
@@ -746,3 +754,52 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
   .update-result .comparison{animation:rise .2s var(--ease)}
 }
 @keyframes source-check{to{transform:rotate(360deg)}}
+
+/* Registry publication never targets an environment or a device. */
+.dist-tools,.dist-select,.dist-tabs,.dist-version,.dist-member,.dist-bottom{display:flex;align-items:center}
+.dist-tools{gap:12px;flex-wrap:wrap}
+.dist-tools>.grow{color:var(--muted);font-size:13px;flex-basis:140px}
+.dist-select{position:relative;max-width:100%}
+.dist-select .ico{position:absolute;left:12px;color:var(--purple);pointer-events:none}
+.dist-select select{padding-left:38px;font-weight:550;cursor:pointer;text-overflow:ellipsis}
+.dist-tabs{padding:4px;gap:3px;border-radius:12px;background:var(--line)}
+.dist-tabs button{color:var(--second);font-size:13px;padding:7px 14px;border-radius:9px;flex:1;white-space:nowrap}
+.dist-tabs button[aria-pressed=true]{background:var(--paper);box-shadow:var(--shade);color:var(--purple)}
+.dist-table .actions{justify-content:flex-end}
+.dist-table th:last-child{text-align:right}
+.dist-body{display:grid;grid-template-columns:minmax(0,1fr);gap:13px;padding:20px 24px 0}
+.dist-body h3{font-size:17px}
+.dist-body p{color:var(--second);line-height:1.65}
+.dist-body .dist-notice{padding:11px 14px;border-radius:12px;background:var(--lavender);color:var(--purple)}
+.dist-unit{border:1px solid var(--line);border-radius:14px;padding:15px}
+.dist-unit .actions small{margin-left:auto}
+.dist-unit .badge{font-size:11px}
+.dist-version{margin:8px 0;gap:9px;color:var(--muted);font-size:13px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.dist-version strong{color:var(--ink)}
+.dist-version .ico{height:15px}
+.dist-proof{margin-top:9px;font-size:13px}
+.dist-proof summary{cursor:pointer;color:var(--purple)}
+.dist-proof dl{margin-bottom:2px}
+.dist-source{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:13px}
+.dist-source code{padding:2px 6px;background:var(--soft);border-radius:6px;color:var(--second)}
+.dist-source .ico{width:14px;height:14px}
+.dist-proof .dist-source:not(:empty){margin-top:9px}
+.dist-members,.dist-candidate{margin-top:10px;padding:7px 14px;border-radius:10px;background:var(--bg)}
+.dist-candidate{padding-block:12px}
+.dist-member{padding:6px 0;gap:10px;font-size:12px;color:var(--second);flex-wrap:wrap}
+.dist-member span{margin-right:auto;color:var(--ink);font-weight:560}
+.dist-member code{font-size:12px;color:var(--muted)}
+.dist-bottom{position:sticky;bottom:-15px;justify-content:flex-end;gap:10px;padding:13px 0 15px;background:var(--paper);border-top:1px solid var(--line)}
+.dist-version .badge{margin-left:auto}
+.dist-body .dist-proof[open]{scroll-margin-bottom:70px}
+@media(max-width:700px){
+  .content:has(.dist-tools) .heading>div:first-child{flex:1}
+  .dist-tabs{width:100%}
+  .dist-body{padding:15px 16px 0}
+  .dist-tools .grow{font-size:12px;flex-basis:auto}
+  .dist-table td[data-caption=候选版本]>.badge{white-space:normal}
+}
+@media(prefers-reduced-motion:no-preference){
+  .dist-tabs button{transition:background-color .18s,color .18s}
+  .dist-body .dist-unit{animation:rise .16s var(--ease)}
+}

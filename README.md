@@ -18,7 +18,9 @@ python start.py demo
 
 ## 适用范围
 
-**已有可运行的站点管理器与独立 OIApp。** 管理台提供应用、环境、根域名管理和公网节点管理四个入口。每份部署都能从两处打开，依赖由管理器核对并装配。一个 OIApp 实例提供八个 Action，管理器按业务动作独立授权。管理器支持本机 Docker、Kit 组合的逐副本发布、目标 OIC 的应用管理和站点提供的适配程序。已验证一个站点的独占执行、自动恢复与离线维护。多主机执行权迁移、通用桌面供应和所有上游的自动维护仍需开发。详见[安装、使用和验证](docs/running.md)。
+**已有可运行的站点管理器与独立 OIApp。** 管理台提供应用、环境、分发仓库、根域名管理和网关管理五个入口。每份部署都能从应用和环境两处打开，依赖由管理器核对并装配。一个 OIApp 实例提供八个 Action，管理器按业务动作独立授权。管理器支持本机 Docker、Kit 组合的逐副本发布、目标 OIC 的应用管理和站点提供的适配程序。已验证一个站点的独占执行、自动恢复与离线维护。多主机执行权迁移、通用桌面供应和所有上游的自动维护仍需开发。详见[安装、使用和验证](docs/running.md)。
+
+**OIApp 与 Bundle 分发。** 在[已配置的站点](docs/registry.md#setup)，CI 交付受管候选。管理台「分发仓库」或 Agent 可预览、确认并查回执。以更新 filesystem 为例，DevOps 按已发布的依赖关系重建受影响的 Workspace Bundle，保留其他成员的版本和摘要。上架不会安装软件、重启实例或更改设备授权。普通本机启动不附带 Registry 发布身份。
 
 **公网交付。** 管理员[登记可用域名、网关、线路和端点](docs/network-providers.md)后，Agent 发布时只需额外指定域名。每个公网节点与环境之间可[单独选择回源方式](docs/spec/reference/ingress.md#transport)，新建默认 WireGuard，也可选 FRP TCP、FRP WebSocket 或已获准的私网直连。用 `options(intent=line_bind)` 调整连接方式，托管入口用 `options(intent=route_set)` 调整路由与负载。线路离线时本地服务仍可先上线，公网验证通过后再返回可访问地址。见[交付验收与覆盖范围](docs/spec/goals/ingress.md)。
 
@@ -26,6 +28,7 @@ python start.py demo
 
 ## 从哪里开始
 
+- [向 Registry 分发软件包](docs/registry.md)说明 CI、发布进程和设备的分工。[Agent 契约](docs/spec/reference/actions.md#distribution)和[验收标准](docs/spec/goals/acceptance.md#distribution)说明怎样核对关联 Bundle 和设备隔离。
 - [检查更新与追溯版本](docs/spec/reference/actions.md#updates)说明怎样核对运行制品和候选，确认后更新指定部署。管理员可[接入 CI 交付、工作区或固定镜像](docs/update-sources.md)。
 - [添加应用 → 从模板选择](docs/console.md#添加应用)展示 Loom 和官方配套服务。站点[标记已批准的来源](docs/official-services.md)并分配运行位置后，在网页确认一次即可登记并上线。内置 [PostgreSQL 和 Redis 模板](docs/data-services.md)。
 - [从网页部署 GitHub 项目](docs/console.md)可先登记公开仓库，发布时再指定运行环境和可选域名。站点管理员先[配置部署资源和授权](docs/spec/reference/projects.md#github-网页接入)。管理台还支持已有来源发布、调整副本、回滚和排查故障。
@@ -48,6 +51,7 @@ python start.py demo
 | 目标路径 | 维护内容 |
 | --- | --- |
 | `manager/` | 项目和部署清单、依赖计划、授权范围、发布记录、维护策略、跨主机协调 |
+| `catalog/` | OIApp 和 Bundle 构建、候选签收、依赖验证、重组与 Registry 发布。站点进程单独安装 |
 | `executor/` | 主机侧操作日志、执行权核验、检查点、切换、探测、回退和限定范围的产物清理 |
 | `providers/` | Docker、原生服务、OIC、Sandbox 的调用适配。目标还包括 DNS、证书、网关与隧道适配 |
 | `app/` | 普通 OIApp `loom-devops` 的清单、worker 和调用身份检查 |

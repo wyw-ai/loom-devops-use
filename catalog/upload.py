@@ -85,7 +85,7 @@ class Uploader:
                     offset += len(data)
                 if self.send(entry, "publish", offset) != size:
                     raise RuntimeError("missing publication receipt")
-            print("published", entry["path"], entry["sha256"][:12], flush=True)
+            print("delivered", entry["path"], entry["sha256"][:12], flush=True)
 
 
 if __name__ == "__main__":

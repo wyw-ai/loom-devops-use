@@ -53,6 +53,8 @@ def build(output):
         "manager/links.py",
         "manager/gateways.py",
         "manager/sources.py",
+        "manager/distribution.py",
+        "web/distribution.js",
         "providers/edge_oi.py",
         "providers/edge_runtime.py",
         "web/inventory.js",

@@ -1,0 +1,17 @@
+[Unit]
+Description=Registry distribution publisher
+Requires=registry-distribution.socket
+After=registry-distribution.socket
+
+[Service]
+User=registry-catalog
+WorkingDirectory=/opt/registry-catalog
+ExecStart=/usr/bin/python3 -Bu /opt/registry-catalog/registry_lane.py /var/lib/registry-catalog/site.json
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=yes
+NoNewPrivileges=true
+ReadWritePaths=/var/lib/registry-catalog/incoming /var/lib/registry-catalog/artifacts
+Restart=on-failure

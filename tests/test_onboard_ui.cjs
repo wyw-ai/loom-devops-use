@@ -131,8 +131,14 @@ async function run(page, scenario) {
   await page.goto(origin);
   await login('manager');
   assert.equal(inputs('discover')[0].include_choices, true);
-  if (scenario === 'register') {
+  if (scenario === 'register' || scenario === 'github') {
     await el('create').click();
+    const remote=el('taskBody').getByRole('button',{name:/跨设备工作区发布/});
+    assert.ok(await remote.isDisabled());
+    assert.ok(await remote.getByText('Coming soon',{exact:true}).isVisible());
+    assert.ok(await remote.evaluate(b=>b.scrollWidth<=b.clientWidth));
+  }
+  if (scenario === 'register') {
     await el('taskBody').getByText('GitHub 仓库',{exact:true}).click();
     await field('repository').fill(repo.repository);
     await review();
@@ -153,7 +159,6 @@ async function run(page, scenario) {
     await el('overview').getByText(repo.repository).waitFor();
     await logout();
   } else if (scenario === 'github') {
-    await el('create').click();
     await el('taskBody').getByText('从 GitHub 登记并发布').click();
     await field('repository').waitFor();
     assert.ok(await el('advanced').isHidden());
@@ -382,7 +387,7 @@ async function offers(page) {
   await el('list').locator('.app-name').filter({hasText:'atlas'}).waitFor();
   assert.equal(await el('appCount').innerText(),'2');
   assert.equal(await el('envCount').innerText(),'2');
-  assert.deepEqual(await el('menu').locator('[data-page]').evaluateAll(rows=>rows.map(r=>r.dataset.page)),['project','environment','zone','edge']);
+  assert.deepEqual(await el('menu').locator('[data-page]').evaluateAll(rows=>rows.map(r=>r.dataset.page)),['project','environment','distribution','zone','edge']);
   assert.equal(await el('envSelect').count(),0);
   assert.doesNotMatch(await el('menu').innerText(),/atlas/);
   await el('list').locator('.app-name').filter({hasText:'atlas'}).click();

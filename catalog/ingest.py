@@ -10,6 +10,7 @@ import time
 import urllib.error
 
 from publish import checked, publish
+import candidates
 
 
 def authorize(policy, entry, claims):
@@ -59,7 +60,11 @@ def receive(policy, msg, data):
     if offset != size or data or (n != size and not dest.is_file()):
         raise ValueError("incomplete upload")
     try:
-        publish(policy, entry, dest if dest.is_file() else part)
+        source = dest if dest.is_file() else part
+        if candidates.managed(policy,entry):
+            candidates.store(policy,entry,source)
+        else:
+            publish(policy,entry,source)
     finally:
         part.unlink(missing_ok=True)
     return size
@@ -103,7 +108,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 msg["entry"] = server_receipts.authorize(policy, msg["entry"], claims)
                 handler = server_receipts.receive
             else:
-                authorize(policy, msg["entry"], claims)
+                entry = msg["entry"]
+                checked(entry,policy)
+                if candidates.managed(policy,entry):
+                    if claims.get("repository") != policy["repositories"][entry["repo"]]["repository"]:
+                        candidates.permit(policy,entry,claims)
+                    else:
+                        authorize(policy,entry,claims)
+                    msg["entry"] = candidates.normalized(entry,claims)
+                else:
+                    authorize(policy,entry,claims)
         except (PermissionError, jwt.PyJWTError, ValueError, KeyError, TypeError) as exc:
             print("refused", type(exc).__name__, flush=True)
             return self.respond(403)

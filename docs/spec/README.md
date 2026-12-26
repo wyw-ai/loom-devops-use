@@ -4,9 +4,10 @@
 
 | 要解决的问题 | 阅读位置 |
 | --- | --- |
+| 怎样把 OIApp 及受影响的 Bundle 一起发布到 Registry，保持设备不变 | [分发验收](goals/acceptance.md#distribution) · [批次与依赖归属](architecture/deployment.md#distribution) · [Agent 操作](reference/actions.md#distribution) · [站点与 CI](../registry.md#setup) |
 | 运行中的包从哪来，怎样检查和确认下一版 | [来源与更新验收](goals/acceptance.md#updates) · [交付与发布分工](architecture/deployment.md#sources) · [检查结果与更新步骤](reference/actions.md#updates) · [站点接入](../update-sources.md) |
 | 已有 Caddy、Nginx 如何登记、接管和归还 | [网关归属验收](goals/ingress.md#ownership) · [网关分工](architecture/ingress.md) · [交互契约](reference/ingress.md#gateway) |
-| 页面与对象如何对应，如何验收从接入到回滚 | [四个入口与应用详情](architecture/console.md) · [跨入口验收](goals/acceptance.md#console) |
+| 页面与对象如何对应，如何验收从接入到回滚 | [五个入口与应用详情](architecture/console.md) · [跨入口验收](goals/acceptance.md#console) |
 | 怎样部署 DevOps 自己、更新期间如何继续接收请求 | [Compose 启动与自更新](../self-host.md) · [活动版本与执行权](architecture/distributed.md#local) |
 | 多台管理器怎样交接，跨主机如何防止重复执行 | [双副本与执行权](architecture/distributed.md#cluster) · [跨主机目标](architecture/distributed.md#topology) · [故障验收](architecture/distributed.md#tests) |
 | 第一次拿到仓库，如何让 Agent 独立启动并证明能发布 | [本机启动](../running.md#local-start) · [引导边界](architecture/deployment.md#bootstrap) · [首次启动验收](goals/acceptance.md#bootstrap) |
@@ -28,7 +29,7 @@
 
 [应用和环境的两种视图](architecture/deployment.md#views)共享一份状态。[资源装配](reference/runtime.md#assembly)应让 Agent 只给出应用和目标环境就能获得确定方案。授权、容量、依赖健康、持久数据和影响范围有疑问时必须在动手前停下。
 
-**用户说出想改变什么，系统补齐可确定的事实。** 管理台从应用、环境、根域名管理和公网节点管理进入，列表和详情都在右侧。部署承接两者之间的长期运行关系，资源通过提供、分配和绑定进入应用。新会话应能在没有站点手册、示例 ID 或预置任务提示的情况下找到可执行方案，遇到多解只问影响结果的问题。见[八项冷启动验收](goals/acceptance.md#cold)和[发布边界](architecture/deployment.md)。
+**用户说出想改变什么，系统补齐可确定的事实。** 管理台从应用、环境、分发仓库、根域名管理和网关管理进入，列表和详情都在右侧。部署承接应用与环境之间的长期运行关系，资源通过提供、分配和绑定进入应用。分发仓库管理 OIApp 与 Bundle 的可用版本。新会话应能在没有站点手册、示例 ID 或预置任务提示的情况下找到可执行方案，遇到多解只问影响结果的问题。见[八项冷启动验收](goals/acceptance.md#cold)和[发布边界](architecture/deployment.md)。
 
 1. 同一管理台能展示不同应用、多个环境以及独占、共享、外部依赖。操作者可以沿记录查到执行主体、制品、变更原因和恢复点。
 2. 发起者离线不影响主机完成已受理的安全步骤。已结束的发布有明确结果，发布后的故障单独记录。
@@ -41,5 +42,6 @@
 9. **入口与版本可以独立变化。** 换域名、加别名、调整线路无需重建应用。副本滚动、重建、扩缩容无需改域名。操作者能从一个地址追到实际副本，也能从一条共享线路查到受影响的入口。
 10. **每对公网节点与环境独立选择回源方式。** 新建默认 WireGuard，支持 FRP TCP、FRP WebSocket 和受信直连。已有选择保持不变。更换线路时先说明对路由和长连接的影响，未经授权不得自动换协议或改动运维通道。
 11. **运行版本有据可查，检查更新不改变部署。** 应用显示下一次从哪里取版本，每份 Release 保留当次可核验的出处。缺证据、未绑定和检查失败都应如实说明。CI 交付候选，站点按授权发布到指定部署，管理器自身也遵守同一流程。
+12. **分发与设备升级独立授权。** 人和 Agent 能看清受管 OIApp 的来源、候选平台、受影响的 Bundle 和每项回执。站点按实际依赖重建，确认后上架。设备保留原版本、实例和权限，另行决定何时安装或升级。
 
 管理台和 OIApp 共用同一套候选、预检、受理和追踪逻辑。管理器内部保留细粒度的执行授权。站点通过[网络接入配置](../network-providers.md)限定管理范围。服务可独立部署，线路离线期间显示待验证。已接入的资源与待验收的拓扑见[公网交付验收](goals/ingress.md)。

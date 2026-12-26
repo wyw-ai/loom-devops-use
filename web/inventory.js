@@ -1,6 +1,6 @@
 'use strict';
-// The sidebar owns four collections. Only the content area follows a selected item.
-const pages={project:'应用',environment:'环境',zone:'根域名管理',edge:'网关管理',search:'搜索结果'};
+// Only the content area follows a selected item.
+const pages={project:'应用',environment:'环境',distribution:'分发仓库',zone:'根域名管理',edge:'网关管理',search:'搜索结果'};
 const appSections={info:'详情',release:'发布',locations:'环境'};
 const envSections={apps:'应用',nodes:'运行副本',hosts:'主机',resources:'资源与依赖',network:'公网与线路',activity:'操作记录'};
 let locationView={},returnView={},networkState=null;
@@ -101,9 +101,10 @@ function runCount(ds){
 }
 function applicationList(){
   const apps=projectRows();
-  heading('应用','管理来源、发布版本和各环境的运行情况。','应用列表');
+  const packages=distribution.standalone(apps);
+  heading('应用','管理来源、版本、运行和分发情况。','应用列表');
   pageButton('添加应用',()=>addApplication());
-  setList(apps.map(r=>{
+  const rows=apps.map(r=>{
     const ds=deploymentsOf(r.project),src=sourceFor(r.project),git=githubProject(r.project);
     const available=uniqueValues(ds,d=>d.environment);
     const versions=uniqueValues(ds,d=>d.version);
@@ -112,7 +113,13 @@ function applicationList(){
       versions.length?versions.join('、'):'—',
       available.length?stepsBar(...available.map(n=>button(n,()=>showPage('project',r.project,'locations'),'ref'))):'未关联',
       runCount(ds),healthOf(ds),svg('right')];
-  }),['应用名称 / 来源','运行版本','已关联环境','运行副本','状态',''],'还没有登记应用。点击「添加应用」从 GitHub 或模板开始。','directory');
+  });
+  for(const key of packages){
+    const identity=itemName(key,'分发仓库',mark({project:key}),()=>showPage('project',key,'distribution'),'app-name');
+    rows.push(apps.length?[identity,'—','—','—',badge('仅分发'),svg('right')]:[identity,badge('仅分发'),svg('right')]);
+  }
+  setList(rows,apps.length||!packages.length?['应用名称 / 来源','运行版本','已关联环境','运行副本','状态','']:['应用名称 / 来源','交付方式',''],
+    '还没有登记应用。点击「添加应用」从 GitHub 或模板开始。','directory');
 }
 function environmentList(){
   heading('环境','查看每个环境中的应用、主机、资源和公网线路。','环境列表');
@@ -364,11 +371,17 @@ function releases(app,ds,v){
 }
 function showApp(v,key,section){
   const app=projectRows().find(r=>r.project===key);
+  const distributable=distribution.applications().includes(key);
+  if(distributable&&(!app||section==='distribution')){
+    heading(app?appTitle(app):key,'查看各平台的软件包和分发记录。','软件包');
+    if(app)setSections({...appSections,distribution:'分发'});
+    return distribution.show(v,key);
+  }
   if(!app)return showPage('project');
   const ds=deploymentsOf(key);
   heading(appTitle(app),[app.description,uniqueValues(ds,d=>d.environment).length+' 个环境',ds.length+' 份部署'].filter(Boolean).join(' · '),
     ({info:'运行概况',release:'发布记录',locations:'关联环境'})[section]);
-  setSections(appSections);
+  setSections(distributable?{...appSections,distribution:'分发'}:appSections);
   if(section==='info')return appOverview(app,ds,v);
   if(section==='release')return releases(app,ds,v);
   return appEnvironments(app,ds);
@@ -422,7 +435,8 @@ async function showEnv(v,key,section){
 async function showPage(next,key='',section='',fromBrowser=false){
   if(!fromBrowser)nav(false);
   if(next==='search'&&page!=='search')returnView=locationView;
-  if(next==='project'&&key&&!Object.hasOwn(appSections,section))section='info';
+  if(next==='project'&&key&&!Object.hasOwn(appSections,section)&&section!=='distribution')section='info';
+  if(next==='project'&&key&&section==='distribution'&&!distribution.applications().includes(key))section='info';
   if(next==='environment'&&key&&!Object.hasOwn(envSections,section))section='apps';
   if(next==='edge'&&key&&!Object.hasOwn(gatewaySections,section))section='overview';
   page=next;
@@ -437,7 +451,7 @@ async function showPage(next,key='',section='',fromBrowser=false){
   for(const id of ['overview','attention','sections','topology','next','filterLabel','create','back'])$(id).hidden=true;
   for(const id of ['overview','attention','sections','list','count'])$(id).replaceChildren();
   for(const b of $('menu').querySelectorAll('[data-page]'))current(b,b.dataset.page===page);
-  $('appCount').textContent=projectRows().length;
+  $('appCount').textContent=projectRows().length+distribution.standalone(projectRows()).length;
   $('envCount').textContent=environments().length;
   $('envName').textContent=key&&!isSearch?pages[page]:'管理台';
   $('crumbTitle').textContent=isSearch?pages.search:key||pages[page];
@@ -455,6 +469,11 @@ async function showPage(next,key='',section='',fromBrowser=false){
     resources=found.items;renderList();return;
   }
   if(next==='project'&&!key)return applicationList();
+  if(next==='distribution'){
+    heading(pages.distribution,'对比 OIApp 和 Bundle 的版本，发布到指定 Registry。已安装的设备不会自动升级。','软件包');
+    return distribution.show(v);
+  }
+  if(next==='project'&&(section==='distribution'||!projectRows().some(r=>r.project===key)))return showApp(v,key,section);
   if((choices.network||['zone','edge'].includes(next))&&(!networkState||['zone','edge'].includes(next)||section==='network')){
     $('list').append(node('p','empty','正在读取站点…'));
     try{await readNetwork(v)}

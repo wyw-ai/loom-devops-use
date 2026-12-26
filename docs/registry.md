@@ -2,6 +2,82 @@
 
 [可构建的应用、Bundle 和前置条件](../catalog/BUILD.md) · [构建工作流](../.github/workflows/registry-build.yml) · [设备命令](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/cli.md)
 
+**只要发布到 Registry，操作到核对上架结果为止。** 在管理台打开[分发仓库](console.md#发布到分发仓库)，或让 Agent 使用[分发接口](spec/reference/actions.md#distribution)。例如“把 filesystem 的新版本发布到 Polaris-B 的 Registry，连同受影响的 Workspace Bundle 一起更新，保留所有设备现状”。设备安装与升级是独立决定。
+
+## 受管软件包从构建到上架
+
+1. 来源仓库在 main 有相应路径变动时调用公共工作流，也可在 main 手动触发。普通 CI 版本取提交的 UTC+08 日期和工作流运行序号加 1000。同一次运行的不同平台与重试沿用原版本。Windows Code Mode 使用独立的 Windows Runner 和 MSVC，先解压成品并通过启动和 Lua 求值检查。
+2. 上传作业通过 GitHub OIDC 向 `https://devops-b.canfuu.com/registry/v1/upload` 分块交付。接收端核对工作流、仓库身份、可见性、提交、发布者、归档坐标和通道。受管包进入私有候选区。日志中的 `delivered` 只能证明交付。站点当前保留未列入 `managed` 的获准包的直接发布路径，迁入时须明确覆盖相关 App 和 Bundle。服务端 Release 仍按[来源交付流程](update-sources.md)处理。
+3. 已发布版本来自站点制品元数据及通道清单。候选按种类、包名、版本、来源仓库和提交组织。所需平台未到齐时，目录可以有候选，仍无法确认分发。若没有候选，先查来源 CI 与站点签收。当前管理台和 Agent 只消费已交付的候选，不会凭空触发 GitHub 构建。
+4. 预览 filesystem 时，站点用同平台、架构下已发布的最新 Workspace Bundle 和固定摘要的成员归档重建。保留 workspace、shell、skills 的版本、文件和声明，替换 filesystem。实际影响集合按清单解析。核对两个平台的 App 和 Bundle，允许派生 Bundle 使用独立的新版本。若该 Bundle 从未发布，先交付所有成员并单独发布首份 Bundle，站点不会猜测组合关系。
+5. 确认整批后，发布进程通过 OIS 调用指定 Registry 实例的 `publish_package` 和 `publish_bundle`。逐项核对发布者、种类、包名、版本、平台、架构和 SHA-256。全部匹配才替换制品访问清单。回查 DevOps 目录、两台 OIS 的可见版本与实际摘要，按[验收标准](spec/goals/acceptance.md#distribution)区分已签收、已上架、可下载和已安装。管理台显示的站点目录本身不能证明外部下载成功。
+
+<a id="setup"></a>
+
+## 接入站点
+
+已有 Registry、OIS 与 CI 上传链路的站点需要同时配置发布服务和 DevOps 管理器。以下为合并到各自站点文件的片段，路径和授权为示例。保留其他仓库、通道、工作流和授权。安装管理器发行包不会自动替换独立发布服务。
+
+### 1. 发布服务策略
+
+在发布端的 `site.json` 中原有 `repositories["loom-oi"]` 规则上，确认 `app` 包含 `filesystem`，`bundle` 包含 `workspace`，保留对应的 `repository`、`id`、`visibility`、`channels` 与平台约束。按需合并以下字段。私有仓库必须列举允许的通道。
+
+```json
+{
+  "managed": ["app/filesystem", "bundle/workspace"],
+  "required_platforms": {
+    "app/filesystem": ["linux", "windows"],
+    "bundle/workspace": ["linux", "windows"]
+  }
+}
+```
+
+`managed` 使用 Registry 包名，`bundle/workspace` 与 `app/workspace` 是两个对象。平台约束用于同一构建候选，限制直接上架。成员更新只重建受影响平台上存在且引用该成员的 Bundle。要保证两端都有模板，先核对已上架记录及归档。站点还需维护 `publisher`、`workflow`、`audience`、`spool`、`directory`、`origin`、`ois`、`instance_ref`、`channel` 和 `credential` 文件路径，按需指定 `ca`。发布凭据留在站点。
+
+**可选的跨仓库定向构建**使用 DevOps 仓库的 `registry-build.yml` 手动触发，选 main 或已获准的 `codex/` 分支，提供 `source=loom-oi`、`commit`（完整提交）、`packages=filesystem`（构建配方名，多个以逗号分隔）、`version`（获准的三段数字版本）。该作业从公开的 wyw-ai 来源检出固定提交，在 Linux 构建可跨平台生成的配方。站点需事先在顶层 `candidate_builds["wyw-ai/loom-devops-use"]` 固定以下值，完成后可撤销该项。普通来源仓库的 main 工作流无需此例外。
+
+| 字段 | 配置值 |
+| --- | --- |
+| `id`、`visibility`、`ref`、`builder` | 构建器仓库的数字 ID、实际可见性、完整分支引用和完整构建器提交 |
+| `source`、`commit`、`version` | 来源全名（如 `wyw-ai/loom-oi`）、完整源码提交和批准版本 |
+| `packages`、`platforms` | 允许交付的包键数组（如 `["app/filesystem"]`）和平台数组（如 `["linux","windows"]`） |
+
+### 2. 发布进程与私有目录
+
+使用 Linux、Python 3.11+、PyYAML 及支持 RS256 的 PyJWT。同步本版本 `catalog/` 的 Python 模块到发布端。公网入口仅转发 CI 上传路径，`ingest.py` 接收上传。另配置独立的 systemd Unix 流式套接字，`Accept=no`，仅允许管理器连接。对应服务以站点发布账号运行下列命令，继承一个监听描述符。不能将发布套接字暴露给设备、浏览器或公网。
+
+```sh
+python3 /opt/polaris-b-catalog/registry_lane.py /var/lib/polaris-b-catalog/site.json
+```
+
+接收端和发布端共用同一策略与持久存储。私有 `spool/candidates` 保存归档及来源证据，`spool/distribution` 保存预览制品、计划和操作检查点。已上架制品目录 `directory` 存放归档、元数据和 `access.json`。OIS 只读已发布目录。两个管理器副本连接同一发布进程，容器内配置可见的 socket 路径。策略变化须同步更新并重载对应服务。
+
+### 3. 管理器和 Agent 的权限
+
+在 DevOps 管理器站点配置中登记仓库并按调用身份授权。以下示例只覆盖 filesystem 和关联 Bundle。浏览器账号另需 `discover`，应用列表的授权目录使用 `status`。只经 OI 调用分发接口的身份无需部署权限。OIS 和 OIC 仍按 DevOps 实例和允许的 Action 授权。
+
+```json
+{
+  "distributions": {
+    "polaris-b": {
+      "title": "Polaris-B Registry",
+      "socket": "/run/loom/registry-publisher.sock",
+      "packages": ["app/filesystem", "bundle/workspace"]
+    }
+  },
+  "grants": {
+    "release-agent": {
+      "actions": ["distribution_read", "distribute"],
+      "approvals": ["distribute"],
+      "registries": ["polaris-b"],
+      "packages": ["app/filesystem", "bundle/workspace"]
+    }
+  }
+}
+```
+
+只读角色保留 `distribution_read` 和可见范围，移除 `distribute` 动作与批准。若仅允许一次指定构建，在该身份下配置 `distribution_only`，以仓库 ID 为键，值恰好包含 `kind`、`application`、`commit`、`version`。例如限制为 `app`、`filesystem` 和获准的提交、版本。此限制作用于发起分发的候选，自动重建的 Bundle 仍须在包范围内。无需给 RA 工作区、SSH 或设备软件管理权限。
+
 ## 设备
 
 RA 的「添加设备」为 Windows amd64 分发带有 Registry 接入描述的 OIC。使用网页生成的短期邀请命令，在本机选择工作区目录、权限和是否安装 Code Mode。OIC 在 WSS 登记后接收 OIS 提供的源，通过同一个 OIS 下载并校验包。仅在用户选择时安装 Code Mode。普通设备没有站点发布权。
@@ -17,7 +93,7 @@ oic install default/app/polaris-b/code-mode --version latest --run --set state_d
 
 ## 升级
 
-CI 发布后设备保留现有版本。先确认升级影响哪些实例，再选择重启时间。
+Registry 上架后设备保留现有版本。先确认升级影响哪些实例，再选择重启时间。
 
 ```powershell
 oic upgrade bundle:workspace --version latest --dry-run
@@ -30,15 +106,7 @@ oic upgrade code-mode --version latest --restart
 
 如果工作区委派发生变化，在本机核对预检中的目录、权限、摘要和审阅编号。若 OIS 的受邀工作区绑定也发生变化，由站点管理员通过 `/api/v1/channels/{channel}/workspace-binding` 先 GET 审阅，再确认本次变更。不要在定时脚本里自动同意授权。验证时应从工作区实例 读取一个已知文件，并确认 Code Mode 原有程序仍可执行。
 
-## 发布链路
-
-1. 来源仓库在 main 有相应路径变动时调用公共工作流。也可在 main 手动触发。构建任务只读源码。每次发布的版本取提交的 UTC+08 日期和工作流运行编号加 1000。同一次运行的不同平台与重试使用相同版本。Windows Code Mode 在独立的 Windows Runner 上用 MSVC 构建，先解压成品并通过启动和 Lua 求值检查，再上传。
-2. 上传任务从工作流制品中读取构建清单。它通过 GitHub OIDC 向 `https://devops-b.canfuu.com/registry/v1/upload` 分块提交。站点凭据仅由站点发布进程读取。
-3. Nginx 只把上述上传路径交给 `polaris-b-registry-ci.socket`。systemd 在 Unix socket 上启动 `catalog/ingest.py`。运行需要 Linux、Python 3.11+ 和支持 RS256 的 PyJWT。受信任的工作流、仓库 ID、可见性、提交、包名、平台和通道由站点校验。日志不应输出请求头和正文。
-4. `catalog/publish.py` 校验归档后，以独立发布身份调用 OIS 中 `site.json` 指定的 Registry 实例（`instance_ref`） 先发布 App 再发布 Bundle。只有 Registry 回执匹配后才写入制品元数据和允许访问的通道。OIS 使用只读挂载，按设备身份过滤搜索并重新核验下载。制品源只监听回环地址。
-5. 发布完成后检查两台 OIS 查询到的版本、各平台包的 SHA-256、Bundle 子包摘要以及相应设备的安装预检。私有包只对站点配置的通道开放。发布到 Registry 不会升级正在运行的设备，也不会自动授予 App 调用权。
-
-### 站点配置与恢复
+## Polaris-B 既有路径与恢复
 
 | 对象 | Polaris-B 部署值 |
 | --- | --- |
@@ -49,11 +117,14 @@ oic upgrade code-mode --version latest --restart
 | 只读源 | `polaris-b-artifacts.service` 运行 `publish.py serve`，保留 DevOps 原有制品回退目录 |
 | OIS | `device_registry: registry`，两台实例配置相同的只读源和访问控制文件 |
 
-新增应用时修改构建器、来源工作流路径和站点的对应仓库白名单。新增仓库使用 [调用模板](../catalog/caller.yml)。私有仓库必须列举允许访问的通道。发布器代码变动需单独更新站点服务。恢复站点应同时恢复 Registry 数据、制品及对应的访问清单，保留旧摘要。遇到内容冲突时用新版本发布，不覆盖已有版本。
+新增应用时修改构建器、来源工作流路径和站点的对应仓库白名单。新增仓库使用[调用模板](../catalog/caller.yml)。恢复站点应同时恢复管理库、两套站点策略、私有暂存区和操作检查点、Registry 数据、制品及对应的访问清单。遇到内容冲突时用新版本发布，不覆盖已有版本。
+
+先用原操作号或计划查进度。发布进程重启时会从检查点恢复已受理且未结束的任务。部分条目已签收时，Registry 可能已存在这些记录，整批在访问清单更新前仍未放开。核对各项回执和通道可见性后再处理失败。不得按旧版本覆盖归档或将设备升级当作发布验证。
 
 上传失败先查看工作流日志和站点服务日志中的错误种类。相同内容可以重试并断点续传。确认 `polaris-b-ops`、`polaris-b-registry-ci.socket`、`polaris-b-artifacts` 正常，检查两个 OIS 副本和本机回环制品源。更新网关前留意仍在使用旧连接的长连接设备，排空超时先核实实际流量，不要连续提交相同部署。
 
 ```sh
 python -m unittest discover -s tests -p 'test_registry*.py'
+python -m unittest tests.test_catalog_distribution tests.test_distribution_ui
 ```
-文件锁及发布回执重试测试在 Linux 上运行。
+文件锁及发布回执重试测试在 Linux 上运行。管理台测试需要 Node、Playwright 和 Chromium，使用模拟接口。真实站点验收需另取线上证据。

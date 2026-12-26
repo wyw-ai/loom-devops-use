@@ -6,12 +6,12 @@
 
 | Action | 输入 | 语义 |
 | --- | --- | --- |
-| options | query?, application?, environment?, deployment?, area?, intent?, limit?, cursor? | 按授权查找当前可选变更。可搜应用、来源、部署名、域名。无结果要读 hint，结果有歧义时只问缺少的选择 |
+| options | query?, application?, environment?, deployment?, area?, intent?, registry?, package_kind?, limit?, cursor? | 按授权查找当前可选变更。可搜应用、来源、部署名、域名。向 Registry 分发用 distribute。无结果要读 hint，结果有歧义时只问缺少的选择 |
 | preview | ref，另按候选提供业务选项 | 原引用确定来源与位置、版本与必要修订。状态为 ready、blocked 或 no_change。预检不修改运行状态 |
 | apply | plan_ref, confirm=true | 批准且意图明确时提交原计划，返回同一操作。批准缺失、只要求预览时不得提交 |
 | get_operation | operation_id 或 plan_ref | 查询完成状态，断线时优先查原计划。拿到操作号不能报告上线成功。单独登记成功只改变来源。deployed=false 且返回待批准制品时才等待批准并按 release_id 复用 |
-| inspect | 无参数列目录，application、environment、deployment 三选一查详情，或用 query 查找对象。view=network 查看网络，view=replicas 加 deployment 查看副本 | 查看状态及部署健康、入口与版本。部署上的 `running_replicas` 汇总已确认的运行成员数，停止或移除为 0，缺少清单时省略。`replicas` 表示可选的扩缩设置。明确需查更新时对部署请求 updates |
-| history | application、environment、deployment 三选一，kind?, ref?, limit?, cursor? | 有权查看的版本、操作、备份、故障 |
+| inspect | 无参数列目录，application、environment、deployment 三选一查详情，或用 query 查找对象。view=network 查看网络，view=replicas 加 deployment 查看副本，view=distribution 查软件包 | 查看状态及部署健康、入口与版本。部署上的 `running_replicas` 汇总已确认的运行成员数，停止或移除为 0，缺少清单时省略。`replicas` 表示可选的扩缩设置。明确需查更新时对部署请求 updates |
+| history | application、environment、deployment 三选一，kind?, ref?, limit?, cursor?。分发记录另用 view=distribution | 有权查看的版本、操作、备份、故障或分发批次 |
 | diagnose | deployment 或 operation_id，view?, since?, limit?, cursor?。traffic 传 route，replica_logs 传 deployment 和 replica | 排查失败原因。日志另授权 |
 | healthcheck | deployment, incident? | 按已登记的探针执行真实检查，返回操作号 |
 
@@ -21,6 +21,7 @@
 | --- | --- |
 | application | github_register、app_edit、register、switch_source、connect、remove |
 | version | build、launch、update、reuse、rollback |
+| distribution | distribute |
 | runtime | replica、start、stop、restart、scale、undeploy |
 | resource | launch、update、reuse、undeploy 中的依赖变更 |
 | network | gateway_attach、gateway_adopt、gateway_release、gateway_detach、edge_add、line_bind、zone_add、record_set、route_set、route_remove、line_unbind、edge_reset、edge_remove、record_remove、zone_remove、ingress |
@@ -35,6 +36,23 @@
 - start、stop、restart、scale 对部署生效。ingress、policy、backup、restore、prune、undeploy、remove 依次用于入口、维护、备份、恢复、清理、下线、移除应用登记。高级操作按 intent 展开，按 required 返回需要用户决定的字段。
 - 引用由站点依据调用主体、对象和事实生成，不能替代授权。查询不占资源。返回 cursor 时须继续核对后续候选。只有完整结果才可断言唯一。仅登记且没有获准来源时返回 no_match 与 stop。预检重新解析，变更前再次核权、核对计划指纹及执行归属。候选失效时重新查询，禁止把过期目标替换成另一个候选。
 - 同一应用可能同时有空位置和运行中的部署。收到“新开一套”只看空位，收到“更新”只看已有部署。不得用第一条、相似名称或一个看起来合理的新位置消除歧义。
+
+<a id="distribution"></a>
+
+## 向 Registry 分发
+
+沿用八个 Action。管理台经 `interaction.*` 调用，Agent 选定 DevOps 实例后使用下表短名。软件包查询可按 `registry`、`application`（包名）、`package_kind`（`app` 或 `bundle`）、`query` 筛选。目录、候选和历史支持 `limit` 1–50，默认 20，收到 `cursor` 应携原条件翻页。同名时须区分种类。不传环境、部署、设备、路径或凭据。
+
+| 调用 | 如何决策 |
+| --- | --- |
+| `inspect(view="distribution", application="filesystem")` | 核对 `registries`、`can_publish` 和分平台 `items`。当前版本、提交、仓库与摘要在顶层，候选在 `candidate`。首次分发可没有已发布版本。App 的 `dependents` 为关联 Bundle，Bundle 的 `packages` 固定各成员的版本和摘要 |
+| `options(intent="distribute", registry=…, application="filesystem", package_kind="app")` | 只选获准的目标提交、版本和平台集合。已签收的单平台包可能仍缺其他平台。无匹配时报告所缺的候选或授权，不能擅自用部署更新或设备升级代替 |
+| `preview(ref=…)` | 使用本次候选的原始引用。核对 `items` 的平台、`previous`、新版本与 SHA-256，展开关联 Bundle 成员。只读时止步。仅 `state=ready` 且 `approval=approved` 并符合用户意图才可确认 |
+| `apply(plan_ref=…, confirm=true)` | 提交整批。按返回的有效期操作，当前为 300 秒。不可自行增删平台或 Bundle。计划过期或目标变化时重新检查和预览 |
+| `get_operation(operation_id=…)` | 无操作号时只传原 `plan_ref`。排队或执行中继续查原操作。单项 `acknowledged` 表示签收。整批 `succeeded` 后再回查目录中的版本、平台、成员和摘要。失败或未确认要说明原操作和缺少的回执 |
+| `history(view="distribution", registry=…, application="workspace", package_kind="bundle")` | 查询涉及该软件包的批次，包括由其他成员触发的重建。遇到 `refresh_error` 保留操作号稍后复查。可用 `diagnose(operation_id=…)` 查询分发状态 |
+
+查询、预览及追踪要求站点 `actions.distribution_read` 和对应的 `registries`、`packages` 范围，整批须覆盖所有受影响的包。确认还要求 `actions` 和 `approvals` 都含 `distribute`。可用 `distribution_only` 限制允许发起的提交和版本。见[配置示例](../../registry.md#setup)。无候选与无权查看可能表现相同。遇到 `unpublished_dependency` 先核实缺少的成员，`unmanaged_dependency` 交管理员核对关联包范围，`immutable_conflict` 须换新版本，`not_accepted` 先核对原批次和站点进程，禁止盲目重发。
 
 <a id="updates"></a>
 

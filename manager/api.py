@@ -281,6 +281,11 @@ def discover(db, site, grant, args):
         links = link_choices(site, grant)
         if links:
             result.setdefault("choices", {})["links"] = links
+    if args.get("include_choices") and args.keys() <= {"limit", "include_choices"}:
+        from manager import distribution
+        visible = distribution.applications(site, grant)
+        if visible:
+            result.setdefault("choices", {})["distribution"] = dict(applications=visible)
     return result
 
 

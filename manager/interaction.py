@@ -210,7 +210,9 @@ def interact(db, actor, action, args, request=None):
     require(action in TOOLS, "unknown_action")
     schema = TOOLS[action]["input_schema"]
     fields(args, " ".join(schema["required"]), " ".join(schema["properties"]))
-    from manager import gateways
+    from manager import distribution, gateways
+    if distribution.handles(action, args):
+        return distribution.interact(db, actor, action, args)
     if action == "options" and isinstance(args.get("intent"), str) and args["intent"] in gateways.TASKS:
         return gateways.options(db, actor, args)
     if action == "preview" and label(args["ref"]).startswith("gw-"):
