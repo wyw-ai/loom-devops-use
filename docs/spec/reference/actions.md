@@ -10,7 +10,7 @@
 | preview | ref，另按候选提供业务选项 | 原引用确定来源与位置、版本与必要修订。状态为 ready、blocked 或 no_change。预检不修改运行状态 |
 | apply | plan_ref, confirm=true | 批准且意图明确时提交原计划，返回同一操作。批准缺失、只要求预览时不得提交 |
 | get_operation | operation_id 或 plan_ref | 查询完成状态，断线时优先查原计划。拿到操作号不能报告上线成功。单独登记成功只改变来源。deployed=false 且返回待批准制品时才等待批准并按 release_id 复用 |
-| inspect | 无参数列目录，application、environment、deployment 三选一查详情，或用 query 查找对象。view=network 查看网络，view=replicas 加 deployment 查看副本 | 查看状态及部署健康、入口与版本。明确需查更新时对部署请求 updates |
+| inspect | 无参数列目录，application、environment、deployment 三选一查详情，或用 query 查找对象。view=network 查看网络，view=replicas 加 deployment 查看副本 | 查看状态及部署健康、入口与版本。部署上的 `running_replicas` 汇总已确认的运行成员数，停止或移除为 0，缺少清单时省略。`replicas` 表示可选的扩缩设置。明确需查更新时对部署请求 updates |
 | history | application、environment、deployment 三选一，kind?, ref?, limit?, cursor? | 有权查看的版本、操作、备份、故障 |
 | diagnose | deployment 或 operation_id，view?, since?, limit?, cursor?。traffic 传 route，replica_logs 传 deployment 和 replica | 排查失败原因。日志另授权 |
 | healthcheck | deployment, incident? | 按已登记的探针执行真实检查，返回操作号 |

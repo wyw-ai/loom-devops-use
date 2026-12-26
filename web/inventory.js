@@ -92,8 +92,12 @@ function healthOf(rows){
   return badge(total+' / '+rows.length+' 运行中','warn');
 }
 function runCount(ds){
-  const known=ds.every(d=>Number.isInteger(d.replicas));
-  return !ds.length?'0':known?String(ds.reduce((n,d)=>n+d.replicas,0)):'未报告';
+  let total=0,missing=0;
+  for(const d of ds){
+    if(Number.isInteger(d.running_replicas))total+=d.running_replicas;
+    else missing++;
+  }
+  return !missing?String(total):total?'至少 '+total:'未报告';
 }
 function applicationList(){
   const apps=projectRows();

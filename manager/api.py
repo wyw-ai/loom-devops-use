@@ -255,11 +255,7 @@ def discover(db, site, grant, args):
                 or any(ingress.matches(h, q.rstrip(".")) for h in hosts)
             ):
                 if kind == "deployment":
-                    services, unit_versions = deployment_units(db, site, data)
-                    if services:
-                        item["services"] = services
-                    if unit_versions:
-                        item["unit_versions"] = unit_versions
+                    describe_units(db, site, data, item)
                 rows.append(dict(item, kind=kind))
     result = page(rows, grant.actor, args)
     if (
@@ -427,11 +423,7 @@ def query(db, site, grant, action, args):
             )
             if display:
                 answer["name"] = display
-        services, unit_versions = deployment_units(db, site, answer)
-        if services:
-            answer["services"] = services
-        if unit_versions:
-            answer["unit_versions"] = unit_versions
+        describe_units(db, site, answer, answer)
         if answer.get("ingress"):
             answer["routes"] = routing.paths(site, answer)
         if site.get("edge_control"):
@@ -493,9 +485,33 @@ def _unit(
     return item
 
 
-def deployment_units(db, site, deployment):
-    """Per-unit identity. The deployment revision never stands in for a unit version."""
+def describe_units(db, site, deployment, result):
+    from manager.units import members
+
     release = db.get("release", deployment.get("release_id"), False)
+    services, versions = deployment_units(db, site, deployment, release=release)
+    if services:
+        result["services"] = services
+    if versions:
+        result["unit_versions"] = versions
+    # The scale target applies per unit. Count the inventory, including fixed
+    # members and the manager cluster, without probing hosts for every list row.
+    state = deployment.get("state")
+    if state in ("stopped", "removed"):
+        result["running_replicas"] = 0
+    elif state == "running" and isinstance(release, dict) and isinstance(release.get("spec"), dict):
+        env = site["environments"].get(deployment.get("environment"), {})
+        slot = env.get("slots", {}).get(deployment.get("name"))
+        if slot and slot.get("project") == deployment.get("project") and release.get("project") == deployment.get("project"):
+            count = sum(1 for _ in members(site, deployment, release))
+            if count:
+                result["running_replicas"] = count
+
+
+def deployment_units(db, site, deployment, *, release=None):
+    """Per-unit identity. The deployment revision never stands in for a unit version."""
+    if release is None:
+        release = db.get("release", deployment.get("release_id"), False)
     if not isinstance(release, dict) or not isinstance(release.get("spec"), dict):
         return [], {}
     spec = release["spec"]

@@ -64,6 +64,30 @@ class PublicIngress(TestCase):
         self.change("zone_add", zone="example.test", edges=["east"], wildcard=True)
         return self.change("route_set", domain="app.example.test", protocol="http", port=8080)["affected_routes"][0]
 
+    def test_replica_counts_follow_inventory_without_a_scale_target(self):
+        dep = self.db.get("deployment", self.dep)
+        dep.pop("replicas", None)
+        self.db.put("deployment", self.dep, dep)
+        self.t.slot["units"]["server"]["provider"] = "docker"
+        self.t.write()
+
+        def check(count):
+            item, = [row for row in self.call("inspect", query="primary")["items"]
+                     if row.get("deployment") == self.dep]
+            info = self.call("inspect", deployment=self.dep)
+            self.assertEqual(item["running_replicas"], count)
+            self.assertEqual(info["running_replicas"], count)
+            members = self.call("inspect", view="replicas", deployment=self.dep)["items"]
+            self.assertEqual(sum(m["status"] == "running" for m in members), count)
+
+        check(3)
+        dep["replicas"] = 2
+        self.db.put("deployment", self.dep, dep)
+        check(2)
+        dep["state"] = "stopped"
+        self.db.put("deployment", self.dep, dep)
+        check(0)
+
     def test_registration_callback_grants_and_cross_site_redaction(self):
         rid = self.host()
         state = self.call("inspect", view="network", environment="team", actor="bot")
