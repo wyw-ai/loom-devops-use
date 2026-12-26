@@ -20,6 +20,7 @@ from sdk.contract import Refusal, digest, loads, require
 
 HEADER = "# Managed by loom-devops-use\n"
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_RETRY_WINDOW = 12
 
 
 def _domain(value, wildcard=False):
@@ -395,7 +396,7 @@ def _vhost(host, paths, config, pools, listener):
                 f"    location {read} {{",
                 "        proxy_next_upstream error timeout;",
                 "        proxy_next_upstream_tries 2;",
-                "        proxy_next_upstream_timeout 12s;",
+                f"        proxy_next_upstream_timeout {_RETRY_WINDOW}s;",
                 *("        " + line for line in body),
                 "    }",
             ])
@@ -778,8 +779,13 @@ def rollback(config, previous, expected_hash):
     return _activate(config, data, expected_hash)
 
 
+def _docker_workers(cid):
+    rows = docker("top", cid, "-eo", "pid,args", timeout=10)
+    workers = dict(re.findall(r"(?m)^[ \t]*(\d+)[ \t]+nginx: worker process\b([^\r\n]*)", rows))
+    return set(workers), {pid for pid, state in workers.items() if state.strip() == "is shutting down"}
+
+
 def _workers(config):
-    # Wait for the previous generation to finish all long-lived requests.
     if config.get("kind") == "systemd":
         master = _systemd_target(config, _directory(config))
         rows = command(["ps", "-o", "pid=", "--ppid", str(master)], timeout=10)
@@ -787,18 +793,112 @@ def _workers(config):
             int(pid) for pid in rows.split() if pid.isdigit()
         }
     cid, _ = _target(config, _directory(config))
-    rows = docker("top", cid, "-eo", "pid,args", timeout=10)
-    return set(re.findall(r"(?m)^\s*(\d+)\s+nginx: worker process\b", rows))
+    return _docker_workers(cid)[0]
 
 
-def _wait_generation(config, old, timeout):
+# Filter inside the isolated gateway namespace. Only the count leaves the container.
+# Check both kernel byte orders, including the low word of IPv4-mapped IPv6 sockets.
+# TIME_WAIT no longer has an application attached. All other states, including
+# SYN_SENT and half-closed streams, conservatively count as busy.
+_TCP_COUNT = r"""
+FNR == 1 {
+    if ($2 != "local_address" || $3 !~ /^rem(ote)?_address$/ || $4 != "st") exit 2
+    tables++
+    next
+}
+{
+    remote = toupper($3)
+    if ((length(remote) != 13 && length(remote) != 37) ||
+        remote !~ /^[0-9A-F]+:[0-9A-F][0-9A-F][0-9A-F][0-9A-F]$/ ||
+        $4 !~ /^[0-9a-fA-F][0-9a-fA-F]$/) exit 2
+    peer = substr(remote, length(remote) - 12)
+    if ((peer == le || peer == be) && $4 != "06") busy++
+}
+END { if (tables != 2) exit 2; print busy + 0 }
+"""
+
+
+def _docker_member(cid, address):
+    """Prove a single named IPv4 replica is on the pinned gateway's Docker network."""
+    name, _, port = _address(address).rpartition(":")
+    require(re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name), "invalid_replica_name")
+    fmt = "{{.Id}} {{.Name}} {{.HostConfig.NetworkMode}} {{.State.Running}} {{json .NetworkSettings.Networks}}"
+    rows = docker("container", "inspect", "--format", fmt, cid, name, timeout=4).splitlines()
+    gateway, replica = [row.split(" ", 4) for row in rows]
+    require(gateway[0] == cid and gateway[2] not in ("", "host", "none")
+            and not gateway[2].startswith("container:") and gateway[3] == "true"
+            and replica[0] != cid and re.fullmatch("[0-9a-f]{64}", replica[0])
+            and replica[1] == "/" + name and replica[3] == "true", "identity_changed")
+    networks = loads(replica[4])
+    (network,) = networks
+    target = networks[network]
+    shared = loads(gateway[4])[network]
+    require(replica[2] == network and network not in ("host", "none", "bridge")
+            and re.fullmatch("[0-9a-f]{64}", target["NetworkID"])
+            and target["NetworkID"] == shared["NetworkID"]
+            and target["GlobalIPv6Address"] in ("", "invalid IP"), "ambiguous_network")
+    ip = ipaddress.IPv4Address(target["IPAddress"])
+    require(ip.is_private and not ip.is_loopback and not ip.is_unspecified, "ambiguous_network")
+    resolved = docker("exec", cid, "getent", "hosts", name, timeout=4)
+    require({r.split()[0] for r in resolved.splitlines()} == {str(ip)}, "ambiguous_network")
+    return replica[0], target["NetworkID"], ip, int(port)
+
+
+def _tcp_count(cid, ip, port):
+    be = f"{ip.packed.hex().upper()}:{port:04X}"
+    le = f"{ip.packed[::-1].hex().upper()}:{port:04X}"
+    count = docker("exec", cid, "awk", "-v", "le=" + le, "-v", "be=" + be, _TCP_COUNT,
+                   "/proc/net/tcp", "/proc/net/tcp6", timeout=4)
+    require(re.fullmatch("[0-9]+", count), "invalid_socket_count")
+    return int(count)
+
+
+_UNPROVEN = (Refusal, OSError, ValueError, TypeError, IndexError, KeyError)
+
+
+def _wait_generation(config, old, timeout, *, cid=None, address=None, member=None):
+    """Prefer full worker exit. Never force a long-lived connection to close."""
     deadline = time.monotonic() + timeout
+    ready_since = idle_since = None
     while True:
-        current = _workers(config)
-        if current and not current.intersection(old):
-            return
+        if cid is None:
+            current = _workers(config)
+            if current and not current.intersection(old):
+                return
+        else:
+            require(_target(config, _directory(config))[0] == cid, "gateway_identity_changed")
+            current, shutting = _docker_workers(cid)
+            # Only a newly accepting worker and no still-accepting old one
+            # constitute a cutover. In particular, nginx -s reload alone does not.
+            if current - shutting and not (current - shutting) & old:
+                if not current & old or address is None:
+                    # Restoring a healthy upstream adds capacity. There is no
+                    # replica to stop in that direction, so cutover suffices.
+                    return
+                if member is not None:
+                    try:
+                        if ready_since is None:
+                            ready_since = time.monotonic()
+                        # An old GET to a *different* replica can still retry
+                        # this one within the generated proxy retry window.
+                        if _tcp_count(cid, *member[-2:]):
+                            idle_since = None
+                        elif idle_since is None:
+                            idle_since = time.monotonic()
+                        elif (time.monotonic() >= ready_since + _RETRY_WINDOW
+                              and time.monotonic() >= idle_since + 1):
+                            require(member == _docker_member(cid, address), "replica_changed")
+                            if not _tcp_count(cid, *member[-2:]):
+                                return
+                            idle_since = None
+                    except _UNPROVEN:
+                        # Missing tooling or a change of identity leaves full
+                        # process exit as the only acceptable proof.
+                        member = None
+            else:
+                ready_since = idle_since = None
         require(time.monotonic() < deadline, "drain_timeout")
-        time.sleep(0.2)
+        time.sleep(0.5 if ready_since is not None else 0.2)
 
 
 def _wait_new_generation(config, old, timeout):
@@ -828,17 +928,28 @@ def drain(config, address):
             yield
             require(current_hash(config) == before, "gateway_drift")
             return
-        old = _workers(config)
+        cid = member = None
+        if config.get("kind") == "systemd":
+            old = _workers(config)
+        else:
+            cid, _ = _target(config, root)
+            old = _docker_workers(cid)[0]
+            if config.get("resolver", "127.0.0.11") == "127.0.0.11":
+                try:
+                    member = _docker_member(cid, address)
+                except _UNPROVEN:
+                    pass
         require(old, "gateway_offline")
         result = _switch(root, config, drained, before)
         try:
-            _wait_generation(config, old, timeout)
+            _wait_generation(config, old, timeout, cid=cid, address=address, member=member)
+            require(current_hash(config) == result["digest"], "gateway_drift")
             yield
         finally:
             try:
                 workers = _workers(config)
                 _switch(root, config, original, result["digest"])
                 require(current_hash(config) == before, "gateway_drift")
-                _wait_generation(config, workers, timeout)
+                _wait_generation(config, workers, timeout, cid=cid)
             except (Refusal, OSError):
                 raise Refusal("outcome_unknown") from None

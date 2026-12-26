@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -216,6 +217,15 @@ class Activation(unittest.TestCase):
         self.mount = dict(Source=str(self.root.resolve()), Type="bind", RW=False,
                           Destination="/etc/loom-gateway")
         self.extra_mounts = []
+        self.lingering = False
+        self.counts = []
+        self.member_id = "b" * 64
+        self.shared = "1" * 64
+        self.dns = "172.20.0.8"
+        self.ipv6 = "invalid IP"
+        self.mode = "site-apps"
+        self.clock = 0
+        self.sampled = 0
         stub = patch.object(gateway, "docker", self.docker)
         stub.start()
         self.addCleanup(stub.stop)
@@ -223,7 +233,28 @@ class Activation(unittest.TestCase):
     def docker(self, *args, timeout):
         if args[0] == "top":
             self.assertEqual(args, ("top", self.target, "-eo", "pid,args"))
-            return f"PID  COMMAND\n{123 + self.signals}  nginx: worker process\n"
+            rows = f"PID  COMMAND\n{123 + self.signals}  nginx: worker process\n"
+            if self.lingering:
+                rows += "100  nginx: worker process is shutting down\n"
+            return rows
+        if args[:2] == ("container", "inspect") and args[-2] == self.target:
+            self.assertEqual(args[-1], "music-a")
+            gw = {"site-apps": {"NetworkID": self.shared}, "unrelated": {}}
+            app = {"site-apps": {"NetworkID": "1" * 64, "IPAddress": "172.20.0.8",
+                                 "GlobalIPv6Address": self.ipv6}}
+            return (f"{self.target} /gateway {self.mode} true {json.dumps(gw)}\n"
+                    f"{self.member_id} /music-a site-apps true {json.dumps(app)}")
+        if args[:3] == ("exec", self.target, "getent"):
+            self.assertEqual(args[3:], ("hosts", "music-a"))
+            return self.dns + " music-a"
+        if args[:3] == ("exec", self.target, "awk"):
+            self.assertEqual(args[3:7], ("-v", "le=080014AC:0050", "-v", "be=AC140008:0050"))
+            self.assertEqual(args[-2:], ("/proc/net/tcp", "/proc/net/tcp6"))
+            self.sampled += 1
+            value = self.counts.pop(0) if len(self.counts) > 1 else self.counts[0]
+            if isinstance(value, Exception):
+                raise value
+            return str(value)
         if args[:2] == ("container", "inspect"):
             self.assertEqual(args[-1], "gateway")
             return self.target + " " + json.dumps([self.mount, *self.extra_mounts])
@@ -322,6 +353,96 @@ class Activation(unittest.TestCase):
             with gateway.drain(self.config, "music-a:80"):
                 self.active.write_bytes(gateway.render([], self.config).encode())
         self.assertEqual(gateway.current_hash(self.config), self.initial)
+
+    def start_drain(self):
+        self.config.update(resolver="127.0.0.11", drain_timeout=25)
+        gateway.apply([route(), route("alias.test")], self.config)
+        self.lingering = True
+        def delay(seconds):
+            self.clock += seconds
+        for stub in (patch.object(gateway.time, "sleep", delay),
+                     patch.object(gateway.time, "monotonic", lambda: self.clock)):
+            stub.start()
+            self.addCleanup(stub.stop)
+        return self.active.read_bytes()
+
+    def test_lingering_websocket_does_not_block_a_different_replica(self):
+        original = self.start_drain()
+        self.counts = [0]
+        with gateway.drain(self.config, "music-a:80"):
+            self.assertNotIn(b"server music-a:80", self.active.read_bytes())
+            self.assertGreaterEqual(self.clock, 12)
+            self.assertGreaterEqual(self.sampled, 2)
+        self.assertLess(self.clock, 25)
+        self.assertEqual(self.active.read_bytes(), original)
+        self.assertEqual(self.signals, 3)
+
+    def test_late_or_live_connection_blocks_removal_and_restores(self):
+        original = self.start_drain()
+        for counts in ([1], [0, 1], [0] * 25 + [1]):
+            with self.subTest(counts=counts):
+                self.counts = list(counts)
+                with self.assertRaisesRegex(Refusal, "drain_timeout"):
+                    with gateway.drain(self.config, "music-a:80"):
+                        self.fail("the target still has an active connection")
+                self.assertEqual(self.active.read_bytes(), original)
+
+    def test_waits_for_target_to_close_then_stabilize(self):
+        self.start_drain()
+        self.counts = [1] * 30 + [0]
+        with gateway.drain(self.config, "music-a:80"):
+            self.assertGreaterEqual(self.clock, 16)
+
+    def test_no_shortcut_without_proven_network_and_valid_observation(self):
+        original = self.start_drain()
+        for attr, value in (("shared", "2" * 64), ("ipv6", "fd00::23"),
+                            ("mode", "host"), ("mode", "container:other"),
+                            ("dns", "172.20.0.9"), ("counts", [""]),
+                            ("counts", [Refusal("provider_failed")])):
+            with self.subTest(attr=attr, value=value), patch.object(self, attr, value):
+                with self.assertRaisesRegex(Refusal, "drain_timeout"):
+                    with gateway.drain(self.config, "music-a:80"):
+                        self.fail("no evidence of an idle target")
+                self.assertEqual(self.active.read_bytes(), original)
+
+    def test_changed_replica_cannot_supply_the_final_idle_observation(self):
+        self.start_drain()
+        self.counts = [0]
+        def delay(seconds):
+            self.clock += seconds
+            self.member_id = "e" * 64
+        with patch.object(gateway.time, "sleep", delay), self.assertRaisesRegex(Refusal, "drain_timeout"):
+            with gateway.drain(self.config, "music-a:80"):
+                self.fail("the original identity was lost")
+
+    def test_old_worker_still_accepting_prevents_socket_shortcut(self):
+        self.start_drain()
+        self.counts = [0]
+        with patch.object(gateway, "_docker_workers", return_value=({"1", "2"}, set())):
+            with self.assertRaisesRegex(Refusal, "drain_timeout"):
+                gateway._wait_generation(self.config, {"1"}, 25, cid=self.target,
+                                         address="music-a:80", member=("172.20.0.8", 80))
+        self.assertEqual(self.sampled, 0)
+
+    @unittest.skipUnless(shutil.which("awk"), "requires awk for Linux socket table fixtures")
+    def test_socket_filter_counts_only_live_target_and_mapped_connections(self):
+        tcp, tcp6 = self.root / "tcp", self.root / "tcp6"
+        tcp.write_text("sl local_address rem_address st\n"
+                       "0: 0100007F:1111 080014AC:0050 01\n"
+                       "1: 0100007F:1111 080014AC:0050 06\n"
+                       "2: 0100007F:1111 090014AC:0050 01\n"
+                       "3: 0100007F:1111 080014AC:0051 01\n"
+                       "4: 0100007F:1111 080014AC:0050 02\n")
+        tcp6.write_text("sl local_address remote_address st\n"
+                        "0: 0000:1111 0000000000000000FFFF0000080014AC:0050 08\n")
+        def measure():
+            return subprocess.run(["awk", "-v", "le=080014AC:0050", "-v", "be=AC140008:0050",
+                                   gateway._TCP_COUNT, str(tcp), str(tcp6)],
+                                  capture_output=True, text=True, timeout=4)
+        self.assertEqual(measure().stdout.strip(), "3")
+        for invalid in ("", "partial\n", "sl local_address remote_address st\n3: invalid\n"):
+            tcp6.write_text(invalid)
+            self.assertNotEqual(measure().returncode, 0)
 
     def test_pre_activation_timeout_aborts_change(self):
         self.config["drain_timeout"] = 10
