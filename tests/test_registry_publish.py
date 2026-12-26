@@ -53,6 +53,19 @@ class RegistryReceiverTests(unittest.TestCase):
     def send(self, op, offset=0, data=b""):
         return ingest.receive(self.policy, dict(entry=self.entry, operation=op, offset=offset), data)
 
+    def test_native_workflow_is_exclusive_and_scoped_to_source(self):
+        native = {k:v for k,v in self.claims.items() if k != "job_workflow_ref"}
+        with self.assertRaises(PermissionError):
+            ingest.authorize(self.policy, self.entry, native)
+        self.rule["native_registry_workflow"] = True
+        ingest.authorize(self.policy, self.entry, native)
+        ingest.authorize(self.policy, self.entry, {**native, "job_workflow_ref": native["workflow_ref"]})
+        with self.assertRaises(PermissionError):
+            ingest.authorize(self.policy, self.entry, self.claims)
+        for key in ("repository_id", "ref", "workflow_ref", "sha", "repository", "job_workflow_ref"):
+            with self.subTest(key=key), self.assertRaises(PermissionError):
+                ingest.authorize(self.policy, self.entry, {**native, key: "unrelated"})
+
     def test_github_source_and_publisher_scope(self):
         ingest.authorize(self.policy, self.entry, self.claims)
         for key in self.claims:

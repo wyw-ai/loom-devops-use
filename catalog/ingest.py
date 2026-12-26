@@ -15,8 +15,12 @@ import candidates
 
 def authorize(policy, entry, claims):
     rule = checked(entry, policy)
-    repo, flow = rule["repository"], policy["workflow"]
-    caller = flow if flow.startswith(repo + "/") else repo + "/.github/workflows/registry.yml@refs/heads/main"
+    repo = rule["repository"]
+    # A public source may own its build job. This is a per-source choice
+    # made on the receiving site, never inferred from the incoming token.
+    local = repo + "/.github/workflows/registry.yml@refs/heads/main"
+    flow = local if rule.get("native_registry_workflow") is True else policy["workflow"]
+    caller = flow if flow.startswith(repo + "/") else local
     if (claims.get("repository") != repo or claims.get("repository_id") != str(rule["id"])
             or claims.get("repository_visibility") != rule["visibility"]
             or claims.get("sha") != entry["commit"] or claims.get("ref") != "refs/heads/main"
