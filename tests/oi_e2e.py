@@ -1,4 +1,4 @@
-"""Isolated OIS and OIC test with five grants against a real manager."""
+"""Isolated OIS and OIC test with task-scoped grants against a real manager."""
 
 import json
 import os
@@ -20,7 +20,13 @@ sys.path.insert(0, str(ROOT))
 from executor.jobs import drain
 from manager.state import Store
 from providers.oic import instance_ref
-from sdk.contract import GROUPS, ACTION_GROUP, compact
+from sdk.contract import ACTION_GROUP, compact
+from sdk.generate import TOOLS
+
+GROUPS = {"observe": "options inspect history diagnose get_operation",
+          "plan": "preview", "execute": "healthcheck apply"}
+ACCESS = {action: name for name, row in GROUPS.items() for action in row.split()}
+assert set(ACCESS) == set(TOOLS)
 from sdk.manifest import snapshot
 from web.server import server_at
 
@@ -161,7 +167,7 @@ def test():
         command("load", str(cfg))
 
         def call(action, args):
-            svc = ACTION_GROUP[action]
+            svc = ACCESS[action]
             req = urllib.request.Request(
                 origin + "/api/v1/exec",
                 compact(dict(instance_ref=ref, action=action, arguments=args,
@@ -180,34 +186,25 @@ def test():
 
         for attempt in range(40):
             try:
-                items = call("discover", {})["items"]
+                items = call("options", {"intent": "register"})["items"]
                 break
             except ValueError:
                 if attempt == 39:
                     raise
                 time.sleep(0.1)
-        assert items == [dict(environment="team", kind="environment")], items
-        pre = call(
-            "preflight",
-            dict(
-                action="save_project",
-                input=dict(
-                    mode="create", project="trial", source="trial", manifest="demo.json"
-                ),
-            ),
-        )
+        assert len(items) == 1 and items[0]["application"] == "trial", items
+        choice = items[0]["ref"]
+        assert call("preview", {"ref": choice})["code"] == "invalid_path"
+        pre = call("preview", {"ref": choice, "manifest": "demo.json"})
         args = dict(plan_ref=pre["plan_ref"], confirm=True)
-        op = call("save_project", args)
+        op = call("apply", args)
         drain(db)
         done = call("get_operation", dict(plan_ref=pre["plan_ref"]))
-        assert (
-            done["status"] == "succeeded" and op["operation_id"] == done["operation_id"]
-        )
-        assert call("save_project", args) == done
-        assert call("status", dict(target=dict(project="trial")))["revision"] == 1
-        print(
-            "PASS OIS / OIC / loom-devops / manager: 21 actions, 5 scoped grants, scoped listing, approved registration, replay"
-        )
+        assert done["status"] == "succeeded" and op["operation_id"] == done["operation_id"]
+        assert call("apply", args)["operation_id"] == done["operation_id"]
+        assert call("inspect", dict(application="trial"))["revision"] == 1
+        assert call("preview", {"ref": choice})["code"] == "stale_option"
+        print("PASS OIS / OIC / loom-devops / manager: task grants, registration, replay, stale choice")
 
 
 if __name__ == "__main__":

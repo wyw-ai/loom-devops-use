@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import psycopg
 
-from manager import routing
+from manager import routing, resources
 from manager.plan import recheck
 from manager.state import Grant, now
 from providers import runtime as rt
@@ -17,6 +17,11 @@ def save(db, op, step, **evidence):
 
 
 def finish(db, op, status, **facts):
+    if op.get("rollout", {}).get("verb") == "job" and "executor_result" not in op and op["rollout"].get("request"):
+        # The manager publishes the outcome after the reverse Core receipt.
+        op.update(status="running", executor_result=dict(status=status, **facts))
+        save(db, op, "executor_finished")
+        return
     op.update(status=status, finished=now(), **facts)
     if (status == "failed" and op["action"] == "publish"
             and op["plan_ref"].startswith("git-")):
@@ -50,7 +55,7 @@ def run(db, op):
     if old and old["state"] == "removed":
         old = None
     if op["status"] == "running":
-        if op.get("touched") and a in ("publish", "deploy", "rollback"):
+        if (op.get("touched") or op.get("preparing_resources")) and a in ("publish", "deploy", "rollback"):
             require(plan["site_hash"] == digest(site), "outcome_unknown")
             return recover(db, site, op, old, deployed, "interrupted")
         if a == "set_ingress" and op.get("network_tx"):
@@ -81,16 +86,24 @@ def run(db, op):
         save(db, op, "build", digest=candidate["digest"])
         candidate["artifacts"] = rt.build(site, candidate)
         rid = "rel-" + digest(candidate)[:32]
-        candidate.update(release_id=rid, created=now())
         op["release_id"] = rid
         with db.atomic():
-            db.put("release", rid, candidate)
+            # Rebuilding the exact same release must not rewrite its birth time.
+            existing = db.get("release", rid, False)
+            if existing:
+                expected = dict(candidate, release_id=rid, created=existing["created"])
+                require(dict(existing, pruned=False) == dict(expected, pruned=False),
+                        "release_conflict")
+                if existing.get("pruned"):
+                    db.put("release", rid, expected)
+            else:
+                db.put("release", rid, dict(candidate, release_id=rid, created=now()))
             save(db, op, "verified", release_id=rid)
             if a == "build":
                 return finish(db, op, "succeeded")
             if site["sources"][candidate["source"]].get("approve_digest"):
                 return finish(
-                    db, op, "succeeded", deployed=False, next="preflight deploy"
+                    db, op, "succeeded", deployed=False, next="await_digest_approval"
                 )
     if a in ("publish", "deploy", "rollback"):
         rid = op["release_id"]
@@ -100,6 +113,7 @@ def run(db, op):
         slot = rt.config_for(
             site["environments"][op["environment"]], deployed["name"], candidate
         )
+        slot = resources.runtime_slot(db, slot, deployed, candidate)
         policy = spec["document"].get("maintenance", {})
         rt.verify(slot, policy.get("before_update", []))
         if old and "compose" in spec:
@@ -107,6 +121,11 @@ def run(db, op):
             require("compose" in baseline["spec"], "topology_changed")
         op["touched"] = []
         try:
+            if not old and any("allocation" in b for b in deployed["bindings"].values()):
+                require(digest(db.site()) == plan["site_hash"], "authority_changed")
+                op["preparing_resources"] = True
+                save(db, op, "preparing_resources")
+                resources.provision(db, site, deployed, key)
             if not old:
                 manage_bound(db, slot, op, deployed, candidate, "prepare")
             for name in spec["sequence"]:
@@ -152,6 +171,7 @@ def run(db, op):
         return
     release = db.get("release", old["release_id"])
     slot = rt.config_for(site["environments"][op["environment"]], old["name"], release)
+    slot = resources.runtime_slot(db, slot, old, release)
     if a == "set_ingress":
         try:
             routing.apply(db, site, op, bound, old, release)
@@ -186,6 +206,7 @@ def run(db, op):
                 rt.action(site, slot, old, release, unit, intent, key + ":" + unit)
             if intent == "undeploy":
                 manage_bound(db, slot, op, old, release, "release")
+                resources.provision(db, site, old, key, release=True)
             if intent not in ("stop", "undeploy"):
                 rt.verify(
                     slot,
@@ -320,6 +341,7 @@ def recover(db, site, op, old, dep, code):
     desired = db.get("release", op["release_id"])
     prior = db.get("release", old["release_id"]) if old else desired
     slot = rt.config_for(site["environments"][dep["environment"]], dep["name"], prior)
+    slot = resources.runtime_slot(db, slot, old or dep, prior)
     save(db, op, "recovering", code=code)
     routing.restore(db, site, op)
     try:
@@ -336,6 +358,7 @@ def recover(db, site, op, old, dep, code):
             save(db, op, "recovered", unit=unit)
         if not old:
             manage_bound(db, slot, op, dep, prior, "release")
+            resources.provision(db, site, dep, op["operation_id"], release=True)
         else:
             for unit in prior["spec"]["sequence"]:
                 rt.action(
@@ -368,11 +391,14 @@ def recover(db, site, op, old, dep, code):
     )
 
 
-def drain(db):
+def drain(db, *, active=lambda: True):
     with db.leader():
         for op in reversed(db.pending().values()):
             if op["status"] not in ("queued", "running"):
                 continue
+            # An earlier job may have switched the active manager mid-batch.
+            if not active():
+                return
             try:
                 run(db, op)
             except psycopg.Error:

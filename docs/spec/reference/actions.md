@@ -1,23 +1,44 @@
-# Agent 如何管理部署
+# Agent 与管理台如何管理应用
 
-**目标契约。** 一个 `loom-devops` OIApp 提供五组 21 个 Action。SDK 和应用清单包含 `set_ingress`，可独立于服务发布变更入口。项目接入后，Agent 使用同一套调用管理服务、应用与环境依赖。本文固定名称、输入语义、授权边界和返回约定。
+## 八个公开 Action
 
-## 先决定需要哪种操作
+同一 OIApp 只公开以下任务接口。RA 的 target 只选调用实例。站点内部的授权、检查、事务、发布和恢复由管理器负责。管理台与 Agent 使用相同的候选、预检和提交结果。网页还提供管理员配置、官方目录和精细变更表单。
 
-| Agent 的问题 | 最短路径 |
+| Action | 输入 | 语义 |
+| --- | --- | --- |
+| options | query?, application?, environment?, deployment?, area?, intent?, limit?, cursor? | 按授权查找当前可选变更。可搜应用、来源、部署名、域名。无结果要读 hint，结果有歧义时只问缺少的选择 |
+| preview | ref，另按候选提供业务选项 | 原引用确定来源与位置、版本与必要修订。状态为 ready、blocked 或 no_change。预检不修改运行状态 |
+| apply | plan_ref, confirm=true | 批准且意图明确时提交原计划，返回同一操作。批准缺失、只要求预览时不得提交 |
+| get_operation | operation_id 或 plan_ref | 查询完成状态，断线时优先查原计划。拿到操作号不能报告上线成功。deployed=false 时等待制品批准，之后按 release_id 复用 |
+| inspect | 无参数列目录，application、environment、deployment 三选一查详情，或用 query 查找对象 | 查看状态及部署健康、入口与版本。明确需查更新时对部署请求 updates |
+| history | application、environment、deployment 三选一，kind?, ref?, limit?, cursor? | 有权查看的版本、操作、备份、故障 |
+| diagnose | deployment 或 operation_id，view?, since?, limit?, cursor? | 排查失败原因。日志另授权 |
+| healthcheck | deployment, incident? | 按已登记的探针执行真实检查，返回操作号 |
+
+### 选择规则
+
+| area | 可继续查询的 intent |
 | --- | --- |
-| 我可以把这个应用装在哪台电脑上 | 用 `discover` 找候选。已有目标和版本时直接 `preflight`，查看缺口和影响 |
-| 现在跑的是什么，出错了吗 | 已知目标直接 `status`。异常时 `diagnose`，需要新证据再 `healthcheck` |
-| 开发完了，帮我上线 | 预检 `publish` 后按批准范围执行。手里已有发布版本则选 `deploy` |
-| 发布到指定域名，或给已有服务加域名 | 发布时附 `ingress`。仅改入口则预检 `set_ingress`。已有地址可用 `discover` 反查所属部署，见[示例](ingress.md#change) |
-| 刚才断线了，发成功没有 | 用操作号或原计划查 `get_operation`。丢失两者时从 `history` 找回 |
-| 升级后游戏打不开了 | 查故障和上次健康版本。分别评估程序回滚和存档恢复的影响 |
+| application | register、switch_source、connect、remove |
+| version | build、launch、update、reuse、rollback |
+| runtime | start、stop、restart、scale、undeploy |
+| resource | launch、update、reuse、undeploy 中的依赖变更 |
+| network | ingress |
+| maintenance | policy、backup、restore、prune |
 
-Agent 默认只看有权使用的目标、动作和简短摘要。工具说明给出一条适用场景、必填参数、副作用和一例，按需展开。目标名有歧义时返回获准候选，不能选列表第一项。模型不填主机路径、网络凭据、执行者身份、容器 ID 或底层锁。
+类别说明可用词汇。带意图的候选按实际授权和对象筛选，标注只读、所需字段和当前版本。空闲位置与当前部署不得互换。复用版本时先看 `used_by`，需要查证时用 `inspect` 的 `release_id`。在同一位点切版本需继续持有原分配。授权不完整或配置漂移时停止。
 
-搜索“安装已有版本”时，`deploy` 的说明要同时展示它的预检参数和确认方式。宿主只展开当前动作对应的 `input` 结构，不要求模型先阅读其余变更。缺参时一次列全缺项，并给出获准的查询入口。已经拿到引用时可跳过发现步骤。
+变更入口按意图逐级发现。可先用 options(area=…) 查看该类意图，再按 intent 取当前目标的候选、必要字段和默认值。已知任务可以直接查 intent。应用来源、版本、运行、资源、网络、维护由管理器按权限解释。相同的确认与追踪协议覆盖所有变更。inspect(environment=…) 返回可见供给和反向使用关系。preview 的 assembly 解释分配、复用及解除。调用者只选择候选 ref，不能提交凭据、分配 ID 或管理端路径。若返回 binding_required，补充形如 `bindings: {"db":{"mode":"shared","ref":"res-…"}}` 的选择。若有 supply_options，需要单独确认额外部署。`next=stop` 时向用户说明缺项。
 
-## 五组动作
+- 登记获准来源用 register，修改默认来源用 switch_source。同一来源标记 same_source，仅用于明确更改清单。source 是站点引用。首次从公开仓库部署用 options(intent=connect) 选有授权的环境，再用 preview(ref,repository,domain,application?,port?)，确认后 apply，接管已在运行的服务先由站点管理员核对归属和制品记录。
+- build 只构建。launch 选择空位，未登记应用按给定来源和站点权限合并登记。update 仅更新现有部署。reuse 选已有成品，rollback 在目标自己的历史中选择。预览里可提供 revision、manifest、bindings、domain 或 ingress，按操作校验，省略清单的换源保留原清单。
+- start、stop、restart、scale 对部署生效。ingress、policy、backup、restore、prune、undeploy、remove 依次用于入口、维护、备份、恢复、清理、下线、移除应用登记。高级操作按 intent 展开，按 required 返回需要用户决定的字段。
+- 引用由站点依据调用主体、对象和事实生成，不能替代授权。查询不占资源。返回 cursor 时须继续核对后续候选。只有完整结果才可断言唯一。仅登记且没有获准来源时返回 no_match 与 stop。预检重新解析，变更前再次核权、核对计划指纹及执行归属。候选失效时重新查询，禁止把过期目标替换成另一个候选。
+- 同一应用可能同时有空位置和运行中的部署。收到“新开一套”只看空位，收到“更新”只看已有部署。不得用第一条、相似名称或一个看起来合理的新位置消除歧义。
+
+## 管理器内部授权和执行参数
+
+以下五组是管理器、站点 CLI 和高级表单的细粒度契约，供实现者核对内层调用。OIApp 不提供同名旧式提交入口。公开操作只能选择相应范围内的能力。一个 apply 权限不等于任意发布权限。
 
 以下各表是成员白名单。按[发布与授权边界](../architecture/deployment.md#services)对同一实例授权。动作名在五组中唯一。读权限也按项目、环境、部署及数据类别限制。
 
@@ -82,7 +103,7 @@ Agent 默认只看有权使用的目标、动作和简短摘要。工具说明�
 
 | Action | 预检输入 | 一次操作的范围 |
 | --- | --- | --- |
-| `save_project` | `mode, project, source, manifest?, expected_revision?` | `create` 传清单中的新项目键，禁止附原修订，同名拒绝。成功后返回项目引用与修订。`update` 传已登记引用并匹配原修订。`source` 指向已授权仓库或 Workspace 的固定快照。清单默认 `deploy/deployment.yaml`。登记不启动部署 |
+| `save_project` | `mode, project, source, manifest?, expected_revision?` | `create` 传清单中的新项目键，禁止附原修订，同名拒绝。成功后返回项目引用与修订。`update` 传已登记引用并匹配原修订。`source` 指向已授权仓库或 Workspace 的固定快照。首次登记清单默认 `deploy/deployment.yaml`，更新省略则保持原清单。登记不启动部署 |
 | `remove_project` | `project, expected_revision` | 有部署、在途操作或依赖引用时拒绝。只移除登记，保留源码、历史与恢复依据 |
 | `set_policy` | `deployment, expected_revision, changes` | 修改维护窗口、允许自动更新的组件、检查与回退条件。受所有者批准范围约束，不能借策略扩大权限或给自己授权 |
 | `restore` | `deployment, data, backup_id, destination` | 恢复同一归属下已验证的备份。`new` 恢复到隔离副本，`replace` 须停写、备份现状并单独批准覆盖。核对版本和内容后再开放写入 |
@@ -104,43 +125,15 @@ Agent 默认只看有权使用的目标、动作和简短摘要。工具说明�
 
 ## 首次部署示例
 
-假定项目已登记，Agent 已通过 `discover` 和 `history(kind=release)` 取得目标与版本。以下是三次独立调用。第二次使用预检返回且获准的计划，第三次使用受理回执。示例引用不能直接复用。
+只知道应用和目标环境时，先查询可选位置。假设只有一个符合意图的候选，取得获准预览后提交并跟进。示例引用不可复用。
 
 ```json
 [
-  {"action":"preflight","arguments":{"action":"deploy","input":{"project":"minecraft-use","environment":"gpu-lab","name":"one-minecraft","release_id":"rel-mc-12"}}},
-  {"action":"deploy","arguments":{"plan_ref":"plan-42","confirm":true}},
+  {"action":"options","arguments":{"application":"music","environment":"lab","intent":"launch"}},
+  {"action":"preview","arguments":{"ref":"launch-abc"}},
+  {"action":"apply","arguments":{"plan_ref":"plan-42","confirm":true}},
   {"action":"get_operation","arguments":{"operation_id":"op-42"}}
 ]
 ```
 
-预检摘要应足以让人判断是否同意。下面的示例仍在等待批准。确认前若有人占用了设备，执行端必须重新核验并停止失效的计划。
-
-```json
-{
-  "state": "ready",
-  "plan_ref": "plan-42",
-  "target": {"project": "minecraft-use", "environment": "gpu-lab", "name": "one-minecraft"},
-  "summary": "申请一台独占桌面和 1 个 GPU，创建一个持久存档卷。下线时保留存档。",
-  "changes": {"create": ["game_pc", "game_data"], "install": ["minecraft-use"], "reuse_package": ["computer-use"]},
-  "recovery": "首次部署失败时释放本次新建的计算资源，保留存档。",
-  "approval": "pending",
-  "expires_in_seconds": 300
-}
-```
-
-受理后宿主按回执建议的间隔查询进度。若缺少 GPU，第一次预检即停止，回执只给出可执行的下一步，不提供确认入口。
-
-```json
-{
-  "state": "blocked",
-  "code": "missing_capability",
-  "summary": "所选主机没有可用 GPU，尚未创建桌面。",
-  "target": {"environment": "cpu-lab"},
-  "effects": [],
-  "retryable": false,
-  "next": {"action": "discover", "arguments": {"kind": "environment", "query": "gpu"}}
-}
-```
-
-`retryable` 表示是否允许原样重试。`next` 只建议有权限的查询或预检，涉及确认时向人说明影响，不能把确认自动填好。见 [Minecraft 验收](../goals/minecraft.md)。
+请求公网时还要核对部署入口的实际验证结果。若需要额外的环境或共享资源选择，按预检缺口重新选择，见 [Minecraft 验收](../goals/minecraft.md)。

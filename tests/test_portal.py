@@ -12,18 +12,50 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 import unittest
 from unittest.mock import patch
 
 from executor.jobs import drain
 from manager.state import Store
+from sdk.manifest import snapshot
 from tests import test_management
 from web.server import server_at
 
 
 class Portal(unittest.TestCase):
-    def test_browser_publish_and_disconnect(self):
+    def register_consumer(self, trial):
+        # The approved adapter writes a test-only value. Neither the path nor
+        # its contents belong in the browser's inventory or operation receipt.
+        adapter = """
+import json, os, sys
+path = json.load(sys.stdin)["credential_file"]
+with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
+    stream.write("portal-adapter-private")
+"""
+        trial.slot["provides"] = dict(database=dict(
+            driver="adapter", capabilities=["postgres"], capacity=2,
+            argv=[sys.executable, "-I", "-c", adapter]))
+        operator = trial.site["grants"]["operator"]
+        operator.update(modes=["shared"], resources=["*"], allocations=["*"],
+                        projects=["demo", "reports"], sources=["source", "report-source"])
+        env = trial.site["environments"]["team"]
+        env["modes"] = ["shared"]
+        env["slots"]["reports-web"] = dict(project="reports", units=trial.slot["units"])
+        path = trial.root / "reports"
+        path.mkdir()
+        doc = dict(trial.doc, project="reports", dependencies=dict(
+            db=dict(kind="resource", allocate=True, capabilities=["postgres"])))
+        doc["units"]["server"]["bindings"] = dict(database="db")
+        (path / "app.json").write_text(json.dumps(doc))
+        trial.site["sources"]["report-source"] = dict(
+            project="reports", current="v1", builder=trial.site["sources"]["source"]["builder"],
+            revisions=dict(v1=dict(path=str(path), digest=snapshot(path))))
+        trial.write()
+        trial.change("save_project", mode="create", project="reports", source="report-source", manifest="app.json")
+
+    def run_browser(self, resources=False):
         node = shutil.which("node")
         if not node:
             self.skipTest("requires Node.js")
@@ -38,6 +70,8 @@ class Portal(unittest.TestCase):
         trial = test_management.Trial()
         self.addCleanup(trial.doCleanups)
         trial.setUp()
+        if resources:
+            self.register_consumer(trial)
         grants = trial.site["grants"]
         grants["reviewer"] = dict(grants["operator"], approvals=[])
         secrets_env = {}
@@ -79,7 +113,7 @@ class Portal(unittest.TestCase):
             runner.start()
             try:
                 result = subprocess.run(
-                    [node, str(script)],
+                    [node, str(script), "resources" if resources else "publish"],
                     env=env,
                     cwd=script.parent,
                     input=json.dumps(config),
@@ -106,7 +140,20 @@ class Portal(unittest.TestCase):
         self.assertEqual(job["action"], "publish")
         self.assertEqual(job["status"], "succeeded")
         self.assertEqual(job["operation_id"], result.stdout.strip())
+        return trial
+
+    def test_browser_publish_and_disconnect(self):
+        trial = self.run_browser()
         self.assertEqual(trial.ask("status", {"target": trial.target})["version"], "two")
+
+    def test_browser_resource_allocation(self):
+        trial = self.run_browser(resources=True)
+        record, = trial.db.all("allocation").values()
+        self.assertEqual(record["state"], "active")
+        self.assertEqual(record["provider"], trial.target["deployment"])
+        self.assertEqual(record["project"], "reports")
+        dep = trial.ask("status", {"target": {"deployment": record["consumer"]}})
+        self.assertEqual(dep["bindings"]["db"]["allocation"], record["allocation"])
 
 
 if __name__ == "__main__":

@@ -184,7 +184,7 @@ class Trial(unittest.TestCase):
 
     def test_maintenance_rollback(self):
         self.start()
-        self.change("publish", revision="two", **self.target)
+        failed = self.change("publish", revision="two", **self.target)
         self.change(
             "set_policy",
             expected_revision=0,
@@ -197,7 +197,10 @@ class Trial(unittest.TestCase):
                 tick(self.db)
         status = self.ask("status", dict(target=self.target))
         self.assertEqual(status["version"], "one", status)
-        self.assertEqual(status["maintenance"]["quarantine"], ["two"])
+        self.assertEqual(status["maintenance"]["quarantine"], [
+            dict(source="source", revision="two", manifest="app.json", release_id=failed["release_id"],
+                 digest=self.site["sources"]["source"]["revisions"]["two"]["digest"])
+        ])
         self.assertEqual(len(self.db.all("incident")), 1)
         self.assertEqual(
             next(iter(self.db.all("incident").values()))["state"], "resolved"

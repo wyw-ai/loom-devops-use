@@ -11,7 +11,7 @@ from app import worker
 class WorkerScope(unittest.TestCase):
     def test_require_exact_instance_identity_and_action(self):
         ctx = dict(instance_ref="inst-lab", access_identity="consumer:inst-lab:READ")
-        grant = dict(instance_ref="inst-lab", identity=ctx["access_identity"], actions=["status"],
+        grant = dict(instance_ref="inst-lab", identity=ctx["access_identity"], actions=["inspect"],
                      grant_file="/unused")
         with patch("app.worker.Path") as path:
             for context, grants in [
@@ -19,12 +19,12 @@ class WorkerScope(unittest.TestCase):
                 (dict(ctx, instance_ref="inst-other"), [grant]),
                 (dict(ctx, access_identity="other"), [grant]),
                 (ctx, [dict(grant, actions=["history"])]),
-                (ctx, [dict(grant, actions="status")]),
+                (ctx, [dict(grant, actions="inspect")]),
                 (ctx, [grant, grant]),
             ]:
                 with self.subTest(context=context, grants=grants):
                     with self.assertRaises((ValueError, KeyError)):
-                        worker.invoke(dict(allowed_callers=grants), dict(context=context, handler="status"))
+                        worker.invoke(dict(allowed_callers=grants), dict(context=context, handler="inspect"))
             path.assert_not_called()
 
 
@@ -44,7 +44,7 @@ class WorkerFrames(unittest.TestCase):
             "config": {"port": 18851, "allowed_callers": [], "note": "x" * (700 * 1024)},
         }).encode() + b"\n"
         invoke = json.dumps({
-            "type": "invoke", "call_id": "call-1", "handler": "status",
+            "type": "invoke", "call_id": "call-1", "handler": "inspect",
             "input": {}, "context": {"access_identity": "identity", "vmcp_id": "workbench",
                                      "instance_ref": "instance"},
         }).encode() + b"\n"

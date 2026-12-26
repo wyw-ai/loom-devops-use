@@ -161,8 +161,9 @@ def manifest(root, path, project):
             fields(
                 dep,
                 "kind capabilities",
-                "ready project version" if dep["kind"] == "deployment" else "ready",
+                "ready project version" if dep["kind"] == "deployment" else "ready allocate",
             )
+            require(type(dep.get("allocate", False)) is bool)
             names(dep["capabilities"])
             names(dep.get("ready", []))
             if dep["kind"] == "deployment":
@@ -191,7 +192,7 @@ def manifest(root, path, project):
     return dict(document=doc, templates=templates, sequence=order(units))
 
 
-def bindings(spec, overrides, env, deployed, can_reference):
+def bindings(spec, overrides, env, deployed, can_reference, *, auto=False):
     deps = spec["document"].get("dependencies", {})
     require(set(overrides) <= deps.keys(), "unknown_binding")
     result, totals = {}, {}
@@ -222,20 +223,24 @@ def bindings(spec, overrides, env, deployed, can_reference):
                     and r.get("mode", "shared") == mode
                     and caps <= set(r.get("capabilities", []))
                     and r.get("health") == "healthy"
+                    and not r.get("taken_over")
                     and ("project" not in dep or dep["project"] == r.get("project"))
                     and ("version" not in dep or dep["version"] == r.get("version"))
                 )
 
             if not ref:
-                raise Refusal(
-                    "binding_required",
-                    dependency=key,
-                    candidates=[
-                        {"mode": mode, "ref": k}
-                        for k, v in resources.items()
-                        if eligible(k, v)
-                    ],
-                )
+                candidates = [{"mode": mode, "ref": k} for k, v in resources.items()
+                              if eligible(k, v)]
+                if auto and dep["kind"] == "deployment":
+                    for candidate in candidates:
+                        peer = resources[candidate["ref"]]
+                        candidate.update(provider_name=peer["name"], application=peer["project"],
+                                         version=peer.get("version"))
+                if not auto or len(candidates) != 1:
+                    raise Refusal("binding_required" if candidates or not auto else "missing_resource",
+                                  dependency=key, candidates=candidates, missing=sorted(caps))
+                ref = candidates[0]["ref"]
+                item = dict(mode=mode, ref=ref)
             require(
                 label(ref) in resources and eligible(ref, resources[ref]),
                 "binding_unavailable",

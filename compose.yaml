@@ -1,0 +1,65 @@
+# A fresh site needs only: docker compose up -d --build --wait
+x-host: &host
+  image: ${DEVOPS_HOST_IMAGE:-loom-devops-host:local}
+  build:
+    context: .
+    args:
+      PYTHON_IMAGE: ${DEVOPS_PYTHON_IMAGE:-python:3.14-slim-bookworm}
+
+services:
+  seed:
+    <<: *host
+    command: ["seed"]
+    user: "0:0"
+    network_mode: none
+    restart: "no"
+    read_only: true
+    volumes:
+      - state:/state
+      - bootstrap:/keys
+  db:
+    image: ${DEVOPS_PG_IMAGE:-postgres:17-bookworm}
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD_FILE: /docker-entrypoint-initdb.d/admin.txt
+      POSTGRES_DB: loom_devops
+    depends_on:
+      seed: {condition: service_completed_successfully}
+    volumes:
+      - database:/var/lib/postgresql/data
+      - bootstrap:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "loom_devops"]
+      interval: 2s
+      timeout: 3s
+      retries: 35
+    networks: [database]
+  devops:
+    <<: *host
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 150s
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /run/loom-releases:rw,noexec,nosuid,size=256m,uid=10001,gid=10001,mode=0700
+    volumes:
+      - state:/state
+    ports:
+      - "127.0.0.1:${DEVOPS_PORT:-8850}:8850"
+    networks: [default, database]
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-I", "-B", "/opt/loom/host/main.py", "status"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+networks:
+  database: {internal: true}
+volumes:
+  state:
+  database:
+  bootstrap:

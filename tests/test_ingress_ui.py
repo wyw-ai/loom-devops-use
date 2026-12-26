@@ -72,6 +72,18 @@ async function check(page) {
     if (action === 'status') return route.fulfill({json:input.target.environment?{...env,network}:passed?routed:
       {...dep,ingress_revision:3,ingress_status:'pending',ingress:[old],
        public_checks:[{domain:old.domain,business:'pending',code:'dns_not_ready'}]}});
+    if (action === 'options') {
+      const here={application:'music',environment:'test',source:'repo',revision:'r2',revisions:['r1','r2']};
+      const current={...here,name:'music-prod',deployment:dep.deployment};
+      const items={
+        launch:[{...here,ref:'test-placement',intent:'launch',name:'music-next',title:'发布到 music-next'}],
+        scale:[{...current,ref:'scale-prod',intent:'scale',title:'调整副本数'}],
+        stop:[{...current,ref:'stop-prod',intent:'stop',title:'停止部署'}],
+        update:[{...current,ref:'update-prod',intent:'update',title:'发布到 music-prod'}],
+      }[input.intent]||[];
+      return route.fulfill({json:{items}});
+    }
+    if (action === 'preview') return route.fulfill({json:{state:'ready',plan_ref:'plan-y',approval:'approved'}});
     if (action === 'preflight') return route.fulfill({json:{state:'ready',plan_ref:'plan-x',approval:'approved'}});
     if (action === 'set_ingress') return route.fulfill({json:{operation_id:'op-1',status:'queued'}});
     errors.push('unexpected call: '+action);
@@ -90,12 +102,13 @@ async function check(page) {
   };
   const go = async kind => {
     await $('toggle').click();
-    await $('menu').locator('[data-page="'+kind+'"]').click();
+    await $('menu').locator('[data-page="environment"]').click();
+    await $('environmentTabs').locator('[data-page="'+kind+'"]').click();
   };
-  const preview = async () => {
+  const preview = async (which='preflight') => {
     await $('preview').click();
     await page.waitForSelector('#confirm:enabled');
-    assert.equal(requests.at(-1).action,'preflight');
+    assert.equal(requests.at(-1).action,which);
     return requests.at(-1).input;
   };
   await page.goto('http://127.0.0.1:8585/');
@@ -103,11 +116,10 @@ async function check(page) {
   await page.getByLabel('管理凭据').press('Enter');
   await $('list').getByText('music-prod').waitFor();
   assert.ok(!await $('topology').isVisible());
-  await $('tasks').getByText('上线新服务').click();
-  assert.equal(await $('fields').locator('[name=name]').inputValue(),'music-next');
+  await $('tasks').getByText('新建部署').click();
+  await $('fields').getByText('发布到 music-next').waitFor();
   await $('publishDomain').fill('new.example.com');
-  assert.deepEqual(await preview(),{action:'publish',input:{project:'music',environment:'test',name:'music-next',
-    revision:'r2',ingress:[{domain:'new.example.com'}]}});
+  assert.deepEqual(await preview('preview'),{ref:'test-placement',domain:'new.example.com'});
   await close('editor');
   await $('tasks').getByText('绑定域名').click();
   await $('taskBody').getByText(dep.name).click();
@@ -135,10 +147,10 @@ async function check(page) {
   await $('routes').locator('.route').waitFor();
   await $('status').click();
   await $('details').getByText('启停与副本').click();
-  await $('fields').locator('select').selectOption('scale');
+  await $('fields').getByText('调整副本数').click();
   const replicas=$('fields').locator('input[name=replicas]');
   await replicas.fill('3');
-  assert.deepEqual(await preview(),{action:'change_runtime',input:{deployment:'dep-x',intent:'scale',replicas:3}});
+  assert.deepEqual(await preview('preview'),{ref:'scale-prod',replicas:3});
   await $('revise').click();
   await replicas.fill('4');
   assert.ok(await $('confirm').isDisabled());
@@ -146,7 +158,7 @@ async function check(page) {
   await close('drawer');
   passed=false;
   await go('environment');
-  const envRow = $('list').getByRole('button').filter({hasText:'test'});
+  const envRow = $('list').locator('button.resource').filter({hasText:'test'});
   await envRow.click();
   await $('networkTab').click();
   for (const key of Object.values(network)) await $('routes').getByText(key[0]).waitFor();
@@ -173,11 +185,11 @@ async function check(page) {
   await $('status').click();
   await $('change').click();
   await $('editor').waitFor();
-  assert.equal(await $('action').inputValue(),'publish');
-  if (!await $('args').isVisible()) await $('advanced').locator('summary').click();
-  await $('args').fill(JSON.stringify({deployment:dep.deployment,revision:'r1'}));
+  assert.equal(await $('action').inputValue(),'apply');
+  assert.ok(await $('advanced').isHidden());
+  await $('fields').locator('[name=revision]').selectOption('r1');
   assert.ok(await $('publishDomain').isHidden());
-  assert.deepEqual(await preview(),{action:'publish',input:{deployment:dep.deployment,revision:'r1'}});
+  assert.deepEqual(await preview('preview'),{ref:'update-prod',revision:'r1'});
   await close('editor');
   await $('networkTab').click();
   await button('添加别名').click();

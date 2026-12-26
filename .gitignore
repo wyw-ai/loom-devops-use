@@ -9,3 +9,8 @@ site.json
 site.id
 executor.lock
 .env
+
+host/wheels/*.whl
+bridge/offline/
+
+/loom-devops-bus

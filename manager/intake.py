@@ -73,6 +73,9 @@ def materialize(site, data):
                 allowed_edges=template["ingress"]["allowed_edges"], projects={}),
                 offline=template.get("offline", False),
                 taken_over=template.get("taken_over", False))
+            # Logical environments share the host's replica pool and executor.
+            if "executor" in template:
+                envs[name]["executor"] = template["executor"]
             for edge in site["network"]["edges"].values():
                 if base in edge.get("tunnels", {}):
                     edge["tunnels"][name] = edge["tunnels"][base]

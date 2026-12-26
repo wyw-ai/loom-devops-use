@@ -21,7 +21,8 @@ def command(argv, timeout=120, stdin=None):
         result = subprocess.run(
             argv,
             input=stdin,
-            env={k: v for k, v in os.environ.items() if k.upper() != "LOOM_DEVOPS_DATABASE_URL"},
+            env={k: v for k, v in os.environ.items() if k.upper() not in (
+                "LOOM_DEVOPS_DATABASE_URL", "LOOM_DEVOPS_LOCAL_CONSOLE", "LOOM_DEVOPS_LOCAL_AGENT")},
             stdin=None if stdin is not None else subprocess.DEVNULL,
             capture_output=True,
             timeout=timeout,
@@ -90,7 +91,10 @@ def resolve(site, project, revision):
     require(revision not in source.get("retired", []), "offline_restore_required")
     ref = source["revisions"].get(revision)
     require(ref, "unknown_revision")
-    root = Path(ref["path"]).resolve(strict=True)
+    try:
+        root = Path(ref["path"]).resolve(strict=True)
+    except OSError:
+        raise Refusal("offline_restore_required") from None
     fingerprint = snapshot(root)
     require(fingerprint == ref["digest"], "source_changed")
     if source.get("format") == "compose":
@@ -139,12 +143,18 @@ def resolve(site, project, revision):
 
 
 def root_for(site, release):
-    source = site["sources"][release["source"]]
+    source = site["sources"].get(release["source"])
+    require(source and source.get("project") == release["project"], "source_denied")
     require(
         release["revision"] not in source.get("retired", []), "offline_restore_required"
     )
-    rec = source["revisions"][release["revision"]]
-    root = Path(rec["path"]).resolve(strict=True)
+    rec = source.get("revisions", {}).get(release["revision"])
+    require(rec and rec.get("path"), "offline_restore_required")
+    require(rec.get("digest") == release["digest"], "source_changed")
+    try:
+        root = Path(rec["path"]).resolve(strict=True)
+    except OSError:
+        raise Refusal("offline_restore_required") from None
     require(snapshot(root) == release["digest"], "source_changed")
     return root
 
@@ -376,6 +386,7 @@ def action(site, slot, dep, release, name, intent, key):
         return
     unit = spec["document"]["units"][name]
     conf = slot["units"][name]
+    files = slot.get("_binding_files", {}).get(name, {})
     artifact = release["artifacts"][unit["artifact"]]
     if unit["provider"] == "docker" and "members" in conf:
         from providers import replicas
@@ -396,6 +407,11 @@ def action(site, slot, dep, release, name, intent, key):
                 docker("rm", "-f", cname)
                 row = None
             if not row:
+                flags = []
+                for alias, source in files.items():
+                    target = "/run/loom/" + alias
+                    flags.extend(("--mount", f"type=bind,source={source},target={target},readonly",
+                                  "--env", f"{alias.upper()}_FILE={target}"))
                 docker(
                     "run",
                     "-d",
@@ -409,7 +425,7 @@ def action(site, slot, dep, release, name, intent, key):
                     "never",
                     "-p",
                     "127.0.0.1:%d:%d" % (conf["port"], conf["container_port"]),
-                    artifact,
+                    *flags, artifact,
                 )
             elif intent == "restart":
                 docker("restart", cname)
@@ -442,6 +458,7 @@ def action(site, slot, dep, release, name, intent, key):
                 operation=key,
                 deployment=dep["deployment"],
                 bindings=dep["bindings"],
+                **({"binding_files": files} if files else {}),
                 artifact=artifact,
                 replicas=dep.get("replicas", 1),
             ),

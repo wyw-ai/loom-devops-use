@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <title>Loom DevOps · 服务管理</title>
+  <title>Loom DevOps · 部署管理</title>
   <style>/* theme.css */</style>
 </head>
 <body>
@@ -27,15 +27,9 @@
   <button id="scrim" aria-label="关闭导航" tabindex="-1"></button>
   <aside id="sidebar" aria-label="主导航">
     <div class="brand"><svg class="logo" aria-hidden="true"><use href="#loom-knot"/></svg>Loom <span>DevOps</span></div>
-    <label class="env"><i data-icon="stack"></i><select aria-label="切换环境" id="envSelect"></select><i data-icon="sort"></i></label>
     <nav id="menu">
-      <small>日常管理</small>
-      <button data-page="deployment"><i data-icon="grid"></i>我的服务<span id="depCount"></span></button>
-      <button data-page="network"><i data-icon="world"></i>域名与访问</button>
-      <button data-page="activity"><i data-icon="clock"></i>操作记录</button>
-      <small>上线准备</small>
-      <button data-page="project"><i data-icon="folder"></i>项目与版本</button>
-      <button data-page="environment"><i data-icon="server"></i>运行环境</button>
+      <button data-page="project"><i data-icon="grid"></i>应用<span id="appCount" aria-hidden="true"></span></button>
+      <button data-page="environment"><i data-icon="server"></i>环境<span id="envCount" aria-hidden="true"></span></button>
       <button id="how"><i data-icon="spark"></i>使用指南</button>
     </nav>
     <div class="site-info"><div class="dot"></div><div>站点已连接<small class="host"></small></div><button class="icon" id="logout" title="退出登录" aria-label="退出登录"><i data-icon="logout"></i></button></div>
@@ -44,32 +38,41 @@
     <header class="top">
       <button id="toggle" class="icon" aria-label="切换导航" aria-controls="sidebar"><i data-icon="panel"></i></button>
       <div class="crumb"><span id="envName"></span><i data-icon="right"></i><b id="crumbTitle"></b></div>
-      <form id="search" role="search"><i data-icon="search"></i><input type="search" placeholder="搜索服务、域名或项目" aria-label="搜索" autocomplete="off"><kbd>Ctrl K</kbd></form>
+      <form id="search" role="search"><i data-icon="search"></i><input type="search" placeholder="搜索应用、部署或域名" aria-label="搜索" autocomplete="off"><kbd>Ctrl K</kbd></form>
       <button class="text" id="guide">使用指南</button>
       <button class="icon" id="theme" title="切换深浅外观" aria-label="切换深浅外观"><i data-icon="moon"></i></button>
     </header>
     <div class="content">
       <div class="heading">
-        <div><h1 id="title">运行概览</h1><div id="subtitle"></div></div>
+        <div><h1 id="title">应用</h1><div id="subtitle"></div></div>
         <div class="tools"><button class="normal" id="reload" aria-label="刷新" title="刷新"><i data-icon="refresh"></i><span>刷新</span></button>
         <button id="create" class="primary"><i data-icon="plus"></i><span>新建部署</span></button></div>
       </div>
+      <section id="environmentScope" hidden>
+        <label class="env"><i data-icon="stack"></i><select aria-label="切换环境" id="envSelect"></select><i data-icon="sort"></i></label>
+        <nav class="tabs" id="environmentTabs" aria-label="环境管理">
+          <button data-page="deployment">已部署应用</button>
+          <button data-page="environment">资源与配置</button>
+          <button data-page="network">域名与访问</button>
+          <button data-page="activity">操作记录</button>
+        </nav>
+      </section>
       <section id="tasks" aria-label="常用操作" hidden></section>
       <div id="attention" hidden></div>
       <section id="topology" class="surface" hidden>
         <div class="sectionHead">
           <h2>访问路径</h2>
-          <label class="select"><select id="flowSelect" aria-label="切换服务链路"></select><i data-icon="down"></i></label>
+          <label class="select"><select id="flowSelect" aria-label="切换访问路径"></select><i data-icon="down"></i></label>
           <span id="flowHealth"></span>
           <button id="enlarge" class="icon" title="展开链路" aria-label="展开链路"><i data-icon="expand"></i></button>
         </div>
         <div id="graph" class="grid-paper"></div>
       </section>
       <section class="surface" id="records">
-        <div class="sectionHead"><h2 id="listTitle">服务部署</h2><span id="count"></span><span class="spacer"></span>
-          <button id="register" class="text" hidden><i data-icon="plus"></i>登记授权来源</button>
+        <div class="sectionHead"><h2 id="listTitle">已登记应用</h2><span id="count"></span><span class="spacer"></span>
+          <button id="register" class="text" hidden><i data-icon="plus"></i>登记应用</button>
           <label id="filterLabel" class="select"><i data-icon="filter"></i><select id="filter" aria-label="筛选运行状态"><option value="">全部状态</option><option value="running">运行中</option><option value="stopped">已停止</option><option value="attention">需关注</option></select><i data-icon="down"></i></label>
-          <button class="text" id="back" hidden>返回服务<i data-icon="right"></i></button>
+          <button class="text" id="back" hidden>返回列表<i data-icon="right"></i></button>
         </div>
         <div id="list"></div>
         <button class="text more" id="next" hidden>加载更多<i data-icon="down"></i></button>
@@ -81,7 +84,7 @@
   <header><div class="grow"><small id="taskScope"></small><h2 id="taskTitle"></h2></div><button class="icon close" aria-label="关闭"><i data-icon="x"></i></button></header>
   <div id="taskBody" class="scroll"></div>
 </dialog>
-<dialog id="expanded" aria-label="服务链路"></dialog>
+<dialog id="expanded" aria-label="访问路径"></dialog>
 <dialog id="drawer" aria-labelledby="summary" class="drawer">
   <header><div id="resourceIcon"></div><div class="grow"><small id="kind"></small><h2 id="summary"></h2></div><button class="icon close" aria-label="关闭详情"><i data-icon="x"></i></button></header>
   <nav class="tabs"><button id="status">概况</button><button id="networkTab">域名与访问</button><button id="history">操作记录</button></nav>
@@ -93,7 +96,7 @@
       <button class="normal" id="addRoute"><i data-icon="plus"></i>绑定新域名</button>
       <form id="ingressForm" hidden>
         <h3 id="editTitle">绑定新域名</h3>
-        <p>只修改访问地址，保留当前服务版本。请填写站点允许使用的域名。</p>
+        <p>只修改访问地址，保留当前版本。请填写站点允许使用的域名。</p>
         <label>域名<input id="routeDomain" placeholder="music.example.com" required autocomplete="off" spellcheck="false"></label>
         <details class="extra" id="routeExtra"><summary>指定内部端点或路径（可选）</summary><div class="pair"><label>服务端点<input id="routeEndpoint" placeholder="默认端点" autocomplete="off"></label><label>路径<input id="routePath" value="/" required autocomplete="off"></label></div></details>
         <div class="bar"><button id="prepareRoute" class="primary" type="submit">核对域名<i data-icon="arrow"></i></button><button class="text" type="button" id="cancelRoute">取消</button></div>
@@ -133,9 +136,9 @@
   </label>
   <div id="domainHint"></div>
   <details id="githubOptions" class="extra">
-    <summary>指定项目名或服务端口（可选）</summary>
+    <summary>指定应用名或服务端口（可选）</summary>
     <div class="pair">
-      <label>项目名<input name="project" maxlength="48" placeholder="根据仓库名生成" autocomplete="off" spellcheck="false" autocapitalize="none"></label>
+      <label>应用名<input name="project" maxlength="48" placeholder="根据仓库名生成" autocomplete="off" spellcheck="false" autocapitalize="none"></label>
       <label>服务端口<input name="port" type="number" inputmode="numeric" min="1" max="65535" placeholder="自动识别" autocomplete="off"></label>
     </div>
   </details>
@@ -149,7 +152,7 @@
   </div>
   <p id="capacityHint"></p>
   <label class="toggle-line"><input name="paused" type="checkbox">暂停 GitHub 部署与更新</label>
-  <p>已上线的服务会继续运行。</p>
+  <p>已部署的应用会继续运行。</p>
 </template>
 <div id="message" role="status" aria-live="polite" hidden></div>
 <script type="application/json" id="serviceCatalog">/* service catalog */</script>

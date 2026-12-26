@@ -46,7 +46,7 @@ def invoke(config, frame):
         raise ValueError()
     token = path.read_text(encoding="utf8").strip()
     body = dict(
-        action=name,
+        action="interaction." + name,
         input=frame["input"],
         request_id=ctx.get("idempotency_key") or frame["call_id"],
     )
@@ -61,10 +61,25 @@ def invoke(config, frame):
     )
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}), LocalOnly)
     try:
-        with client.open(request, timeout=25) as r:
+        with client.open(request, timeout=120 if name == "preview" else 25) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
-        return dict(error=json.load(e).get("error", "request_rejected"))
+        detail = json.load(e)
+        code = detail.get("error", "request_rejected")
+        if code in ("invalid_fields", "invalid_input", "bad_reference", "bad_target", "stale_option",
+                    "stale_plan", "not_found", "plan_expired", "approval_required"):
+            result = dict(state="blocked", code=code)
+            if code in ("stale_option", "stale_plan", "plan_expired"):
+                result["hint"] = "重新查询 options，核对变化后重新预览。"
+            elif code == "bad_target":
+                result["hint"] = ("查看详情只指定一个 application、environment 或 deployment。"
+                                  "要按多个条件选择变更，请用 options。")
+            elif code == "invalid_fields":
+                props = ACTIONS[name]["input_schema"]["properties"]
+                result["missing"] = [k for k in props if k in detail.get("missing", [])]
+                result["allowed_fields"] = list(props)
+            return result
+        return dict(error=code)
 
 
 def main():

@@ -1,0 +1,26 @@
+ARG DEVOPS_GO_IMAGE=golang:1.26-bookworm
+ARG PYTHON_IMAGE=python:3.14-slim-bookworm
+FROM ${DEVOPS_GO_IMAGE} AS bus
+WORKDIR /build
+COPY bridge/ ./
+ARG DEVOPS_BUS_SHA256
+RUN if [ -n "$DEVOPS_BUS_SHA256" ]; then \
+      [ "${#DEVOPS_BUS_SHA256}" = 64 ] && \
+      printf '%s  offline/loom-devops-bus\n' "$DEVOPS_BUS_SHA256" | sha256sum -c - && \
+      install -m 755 offline/loom-devops-bus /loom-devops-bus; \
+    else CGO_ENABLED=0 go build -mod=readonly -buildvcs=false -trimpath -o /loom-devops-bus .; fi
+
+FROM ${PYTHON_IMAGE}
+WORKDIR /opt/loom
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+COPY requirements.txt ./
+COPY host/wheels/ /opt/wheels/
+RUN if ls /opt/wheels/*.whl >/dev/null 2>&1; then \
+      python -m pip install --no-cache-dir --no-index --find-links=/opt/wheels -r requirements.txt; \
+    else python -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt; fi
+COPY . .
+COPY --from=bus /loom-devops-bus ./loom-devops-bus
+RUN python -I -B -c "import sys;sys.path.insert(0,'.');from release import build;build('dist')"
+USER 10001:10001
+ENTRYPOINT ["python","-I","-B","/opt/loom/host/main.py"]
+CMD ["serve"]

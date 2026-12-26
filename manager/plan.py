@@ -1,10 +1,9 @@
 """Build the same immutable proposal for preview, acceptance and the first executor step."""
 
-from manager import ingress, routing
+from manager import ingress, routing, resources
 from manager.state import now
 from providers.runtime import config_for, resolve, root_for
 from sdk.contract import Refusal, digest, new, require
-from sdk.manifest import bindings
 
 
 def deployment_ref(environment, name):
@@ -15,6 +14,23 @@ def active(db):
     return {
         key: d for key, d in db.all("deployment").items() if d["state"] != "removed"
     }
+
+
+def source_identity(record):
+    """A revision string only names a snapshot inside its own source."""
+    return {k: record[k] for k in ("source", "revision", "digest", "manifest")}
+
+
+def recommended_source(site, model):
+    """Inspect the approved snapshot metadata. The build will verify its bytes."""
+    source = site["sources"].get(model["source"])
+    require(source and source.get("project") == model["project"], "unknown_source")
+    revision = source.get("current")
+    require(revision not in source.get("retired", []), "offline_restore_required")
+    row = source.get("revisions", {}).get(revision)
+    require(row and row.get("digest"), "unknown_revision")
+    return dict(source=model["source"], revision=revision, digest=row["digest"],
+                manifest=model["manifest"])
 
 
 def obsolete(db, dep):
@@ -77,18 +93,34 @@ def proposal(db, site, grant, action, args, *, project_record=None):
         )
         source = site["sources"].get(args["source"])
         require(source and grant.has("sources", args["source"]), "source_denied")
+        require(not model or grant.has("sources", model["source"]), "source_denied")
         require(not source.get("github") and not (
             model and site["sources"].get(model["source"], {}).get("github")
         ), "github_managed")
         version = model["revision"] + 1 if model else 1
+        path = args.get("manifest", model["manifest"] if model else "deploy/deployment.yaml")
+        if source.get("format") == "compose":
+            require(args.get("manifest", "rollout.json") == "rollout.json", "invalid_manifest")
+            path = "rollout.json"
         record = dict(
             project=project,
             source=args["source"],
             revision=version,
-            manifest=args.get("manifest", "deploy/deployment.yaml"),
+            manifest=path,
         )
         first = resolve(site, record, source["current"])
         effect["source_digest"] = first["digest"]
+        effect.update(
+            previous_registration=(
+                {key: model[key] for key in ("source", "manifest", "revision")} if model else None
+            ),
+            registration=record,
+            registration_scope="future_builds",
+            affected_deployments=sorted(
+                key for key, d in members.items()
+                if d["project"] == project and grant.sees(d) and grant.has("actions", "status")
+            ),
+        )
         bound["record"] = record
     else:
         require(model, "unknown_project")
@@ -103,20 +135,26 @@ def proposal(db, site, grant, action, args, *, project_record=None):
             bound["candidate"] = candidate
             effect["source_digest"] = candidate["digest"]
         if action in ("deploy", "rollback"):
+            if action == "rollback":
+                require(args["release_id"] in dep["versions"], "not_recoverable")
             candidate = db.get("release", args["release_id"])
             require(
-                candidate["project"] == project and not candidate.get("pruned"),
+                candidate["project"] == project and not candidate.get("pruned")
+                and candidate.get("release_id") == args["release_id"],
                 "bad_release",
             )
+            # A changed default cannot rewrite successful deployment history.
+            # Only rollback can select a previous source, never a fresh deploy.
             require(
-                candidate["source"] == model["source"]
+                (action == "rollback" or candidate["source"] == model["source"])
                 and grant.has("sources", candidate["source"]),
                 "source_denied",
             )
             root_for(site, candidate)
             bound["candidate"] = candidate
-            if action == "rollback":
-                require(args["release_id"] in dep["versions"], "not_recoverable")
+            effect["candidate_release"] = dict(
+                release_id=args["release_id"], **source_identity(candidate)
+            )
     if envname:
         env = site["environments"].get(envname)
         require(env and not env.get("offline"), "environment_offline")
@@ -146,18 +184,11 @@ def proposal(db, site, grant, action, args, *, project_record=None):
         if action in ("deploy", "publish", "rollback"):
             require(not env.get("taken_over"), "in_use")
             spec = candidate["spec"]
-            options = args.get("bindings", dep["bindings"])
+            options = args.get("bindings", {})
             if action == "rollback":
-                options = dep["versions"][args["release_id"]]
-
-            def visible(k):
-                return (
-                    grant.sees(members[k])
-                    if k in members
-                    else grant.has("resources", k)
-                )
-
-            selected, totals = bindings(spec, options, env, members, visible)
+                options = {k: {f: v[f] for f in ("mode", "ref") if f in v}
+                           for k, v in dep["versions"][args["release_id"]].items()}
+            selected, totals = resources.resolve(db, env, members, grant, dep, spec, options)
             require(
                 all(grant.has("modes", item["mode"]) for item in selected.values()),
                 "binding_denied",
@@ -192,9 +223,16 @@ def proposal(db, site, grant, action, args, *, project_record=None):
                     "topology_change_requires_handoff",
                 )
                 require(selected == dep["bindings"], "binding_change_requires_handoff")
+                if any("allocation" in b for b in selected.values()):
+                    resources.check_existing(db, env, members, grant, dep)
+                    old_files = resources.runtime_slot(db, slot, dep, previous)["_binding_files"]
+                    new_files = resources.runtime_slot(db, slot, dep, candidate)["_binding_files"]
+                    require(old_files == new_files, "binding_change_requires_handoff")
                 root_for(site, previous)
             dep.update(bindings=selected, reservations=totals)
+            resources.runtime_slot(db, slot, dep, candidate)
             effect.update(
+                assembly=resources.describe(db, selected, members),
                 bindings=selected,
                 resources=totals,
                 sequence=spec["sequence"],
@@ -210,6 +248,8 @@ def proposal(db, site, grant, action, args, *, project_record=None):
         else:
             release = db.get("release", dep["release_id"])
             slot = config_for(env, dep["name"], release)
+            if action == "undeploy" or (action == "change_runtime" and args["intent"] != "stop"):
+                resources.check_existing(db, env, members, grant, dep, releasing=action == "undeploy")
             if action == "set_policy":
                 require(
                     args["expected_revision"] == dep["policy_revision"],
@@ -249,14 +289,9 @@ def proposal(db, site, grant, action, args, *, project_record=None):
                 )
                 effect["intent"] = args["intent"]
             if action == "undeploy" or args.get("intent") == "stop":
-                require(
-                    not any(
-                        x.get("ref") == ref
-                        for d in members.values()
-                        for x in d["bindings"].values()
-                    ),
-                    "dependency_in_use",
-                )
+                resources.protect(db, ref, members, action == "undeploy")
+                if action == "undeploy":
+                    effect["assembly"] = resources.describe(db, dep["bindings"], members, release=True)
             if action in ("backup", "restore"):
                 # Chat's legacy directory is retained for migration checks
                 # only. A filesystem snapshot would omit all PostgreSQL data.
@@ -321,10 +356,16 @@ def proposal(db, site, grant, action, args, *, project_record=None):
     )
 
 
-def preview(db, site, grant, args):
+def preview(db, site, grant, args, *, registration=None):
     action = args["action"]
     try:
-        plan = proposal(db, site, grant, action, args["input"])
+        record = None
+        if registration:
+            require(action == "publish" and registration["mode"] == "create"
+                    and args["input"].get("project") == registration["project"], "invalid_input")
+            grant.approved("save_project", registration)
+            record = proposal(db, site, grant, "save_project", registration)["bound"]["record"]
+        plan = proposal(db, site, grant, action, args["input"], project_record=record)
         effect = plan["effect"]
         if effect.get("no_change"):
             return dict(state="no_change", **effect)
@@ -340,6 +381,10 @@ def preview(db, site, grant, args):
                 raise
             approval = "pending"
         key = new("plan")
+        if registration:
+            # A plain publish must never consume a first-launch plan.
+            plan.update(action="register_and_publish", registration=registration)
+            effect = dict(effect, registration=record)
         db.put("plan", key, dict(plan, expires_at=now() + 300000, plan_ref=key))
         return dict(
             state="ready",

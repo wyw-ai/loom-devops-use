@@ -137,6 +137,37 @@ class Store:
             )
         }
 
+    def release_index(self, projects):
+        # Choices only need identity and visibility. Keep manifests, unit
+        # configuration and artifact lists out of the candidate join.
+        return {
+            key: loads(data)
+            for key, data in self.db.execute(
+                """SELECT id, json_build_object(
+                    'project', data->'project', 'actor', data->'actor',
+                    'environment', data->'environment', 'deployment', data->'deployment',
+                    'source', data->'source', 'revision', data->'revision',
+                    'digest', data->'digest', 'pruned', data->'pruned'
+                )::text FROM loom_devops.documents
+                WHERE site_id=%s AND kind='release' AND data->>'project'=ANY(%s)
+                ORDER BY seq DESC""", (self.site_id, list(projects))
+            )
+        }
+
+    @property
+    def wake_channel(self):
+        # PostgreSQL names are restricted to this manager's verified site UUID.
+        return "loom_devops_" + self.site_id.hex
+
+    def listen(self):
+        self.db.execute("LISTEN " + self.wake_channel)
+
+    def wait_for_work(self, timeout=2):
+        # Keep polling as a fallback even if LISTEN was interrupted. No messages
+        # are work items: the next drain always reads the committed journal.
+        with contextlib.closing(self.db.notifies(timeout=timeout, stop_after=1)) as bursts:
+            return next(bursts, None) is not None
+
     def pending(self):
         # The worker polls every two seconds. Keep completed history off that path.
         return {
@@ -156,6 +187,12 @@ class Store:
                 "ON CONFLICT(site_id,kind,id) DO UPDATE SET data=excluded.data",
                 (self.site_id, kind, key, compact(value)),
             )
+            if kind == "operation" and os.getenv("LOOM_CLUSTER_NODES"):
+                from manager.fabric import fact
+                fact(self, value)
+            if kind == "operation" and value.get("status") == "queued":
+                # Delivered on commit, never sent for a rolled-back plan.
+                self.db.execute("SELECT pg_notify(%s, %s)", (self.wake_channel, "queued"))
 
     def base_site(self):
         site = loads((self.path / "site.json").read_text(encoding="utf-8-sig"))

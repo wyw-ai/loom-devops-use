@@ -78,7 +78,7 @@ provision:
 | --- | --- |
 | 版本与引用 | 两份 YAML 都要求 `version: 1`。拒绝未知版本、未知字段、重复键、重复引用歧义及越界路径。文件路径相对于声明文件，在同一已核准的项目快照内解析，拒绝链接逃逸。`project` 必须与登记身份相符 |
 | 制品 | `artifacts` 以项目内唯一键命名。`kind` 为 `oiapp / image / binary`，`source` 为 `project / registry / offline`。项目自身包从所属清单构建，镜像与二进制提供 `build` 入口。外部制品以对应的 `package / image / binary` 名称和固定 `version` 定位。版本只用于解析，发布前核验来源、平台、制品摘要及模板修订。仅构建和获取本次实际需要的制品 |
-| 依赖 | `dependencies` 可省略。`kind: environment` 关联模板和绑定模式。`kind: deployment` 以 `project`、`capabilities`、`version` 和 `ready` 约束已受管服务。`kind: resource` 以 `capabilities` 和 `ready` 约束已有资源。需要的应用包若自行随项目运行，直接列为 `units`，不用另登记一份部署 |
+| 依赖 | `dependencies` 可省略。`kind: environment` 关联模板和绑定模式。`kind: deployment` 以 `project`、`capabilities`、`version` 和 `ready` 约束已受管服务。`kind: resource` 以 `capabilities` 和 `ready` 约束已有资源。可选 `allocate: true` 要求提供方为本部署单独分配。需要的应用包若自行随项目运行，直接列为 `units`，不用另登记一份部署 |
 | 运行单元 | `units` 至少一个。`provider` 为 `oic / docker / native`，分别引用包、镜像或二进制。`bindings` 把单元的输入槽映射到依赖键。`requires` 引用同项目的前置单元。缺省均为空。槽位名称必须受运行适配器支持。多个槽指向同一依赖只解析和准备一次 |
 | 网络端点 | `endpoints` 为[目标扩展](ingress.md#endpoint)，可省略。每项引用本项目的 `unit`，同一逻辑单元可有多个端点。声明不开放公网。域名与访问策略由部署的 `ingress` 提供，不写入制品或 `bindings` |
 | 模板 | `provider: sandbox` 可按 `provision` 创建独占环境，`image` 引用镜像键。`provider: host` 只检查已有宿主能力。`capabilities` 是必须同时满足的条件。按需要声明正数 CPU、内存、GPU 配额。未声明的资源仍受站点限额约束 |
@@ -91,7 +91,7 @@ provision:
 
 ## 谁提供环境，谁能改变它
 
-依赖的 `mode` 指定默认方式。省略 `allowed_modes` 时只允许该方式，显式列举时须包含默认值。应用允许、站点准许、调用者获权且实际能力符合时，才可通过 `preflight.input.bindings` 指定另一种方式。绑定以依赖键为索引，每项包含 `mode` 和该模式需要的 `ref`。未知键或模式直接拒绝。
+依赖的 `mode` 指定默认方式。省略 `allowed_modes` 时只允许该方式，显式列举时须包含默认值。应用允许、站点准许、调用者获权且实际能力符合时，才可通过 `preview.bindings`（内部 `preflight.input.bindings`） 指定另一种方式。绑定以依赖键为索引，每项包含 `mode` 和该模式需要的 `ref`。未知键或模式直接拒绝。
 
 | 模式 | 如何取得资源 | 应用下线时 |
 | --- | --- | --- |
@@ -100,9 +100,9 @@ provision:
 | `shared` | 指定已有受管资源的 `ref`，包括共享沙盒或独立 Deployment。核验所有者、能力、消费者与接管限制 | 解除本应用引用。共享资源由其所有者决定何时更新或回收 |
 | `external` | 以 `ref` 绑定已有电脑或外部服务，仅通过获准接口验证能力和可用性 | 只解绑，不能停机、删除或替换外部数据 |
 
-`deployment` 依赖使用 `shared`，`resource` 使用 `external`。`shared / external` 须由调用或站点给出明确引用，禁止按标签选第一项。只校验目标能力与已有存储，不执行模板的 `provision`，不把本应用的镜像或卷覆盖到已有设备。持久性和恢复范围按实际绑定核验，不能满足时阻塞。`host / dedicated` 不接收任意外部引用。
+`deployment` 和需分配的 `resource` 使用 `shared`，直接绑定的 `resource` 使用 `external`。优先保留已有身份。没有指定引用时仅采用同环境唯一合格选项，禁止按标签选第一项。只校验目标能力与已有存储，不执行模板的 `provision`，不把本应用的镜像或卷覆盖到已有设备。持久性和恢复范围按实际绑定核验，不能满足时阻塞。`host / dedicated` 不接收任意外部引用。
 
-Agent 可先提供 `{"game_pc":{"mode":"external"}}` 作为 `bindings`。若缺少指定资源的引用，预检返回 `blocked`、`binding_required` 和获准且能力匹配的候选摘要，包含可直接带回的稳定 `ref` 与选择依据。没有候选时说明所缺能力或待办事项，不泄露未获准的设备。明确选择后重新预检。下例绑定一台已获准使用且具备游戏适配和持久存档能力的电脑。
+Agent 可先提供 `{"game_pc":{"mode":"external"}}` 作为 `bindings`。存在多个合格资源时，预检返回 `blocked`、`binding_required` 和获准且能力匹配的候选摘要，包含可直接带回的稳定 `ref` 与选择依据。没有候选时说明所缺能力或待办事项，不泄露未获准的设备。明确选择后重新预检。下例绑定一台已获准使用且具备游戏适配和持久存档能力的电脑。
 
 ```json
 {
@@ -128,3 +128,23 @@ Agent 可先提供 `{"game_pc":{"mode":"external"}}` 作为 `bindings`。若缺�
 5. **后续维护。** 只升级变化的组件，在隔离副本验证存档。共享资源先核对所有受影响方，失败按检查点恢复，未知结果先核实。首次失败仅回收本次已确认创建且可安全释放的资源。下线按依赖逆序解除绑定。程序回滚与用户数据恢复分别批准和验证。
 
 同一规则也适用于无桌面的普通服务。一个 Docker 网站只需要一份镜像、一个 `docker` 单元和业务检查。依赖共享数据库时再声明一项 `deployment` 或 `resource`，无需创建沙盒。
+
+<a id="assembly"></a>
+## 从供给到使用
+
+应用清单只描述需要什么。以下节选表示 web 需要独立 PostgreSQL 数据库，同一部署其他没有声明此绑定的单元不得收到凭据文件。
+
+```yaml
+dependencies:
+  db: {kind: resource, capabilities: [postgres], allocate: true}
+units:
+  web:
+    bindings: {database: db}
+```
+
+站点在环境内的提供方位置声明 `provides.database`，包含 capabilities、capacity（分配数）、driver 和仅执行器可读的配置。postgres 使用 admin_url_file，adapter 使用固定 argv。资源标识绑定站点、环境、提供方部署与供给名。每笔分配绑定资源、消费者部署和依赖名。providers 与 allocations 的内部凭据不进入候选、计划、输出或历史。
+
+1. 优先沿用已有绑定并复查。新需求只看同环境、有授权、健康、满足全部能力及可用容量的候选。托管分配要求资源、分配、模式、部署范围同时获准。可直接使用的资源只建立绑定，独占沙盒按模板准备。
+2. 唯一解写入预览。多解展示可见候选等待选择，缺失返回缺少的能力。获准的空位置若声明了可提供的能力，返回 `supply_options` 和 `next=confirm_provider`，需单独确认额外部署，预览其变更，提交并就绪后重新预检原申请。没有获准供应路径时停止，不能擅自起库或切换到外部资源。
+3. 预览无业务写入。提交复查权限、指纹、提供方和容量，执行器在启动消费单元前幂等分配并验证。适配单元只接收本单元的 binding_files。升级、同身份重启及回滚沿用分配，换库需单独迁移。消费端停机保留，成功下线撤销访问、保留数据和记录。保留数据仍占用容量。部分失败要留可核对状态，禁止误删已有数据。
+4. 在用提供方禁止直接停机和下线，检查包含调用者不可见的消费者，错误不暴露其标识。提供方退役前须先处置保留数据。配置和授权变更不能让一笔分配静默换主。跨站点、离线或尚未实现的供应方式必须明确阻断。

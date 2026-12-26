@@ -45,6 +45,7 @@ async function mockSite(page) {
       ? {authenticated:true,ref:'tab-'+user,expires_at:Date.now()+600000}
       : {authenticated:false});
     if (!user) return reply({error: 'denied'}, 403);
+    if (action === 'options') return reply({items:[],hint:'暂无可用的部署位置'});
     if (action === 'discover') {
       const items = Array.from(environments.keys(), environment => ({kind: 'environment', environment}));
       if (published) items.push({kind: 'project', project: repo.project}, deployed);
@@ -189,15 +190,27 @@ async function run(page, scenario) {
     await close('drawer');
     await logout();
     await login('legacy');
+    assert.equal(await el('create').innerText(),'登记应用');
+    await el('toggle').click();
+    await el('menu').locator('[data-page=environment]').click();
     assert.ok(await el('create').isHidden());
-    await el('tasks').getByText('上线新服务').click();
-    assert.equal(await el('action').inputValue(), 'publish');
+    await el('tasks').getByText('新建部署').click();
+    await el('fields').getByText('暂无可用的部署位置').waitFor();
+    assert.ok(await el('preview').isDisabled());
+    assert.deepEqual(inputs('options'), [{environment:'west',intent:'launch',limit:30}]);
   } else {
-    const openEnvironments = () => el('menu').locator('[data-page="environment"]').click();
-    const openRow = name => el('list').getByText(name, {exact: true}).click();
+    const openEnvironments = async () => {
+      await el('menu').locator('[data-page="environment"]').click();
+      await el('environmentTabs').locator('[data-page=environment]').click();
+    };
+    const openRow = async name => {
+      await el('envSelect').locator('option[value="'+name+'"]').waitFor({state:'attached'});
+      if(await el('envSelect').inputValue()!==name)await el('envSelect').selectOption(name);
+      await el('list').locator('button.resource').getByText(name, {exact: true}).click();
+    };
     await openEnvironments();
     await openRow(base.environment);
-    await el('editEnvironment').click();
+    await el('details').locator('.editEnvironment').click();
     for (const key of ['environment', 'base', 'capacity']) assert.ok(!await field(key).isEditable(), key);
     await close('editor');
     await close('drawer');
@@ -218,7 +231,7 @@ async function run(page, scenario) {
     assert.deepEqual(inputs('configure_environment'), []);
     await el('confirm').click();
     await openRow(child.environment);
-    await el('editEnvironment').click();
+    await el('details').locator('.editEnvironment').click();
     const create = {...child, expected_revision: 0};
     assert.deepEqual(inputs('configure_environment'), [create]);
     assert.equal(await field('purpose').inputValue(), purpose);
@@ -240,7 +253,7 @@ async function run(page, scenario) {
     await openRow(child.environment);
     await el('details').getByText(purpose, {exact: true}).waitFor();
     await el('details').getByText('已暂停', {exact: true}).waitFor();
-    assert.ok(await el('editEnvironment').isHidden());
+    assert.ok(await el('details').locator('.editEnvironment').isHidden());
     assert.equal(await el('details').locator('em').count(), 0);
     await el('change').click();
     await el('create').click();
@@ -252,12 +265,198 @@ async function run(page, scenario) {
   assert.deepEqual(errors, []);
 }
 
+// A component and a replica don't add independent deployments to the list.
+// Re-read offers on every open; a reference belongs to one object and snapshot.
+async function offers(page) {
+  page.setDefaultTimeout(5000);
+  const errors=[],previews=[],applied=[],options=[];
+  const prod={kind:'environment',environment:'prod'};
+  const test={kind:'environment',environment:'test'};
+  const app={kind:'project',project:'atlas'};
+  const primary={...prod,kind:'deployment',project:'atlas',name:'web-main',deployment:'d1',
+    state:'running',services:['gateway','backend'],version:'r6',replicas:2};
+  const grey={...primary,name:'web-canary',deployment:'d2',version:'r5',replicas:1};
+  const staging={...primary,environment:'test',deployment:'d3',name:'qa'};
+  const database={...prod,kind:'deployment',project:'postgres',name:'pg-main',deployment:'d4',
+    state:'running',version:'17.3',replicas:1,consumers:['d1']};
+  const provider={kind:'provider',provider:'d4',provider_name:'pg-main',ref:'pg',name:'PostgreSQL',
+    capabilities:['postgresql'],capacity:4,used:1,health:'healthy',consumers:['d1'],
+    allocations:[{allocation:'atlas-db',consumer:'d1',dependency:'db',state:'active'}]};
+  prod.resources=[provider,{kind:'resource',ref:'workspace',name:'Workspace',capabilities:['files'],health:'healthy',consumers:['d2']}];
+  const dbBinding={mode:'shared',ref:'pg',provider:'d4',allocation:'atlas-db'};
+  primary.bindings={db:dbBinding};
+  const domain='atlas.example.com';
+  primary.domains=[domain];
+  primary.ingress_status='verified';
+  primary.ingress=[{domain,ingress_id:'website',path:'/'}];
+  primary.routes=[{...primary.ingress[0],url:'https://'+domain+'/',public_check:'passed'}];
+  staging.domains=['qa.example.com'];
+  staging.ingress_status='pending';
+  const items=[prod,test,app,{kind:'project',project:'postgres'},primary,grey,staging,database];
+  const source={project:'atlas',registered:true,source:'east-feed',current:'r8',revisions:['r6','r7','r8']};
+  const offer={application:'atlas',environment:'prod',intent:'launch',revision:'r8',revisions:source.revisions,source:source.source};
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/*',async route=>{
+    const req=route.request(),reply=json=>route.fulfill({json});
+    if(req.url()===origin+'/')return route.fulfill({contentType:'text/html; charset=utf-8',body:html});
+    if(req.url()!==origin+'/v1/call')return route.abort();
+    const {action,input}=req.postDataJSON();
+    if(action==='browser_resume')return reply({authenticated:true,ref:'fixture',expires_at:Date.now()+600000});
+    if(action==='discover')return reply({items,choices:{sources:[source]}});
+    if(action==='status'){
+      const [k,v]=Object.entries(input.target)[0];
+      return reply(items.find(d=>d.kind===k&&d[k]===v));
+    }
+    if(action==='check_updates'&&input.deployment==='d2')return reply({change:true,current:'r5',candidate:'r5',
+      current_source:'east-feed',source:'mirror-feed',current_digest:'d1',candidate_digest:'d2'});
+    if(action==='options'){
+      const {intent}=input;
+      options.push(input);
+      if(intent==='launch'&&(input.environment==='prod'||input.application==='atlas')){
+        const row=(name,ref)=>({...offer,name,ref,title:'新建部署 · '+name});
+        return reply({items:[row('preview','p1'),row('beta','p2')]});
+      }
+      if(intent==='switch_source'&&input.application==='atlas')return reply({items:[{intent,
+        application:'atlas',ref:'s1',source:'mirror-feed',previous_source:'east-feed',manifest:'deploy/web.json',title:'切换至 mirror-feed'}]});
+      if(intent==='reuse'&&input.deployment==='d2')return reply({items:[{
+        intent,application:'atlas',environment:'prod',name:'web-canary',deployment:'d2',revision:'r6',
+        ref:'b1',release_id:'release-8d4c3a',title:'复用成品',used_by:[{name:'web-main',environment:'prod'}]}]});
+    }
+    if(action==='preview'){
+      previews.push(input);
+      if(input.ref==='p1'&&!input.bindings)return reply({state:'blocked',code:'binding_required',
+        dependency:'db',candidates:[{mode:'external',ref:'primary'},{mode:'shared',ref:'secondary'}]});
+      if(input.ref==='p2'&&input.revision==='r6')return reply({state:'blocked',code:'stale_option'});
+      if(input.ref==='p2'&&input.revision==='r7')return reply({state:'blocked',code:'missing_resource',
+        dependency:'index',missing:['full-text'],supply_options:[{application:'search',environment:'prod',
+          name:'search-a',ref:'supply',capabilities:['full-text'],source:'index-feed',revision:'v2'}]});
+      if(input.ref==='p2')return reply({application:'atlas',state:'ready',approval:'approved',plan_ref:'plan-beta',
+        assembly:[{...dbBinding,allocation:'atlas-beta-db',dependency:'db',action:'allocate',provider_name:'pg-main'}]});
+      return reply({application:'atlas',state:'ready',approval:'approved',plan_ref:'plan-'+input.ref});
+    }
+    if(action==='apply'){
+      applied.push(input);
+      return reply({application:'atlas',deployment:'d2',action:'deploy',operation_id:'op1',status:'succeeded'});
+    }
+    errors.push('unexpected action '+action);return route.abort();
+  });
+  const el=id=>page.locator('#'+id);
+  const click=async name=>page.getByRole('button',{name,exact:true}).click();
+  const close=async id=>{await el(id).locator('.close').click();await el(id).waitFor({state:'hidden'})};
+  const preview=async expected=>{
+    await el('preview').click();await page.locator('#confirm:enabled').waitFor();
+    assert.deepEqual(previews.at(-1),expected);
+  };
+  await page.goto(origin);
+  await el('list').getByText('web-main').waitFor();
+  assert.equal(await el('appCount').innerText(),'2');
+  assert.equal(await el('envCount').innerText(),'2');
+  assert.deepEqual(await el('menu').locator('[data-page]').evaluateAll(rows=>rows.map(r=>r.dataset.page)),['project','environment']);
+  assert.ok(await el('envSelect').isHidden());
+  const group=el('list').locator('.app-group').filter({hasText:'atlas'});
+  assert.equal(await group.locator('.runtime-line').count(),3);
+  assert.deepEqual(await group.locator('.version').allTextContents(),['r6','r5','r6']);
+  assert.equal(await group.locator('a').count(),1);
+  assert.equal(await group.locator('a').getAttribute('href'),'https://atlas.example.com/');
+  await page.setViewportSize({width:390,height:844});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.ok(await group.locator('.version').first().isVisible());
+  await page.setViewportSize({width:1280,height:800});
+  await el('list').getByText('qa',{exact:true}).click();
+  await el('details').getByText(/部署在 test/).waitFor();
+  const qa=JSON.parse(await el('result').textContent());
+  await close('drawer');
+  await click('环境');
+  assert.equal(await el('listTitle').innerText(),'已部署应用');
+  assert.equal(await el('list').locator('.service-name').count(),3);
+  assert.equal(await el('list').getByText('qa').count(),0);
+  await el('environmentTabs').getByText('资源与配置').click();
+  const pg=el('list').locator('.provider').filter({hasText:'PostgreSQL'});
+  await pg.getByText('已用 1 / 4',{exact:false}).waitFor();
+  assert.equal(await pg.locator('.allocation').count(),1);
+  assert.match(await pg.innerText(),/atlas-db/);
+  await pg.getByText('atlas / web-main').click();
+  await el('details').getByText('已绑定资源').waitFor();
+  assert.match(await el('details').innerText(),/atlas-db/);
+  await el('details').getByText('postgres / pg-main').click();
+  await el('details').getByText('使用此部署的应用').waitFor();
+  assert.equal(await el('summary').innerText(),'pg-main');
+  await close('drawer');
+  await el('envSelect').selectOption('test');
+  await el('list').getByText('当前环境没有可见的资源。').waitFor();
+  assert.equal(await el('list').locator('.provider').count(),0);
+  await el('environmentTabs').getByText('已部署应用').click();
+  await el('envSelect').selectOption('test');
+  await el('list').getByText('qa',{exact:true}).click();
+  await el('details').getByText(/部署在 test/).waitFor();
+  assert.deepEqual(JSON.parse(await el('result').textContent()),qa);
+  await close('drawer');
+  await el('envSelect').selectOption('prod');
+  await el('tasks').getByText('新建部署').click();
+  await el('fields').getByText('新建部署 · beta').waitFor();
+  assert.ok(await el('preview').isDisabled());
+  await el('fields').getByText('新建部署 · beta').click();
+  await preview({ref:'p2'});
+  assert.match(await el('planView').innerText(),/自动分配/);
+  assert.match(await el('planView').innerText(),/pg-main/);
+  assert.match(await el('planView').innerText(),/atlas-beta-db/);
+  await el('revise').click();
+  await el('fields').locator('[name=revision]').selectOption('r7');
+  await el('preview').click();
+  await el('planView').getByText('search / prod / search-a').waitFor();
+  assert.match(await el('planView').innerText(),/index-feed · v2 · full-text/);
+  assert.ok(await el('confirm').isDisabled());
+  assert.equal(applied.length,0);
+  await el('fields').locator('[name=revision]').selectOption('r6');
+  await el('preview').click();
+  await el('planView').getByText('重新选择',{exact:true}).click();
+  assert.deepEqual(previews.at(-1),{ref:'p2',revision:'r6'});
+  await el('fields').getByText('新建部署 · preview').click();
+  assert.ok(await el('confirm').isDisabled());
+  await el('preview').click();
+  const db=el('fields').locator('[data-dependency="db"]');
+  await db.waitFor();assert.equal(await db.inputValue(),'');
+  await db.selectOption({index:2});
+  await preview({ref:'p1',bindings:{db:{mode:'shared',ref:'secondary'}}});
+  assert.match(await el('planView').innerText(),/db → secondary/);
+  await close('editor');
+  await el('envSelect').selectOption('test');
+  await click('应用');
+  await el('list').getByText('atlas',{exact:true}).click();
+  await el('details').getByText('qa',{exact:true}).waitFor();
+  await el('change').click();
+  await el('fields').getByText('新建部署 · beta').waitFor();
+  assert.deepEqual(options.at(-1),{application:'atlas',intent:'launch',limit:30});
+  await close('editor');
+  await click('更换来源');
+  await preview({ref:'s1'});
+  assert.match(await el('planView').innerText(),/east-feed → mirror-feed/);
+  assert.match(await el('planView').innerText(),/deploy\/web.json/);
+  await close('editor');
+  await el('details').getByText('web-canary').click();
+  await el('updates').click();
+  await el('details').getByText('east-feed → mirror-feed').waitFor();
+  assert.match(await el('details').innerText(),/d1 → d2/);
+  await el('status').click();
+  await el('details').getByText('复用已有版本').click();
+  await el('fields').getByText('使用中 · prod / web-main').waitFor();
+  await preview({ref:'b1'});
+  assert.match(await el('planView').innerText(),/release-8d4c3a/);
+  assert.equal(applied.length,0);
+  await el('confirm').click();
+  await el('record').getByText('已完成').waitFor();
+  assert.deepEqual(applied,[{plan_ref:'plan-b1',confirm:true}]);
+  assert.deepEqual(errors,[]);
+}
+
 (async () => {
   const scenario = process.argv[2];
   const viewport = scenario === 'github' ? {width: 390, height: 844} : {width: 1280, height: 800};
   const browser = await chromium.launch({headless: true, executablePath: process.env.LOOM_BROWSER_EXECUTABLE});
   try {
-    await run(await browser.newPage({viewport}), scenario);
+    const page=await browser.newPage({viewport});
+    if(scenario==='offers')await offers(page);
+    else await run(page,scenario);
   } finally {
     await browser.close();
   }

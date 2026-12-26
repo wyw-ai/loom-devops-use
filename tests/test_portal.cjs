@@ -16,7 +16,7 @@ async function run(page) {
   page.on('request', request => {
     if (request.method() !== 'POST') return;
     const data = request.postDataJSON();
-    if (data.action === 'publish') mutations.push(data.input);
+    if (data.action === 'apply') mutations.push(data.input);
   });
   async function action(key, perform, status = 200) {
     const pending = page.waitForResponse(r => r.url() === origin + '/v1/call' &&
@@ -47,7 +47,8 @@ async function run(page) {
   }
   async function resourceList(kind) {
     await navigation();
-    await el('menu').locator(`[data-page="${kind}"]`).click();
+    await el('menu').locator(kind === 'project' ? '[data-page="project"]' : '[data-page="environment"]').click();
+    if(kind==='environment')await el('environmentTabs').locator('[data-page="environment"]').click();
     await el('search').locator('input').waitFor();
   }
   async function select(name) {
@@ -58,9 +59,10 @@ async function run(page) {
   async function editPublish() {
     await el('change').click();
     await el('editor').waitFor();
-    assert.equal(await el('action').inputValue(), 'publish');
+    assert.equal(await el('action').inputValue(), 'apply');
     assert.ok(!await el('args').isVisible());
-    assert.equal(JSON.parse(await el('args').inputValue()).deployment, deployment);
+    await el('fields').locator('[name=candidate]:checked').waitFor();
+    assert.ok(!(await el('fields').innerText()).includes(deployment));
     const versions=el('fields').locator('select[name="revision"]');
     assert.equal(await versions.inputValue(),'two');
     assert.ok(await el('confirm').isHidden());
@@ -78,13 +80,14 @@ async function run(page) {
     assert.deepEqual(data.items.map(x => x.kind), ['project', 'environment', 'deployment']);
     assert.equal(data.items[1].environment, 'team');
     await el('list').getByText('primary').waitFor();
-    assert.equal(await el('list').locator('button').count(), 1);
+    assert.equal(await el('list').locator('.app-name').count(), 1);
+    assert.equal(await el('list').locator('.runtime-name').count(), 1);
     assert.doesNotMatch(await el('list').innerText(), /other/);
     if (actor === 'operator') {
-      await el('tasks').getByText('上线新服务').click();
-      await el('fields').getByText(/没有.*空闲服务名/).waitFor();
+      await el('tasks').getByText('新建部署').click();
+      await el('fields').locator('.guidance').waitFor();
       assert.ok(await el('preview').isDisabled());
-      await el('fields').getByText('更新已有服务').click();
+      await el('fields').getByText('更新部署').click();
       await el('taskBody').getByText('primary').click();
       await el('fields').locator('[name=revision]').waitFor();
       assert.equal(await el('fields').locator('[name=revision]').inputValue(),'two');
@@ -92,14 +95,14 @@ async function run(page) {
       await closeDialog('drawer');
       await navigation();
       await el('how').click();
-      await el('taskBody').getByText(/例如项目 demo/).waitFor();
+      await el('taskBody').getByText(/例如应用 demo/).waitFor();
       await closeDialog('picker');
     }
     await resourceList('project');
     await el('list').getByText('demo').waitFor();
     assert.doesNotMatch(await el('list').innerText(), /other/);
     await resourceList('environment');
-    await el('list').getByText('team').waitFor();
+    await el('list').getByText('team',{exact:true}).waitFor();
     assert.doesNotMatch(await el('list').innerText(), /other/);
     await resourceList('deployment');
     await select('primary');
@@ -107,7 +110,7 @@ async function run(page) {
     await editPublish();
   }
   async function preview() {
-    const p = await action('preflight', () => el('preview').click());
+    const p = await action('preview', () => el('preview').click());
     await shown('state', p.state, '#planView pre');
     if (p.plan_ref) await shown('plan_ref', p.plan_ref, '#planView pre');
     return p;
@@ -135,6 +138,42 @@ async function run(page) {
   }
 
   await page.goto(origin);
+  if(process.argv[2]==='resources'){
+    await password.fill(credentials.operator);
+    await action('discover',()=>password.press('Enter'));
+    await el('list').getByText('reports',{exact:true}).click();
+    await el('change').click();
+    await el('fields').locator('[name=candidate]:checked').waitFor();
+    const plan=await preview();
+    assert.equal(plan.state,'ready');
+    assert.equal(plan.assembly[0].action,'allocate');
+    assert.equal(plan.assembly[0].provider,deployment);
+    await el('planView').getByText('自动分配').waitFor();
+    assert.match(await el('planView').innerText(),/primary/);
+    assert.equal(mutations.length,0);
+    const queued=await action('apply',()=>el('confirm').click());
+    await el('record').getByText('已完成',{exact:true}).waitFor({timeout:30000});
+    assert.deepEqual(mutations,[{plan_ref:plan.plan_ref,confirm:true}]);
+    await el('record').getByText('查看运行情况').click();
+    await el('details').getByText('已绑定资源').waitFor();
+    assert.equal(await el('summary').innerText(),'reports-web');
+    assert.doesNotMatch(await el('result').textContent(),/portal-adapter-private|credential_file/);
+    await closeDialog('drawer');
+    await resourceList('environment');
+    const provider=el('list').locator('.provider');
+    await provider.getByText('reports / reports-web').waitFor();
+    assert.match(await provider.innerText(),/已用 1 \/ 2/);
+    assert.match(await provider.innerText(),/使用中/);
+    await provider.getByText('demo / primary').click();
+    await el('details').getByText('使用此部署的应用').waitFor();
+    await el('details').getByText('reports / reports-web').click();
+    await el('details').getByText('已绑定资源').waitFor();
+    assert.equal(await el('summary').innerText(),'reports-web');
+    await logout();
+    assert.deepEqual(errors,[]);
+    process.stdout.write(queued.operation_id);
+    return;
+  }
   await connect(null);
   await connect('readonly');
   const denied = await preview();
@@ -151,7 +190,7 @@ async function run(page) {
   assert.ok(await el('confirm').isDisabled());
   // Checking the local acknowledgment cannot substitute for approval by the site.
   await el('ack').check();
-  const refusal = await action('publish', () => el('confirm').click(), 409);
+  const refusal = await action('apply', () => el('confirm').click(), 409);
   assert.equal(refusal.error, 'approval_required');
   await message.filter({hasText: '尚未收到站点批准'}).waitFor();
   assert.ok(await el('confirm').isDisabled());
@@ -189,7 +228,7 @@ async function run(page) {
   assert.notEqual(approved.plan_ref, initial.plan_ref);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.equal(mutations.length, 0);
-  const queued = await action('publish', () => el('confirm').click());
+  const queued = await action('apply', () => el('confirm').click());
   await el('editor').waitFor({state: 'hidden'});
   await shown('status', 'queued');
   assert.ok(await el('confirm').isDisabled());
@@ -207,10 +246,8 @@ async function run(page) {
   await action('status', () => el('status').click());
   await shown('version', 'two');
   await el('details').getByRole('button',{name:'回滚版本'}).click();
-  const choices=el('fields').locator('[name=release_id]');
-  await choices.locator('option').filter({hasText:'上一个版本'}).waitFor({state:'attached'});
-  assert.match(await choices.textContent(),/one/);
-  await choices.selectOption({index:1});
+  await el('fields').locator('[name=candidate]:checked').waitFor();
+  assert.match(await el('fields').innerText(),/one/);
   const rollback=await preview();
   assert.equal(rollback.state,'ready');
   await closeDialog('editor');

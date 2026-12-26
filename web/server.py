@@ -1,7 +1,7 @@
 """Loopback management API. OIC and operators use separate scoped site grants."""
 
+import socket
 import threading
-import time
 from contextlib import closing, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -70,6 +70,7 @@ class Handler(BaseHTTPRequestHandler):
             dict(
                 status="ok" if worker_state != "stopped" else "degraded",
                 release=self.server.release,
+                **({"instance": self.server.instance} if hasattr(self.server, "instance") else {}),
                 worker=worker_state,
                 pending=pending,
             ),
@@ -127,8 +128,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_result(503, dict(error="database_unavailable"))
 
 
+class ManagementServer(ThreadingHTTPServer):
+    # SO_REUSEADDR on Windows lets a second server bind an active listener.
+    # A launcher must fail at bind time, before advertising a different site.
+    allow_reuse_address = not hasattr(socket, "SO_EXCLUSIVEADDRUSE")
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def server_at(db, port):
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = ManagementServer(("127.0.0.1", port), Handler)
     server.reopen = db.reopen
     # The manager runs from <release>/manager; the release label is the parent.
     server.release = Path.cwd().resolve().parent.name
@@ -138,26 +150,37 @@ def server_at(db, port):
     return server
 
 
-def serve(db, port):
-    server = server_at(db, port)
+def serve(db, port, *, server=None, stopping=None, active=lambda: True, coordinate=None):
+    server = server or server_at(db, port)
+    done = threading.Event()
 
     # Keep one session for the worker. Web requests use at most four others.
     network_enabled = bool(db.base_site().get("network"))
     db.close()
 
     def background():
-        while True:
+        while not done.is_set():
             try:
                 with closing(server.reopen()) as worker:
-                    while True:
+                    worker.listen()
+                    while not done.is_set():
                         try:
-                            drain(worker)
-                            tick(worker)
-                            supervise(worker)
+                            if coordinate:
+                                if active():
+                                    coordinate(worker)
+                                worker.wait_for_work(timeout=.25)
+                                continue
+                            if active():
+                                drain(worker, active=active)
+                            if active() and not done.is_set():
+                                tick(worker, active=active)
+                            if active() and not done.is_set():
+                                supervise(worker)
                         except Refusal as e:
-                            if e.code != "executor_busy":
+                            if e.code not in ("executor_busy", "lease_lost"):
                                 raise
-                        server.signal.wait(2)
+                        if not server.signal.is_set() and not done.is_set():
+                            worker.wait_for_work()
                         server.signal.clear()
             except psycopg.Error:
                 # A lost connection also lost its execution lock. Resume only
@@ -171,16 +194,39 @@ def serve(db, port):
     print("DevOps listening on 127.0.0.1", server.server_port, flush=True)
 
     def public_probes():
-        while True:
+        while not done.is_set():
             try:
-                with closing(server.reopen()) as observer:
-                    routing.reconcile(observer)
+                if active():
+                    with closing(server.reopen()) as observer:
+                        if not coordinate or observer.db.execute(
+                            "SELECT 1 FROM loom_devops.coordinator WHERE site_id=%s "
+                            "AND instance=%s AND expires_at>clock_timestamp()",
+                            (observer.site_id, server.instance),
+                        ).fetchone():
+                            routing.reconcile(observer)
             except (psycopg.Error, Refusal, ValueError, KeyError, TypeError, OSError):
                 print("Public ingress observation unavailable, retrying", flush=True)
-            time.sleep(5)
+            done.wait(5)
 
     if network_enabled:
-        threading.Thread(
+        observer = threading.Thread(
             target=public_probes, daemon=True, name="ingress-observer"
-        ).start()
-    server.serve_forever()
+        )
+        observer.start()
+    if stopping is None:
+        server.serve_forever()
+        return
+
+    # A local launcher owns the database. Stop accepting work and wait for the
+    # executor's current transaction before allowing that database to exit.
+    server.timeout = 0.25
+    try:
+        while not stopping():
+            server.handle_request()
+    finally:
+        done.set()
+        server.signal.set()
+        server.server_close()
+        server.worker.join()
+        if network_enabled:
+            observer.join()
