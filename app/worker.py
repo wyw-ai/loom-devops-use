@@ -28,6 +28,51 @@ class LocalOnly(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def distribution_input(name, args):
+    """Choose a small first page when the caller has not requested a page size."""
+    if name in ("inspect","history") and args.get("view") == "distribution":
+        return {"limit": 4 if name == "inspect" else 5, **args}
+    if name == "options" and args.get("intent") == "distribute":
+        return {"limit": 6, **args}
+    return args
+
+
+def distribution_result(data):
+    """Keep approval, operation handles and package pins together in the tool result.
+
+    OI serializes JSON as both text and structuredContent. Repeating the same CI
+    provenance on every platform can move the entire result into a private Note.
+    Hoist only identical source fields. Keep distinct sources on their rows.
+    """
+    if not isinstance(data, dict) or not data.get("items"):
+        return data
+    if all(isinstance(row, dict) and row.get("action") == "distribute"
+           and row.get("operation_id") for row in data["items"]):
+        fields = ("operation_id", "registry", "kind", "application", "version", "commit",
+                  "status", "code", "created", "finished", "refresh_error", "platforms", "dependents")
+        return dict(data, items=[{k:row[k] for k in fields if k in row} for row in data["items"]],
+                    next="get_operation", hint="按 operation_id 读取这一批的制品、摘要、依赖和回执。")
+    if not (data.get("intent") == "distribute" or data.get("action") == "distribute"
+            or str(data.get("plan_ref", "")).startswith("dist-plan-")
+            or all(isinstance(row, dict) and row.get("registry") and
+                   row.get("kind") in ("app", "bundle") for row in data["items"])):
+        return data
+    result = {k:v for k,v in data.items() if k not in ("key","fingerprint")}
+    rows = [dict(item) for item in data["items"]]
+    result["items"] = rows
+    for row in rows:
+        row.pop("key",None)
+        row.pop("fingerprint",None)
+    if all("platform" in row for row in rows):
+        for field in ("publisher", "repository", "run_id", "builder", "builder_repository"):
+            value = rows[0].get(field)
+            if value is not None and result.get(field, value) == value and all(r.get(field)==value for r in rows):
+                result[field] = value
+                for row in rows:
+                    del row[field]
+    return result
+
+
 def invoke(config, frame):
     ctx = frame["context"]
     ref = ctx["instance_ref"]
@@ -47,7 +92,7 @@ def invoke(config, frame):
     token = path.read_text(encoding="utf8").strip()
     body = dict(
         action="interaction." + name,
-        input=frame["input"],
+        input=distribution_input(name, frame["input"]),
         request_id=ctx.get("idempotency_key") or frame["call_id"],
     )
     url = "http://127.0.0.1:%d/v1/call" % int(config["port"])
@@ -62,7 +107,7 @@ def invoke(config, frame):
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}), LocalOnly)
     try:
         with client.open(request, timeout=120 if name == "preview" else 25) as r:
-            return json.load(r)
+            return distribution_result(json.load(r))
     except urllib.error.HTTPError as e:
         detail = json.load(e)
         code = detail.get("error", "request_rejected")

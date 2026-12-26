@@ -58,3 +58,54 @@ class WorkerFrames(unittest.TestCase):
         self.assertEqual(ready["result_formats"], ["json"])
         self.assertEqual(result["type"], "result")
         self.assertEqual(result["result"], {"ok": True})
+
+
+class DistributionResults(unittest.TestCase):
+    @staticmethod
+    def envelope(data):
+        encode = lambda x: json.dumps(x, ensure_ascii=False, separators=(",", ":"))
+        return len(encode(dict(_meta=dict(call_id="call_"+"a"*32),isError=False,
+                               content=[dict(type="text",text=encode(data))],structuredContent=data)).encode())
+
+    def test_confirmation_and_pins_fit_without_note_access(self):
+        meta = dict(publisher="example",repository="https://github.com/example/sample",
+                    builder="a"*40,builder_repository="example/build",run_id=12345678901)
+        items=[]
+        for platform in ("windows","linux"):
+            base=dict(meta,arch="amd64",platform=platform,commit="b"*40,version="2026.1226.1010",
+                      previous="2026.1226.1009",status="succeeded")
+            items.append(dict(base,application="editor",kind="app",sha256="c"*64))
+            items.append(dict(base,application="office",kind="bundle",sha256="d"*64,
+                              derived_from="e"*64,trigger_sha256="c"*64,
+                              packages=[dict(publisher="example",name=name,version="2026.1226.1010",
+                                             sha256="c"*64) for name in ["editor","format","tools","reader"]]))
+        op=dict(registry="test",application="editor",version="2026.1226.1010",action="distribute",
+                status="succeeded",operation_id="dist-op-"+"a"*32,plan_ref="dist-plan-"+"b"*32,
+                items=items,commit="b"*40,platforms=["linux","windows"],dependents=["office"],
+                repository=meta["repository"],key="1"*64,fingerprint="2"*64,
+                created=1800000000000,finished=1800000000010,hint="请回查发行版本和依赖。",next="inspect")
+        self.assertGreater(self.envelope(op),8192)
+        result=worker.distribution_result(op)
+        self.assertLess(self.envelope(result),8192)
+        for key in ("operation_id","plan_ref","commit","status"):
+            self.assertEqual(result[key],op[key])
+        for original,short in zip(items,result["items"]):
+            self.assertEqual(dict(short,**{k:result[k] for k in meta}),original)
+        items[-1]["repository"]="https://github.com/example/another"
+        mixed=worker.distribution_result(op)
+        self.assertEqual(mixed["items"][-1]["repository"],items[-1]["repository"])
+        unrelated=dict(plan_ref="plan-123",items=items)
+        self.assertIs(worker.distribution_result(unrelated),unrelated)
+
+    def test_history_points_to_receipts_and_keeps_cursor(self):
+        row=dict(action="distribute", application="editor", operation_id="dist-op-1",
+                 items=[dict(packages=["details"*2000])], status="succeeded", platforms=["linux"])
+        history=worker.distribution_result(dict(items=[row],cursor="5"))
+        self.assertEqual(history["cursor"], "5")
+        self.assertEqual(history["items"][0]["operation_id"], "dist-op-1")
+        self.assertNotIn("items",history["items"][0])
+        self.assertEqual(history["next"],"get_operation")
+        args=dict(view="distribution",cursor="5")
+        self.assertEqual(worker.distribution_input("history",args),dict(args,limit=5))
+        self.assertEqual(worker.distribution_input("history",dict(args,limit=1)),dict(args,limit=1))
+        self.assertEqual(worker.distribution_input("inspect",{}),{})
