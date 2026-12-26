@@ -53,6 +53,8 @@ def obsolete(db, dep):
 
 def proposal(db, site, grant, action, args, *, project_record=None):
     grant.check("preflight", args)
+    from manager.sources import restrict
+    restrict(grant,action,args,site,db)
     members = active(db)
     existing = args.get("deployment")
     dep = members.get(existing)

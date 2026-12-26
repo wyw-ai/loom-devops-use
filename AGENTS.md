@@ -20,6 +20,12 @@
 
 获得唯一获准目标后，按 `preview → apply → get_operation → inspect` 核对操作结果。PowerShell 可用 `'{"intent":"launch"}' | python start.py call options -` 传入 JSON。访问地址只从已核验的入口或已公开的应用信息取，缺少时说明需要确认的入口。
 
+## 检查并更新已有部署
+
+先用 `inspect(deployment=…,updates=true)` 核对运行出处、更新来源和候选。只要求检查时到此为止。旧包没有证据时说明未核验。未绑定、仅手工登记、检查失败或仓库分歧时按[状态说明](docs/spec/reference/actions.md#updates)处理，不把已登记版本当成上游最新版。
+
+用户要求更新且有可用候选时，用 `options(intent="update",deployment=…)` 核对来源、原 Release 和目标。用本次 `ref` 和检查所得的 `revision`（取 `candidate`）预览，确认获准后再提交。若候选变化，重新检查。跟进原操作并核验版本、出处和健康。回滚选择 `rollback` 候选中的原 Release。管理器自更新同样处理，CI 收件不代表上线。
+
 ## 关联公网节点与环境
 
 先查 `inspect(view="network")`。调整线路用 `options(intent="line_bind")`，按返回的节点、环境和可选方式预览。新关联默认用 WireGuard，沿用已有线路时省略 `transport`。只开放 TCP 的站点可显式选择 FRP TCP 或 FRP WebSocket。私网直连仅限已登记的环境。首次用 Compose 启动 WireGuard 时，按[回源方式与端口](docs/edge-setup.md#transport)选对应的覆盖文件。

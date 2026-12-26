@@ -2,7 +2,8 @@
 // Network objects are shared. All changes go through the same authorized offers,
 // preview and operation receipts as an OI caller. Nothing here is inferred live.
 const netActions={
-  edge_add:'添加公网节点',edge_reset:'重置节点身份',edge_remove:'删除公网节点',line_unbind:'解除线路关联',
+  gateway_attach:'关联已有网关',gateway_detach:'解除网关关联',gateway_adopt:'接管配置',gateway_release:'归还配置',
+  edge_add:'安装网关',edge_reset:'重置节点身份',edge_remove:'删除公网节点',line_unbind:'解除线路关联',
   zone_remove:'移除根域名',record_remove:'移除解析记录',zone_add:'添加根域名',record_set:'配置解析记录',
   line_bind:'关联回源线路',route_set:'配置访问入口',route_remove:'移除入口',app_edit:'编辑基本信息',
   github_register:'登记 GitHub 应用',replica:'操作运行副本',register:'登记应用'
@@ -39,7 +40,7 @@ function lineHint(l){
 function statusBadge(status){
   const labels={awaiting_install:'等待安装',syncing:'同步中',pending_line:'等待回源',pending_backend:'等待后端',
     pending_dns:'等待 DNS',dns_error:'DNS 异常',not_observed:'暂无观测',online:'在线',ready:'已就绪',connected:'已连接',verified:'已核验',healthy:'健康',
-    active:'已启用',registered:'已登记',invited:'待安装',unbound:'待绑定',pending:'待验证',unknown:'未报告',
+    drift:'配置已变化',active:'已启用',registered:'已登记',invited:'待安装',unbound:'待绑定',pending:'待验证',unknown:'未报告',
     unavailable:'不可用',failed:'失败',offline:'离线',expired:'已过期',drained:'已摘流',waiting:'等待接入',
     bound:'已绑定',provisioning:'接入中',disabled:'停用',external:'外部维护',configured:'已配置',...states};
   const tone=['online','ready','connected','verified','healthy','running','active'].includes(status)?'ok':
@@ -57,7 +58,7 @@ const canNet=intent=>networkState?.intents.includes(intent);
 async function readNetwork(v){
   const state=await siteCall('inspect',{view:'network'});
   if(v!==revision)throw stale;
-  networkState={edges:[],zones:[],routes:[],lines:[],intents:[],...state};
+  networkState={gateways:[],available_gateways:[],edges:[],zones:[],routes:[],lines:[],intents:[],...state};
   return networkState;
 }
 function edgeLinks(ids=[]){
@@ -103,6 +104,10 @@ function lineTable(lines,byEnv=false){
 }
 function environmentNetwork(key){
   const lines=networkState.lines.filter(l=>l.environment===key),routes=visibleRoutes().filter(r=>r.environment===key);
+  const resources=networkState.gateways.filter(g=>g.environments?.includes(key));
+  if(resources.length)appendOverview(viewCard('关联网关',inventoryTable(['网关 / 主机','用途','托管','状态',''],
+    resources.map(g=>[itemName(g.gateway,g.host,svg('machines','directory-art'),()=>showPage('edge',g.gateway)),
+      gatewayRoles(g),gatewayOwnerSummary(g),statusBadge(g.status),svg('right')]))));
   appendOverview(viewCard('回源线路',lineTable(lines,true)),viewCard('应用入口',networkRoutes(routes)));
   $('listTitle').textContent='运行目标与访问路径';
 }
@@ -137,23 +142,155 @@ function showZones(key){
   const rs=routes.filter(r=>zoneMatches(r,z.zone));$('count').textContent=rs.length;
   $('list').append(networkRoutes(rs));
 }
-function showEdges(key,v){
-  const {edges,lines}=networkState,routes=visibleRoutes();
-  if(!key){
-    heading('公网节点管理','每个公网节点可连接多个环境，按环境选择回源方式。','已登记的公网节点');
-    pageButton('添加公网节点',canNet('edge_add')?()=>networkEditor('edge_add'):null);
-    setList(edges.map(e=>{
-      const links=primaryLines(lines.filter(l=>l.edge===e.edge));
-      return [itemName(e.edge,e.address,svg('machines','directory-art'),()=>showPage('edge',e.edge)),
-        uniqueValues(links,lineName).join('、')||'未关联',links.length,
-        routes.filter(r=>onEdge(r,e.edge)).length,formatTime(e.last_seen),statusBadge(e.status),svg('right')];
-    }),['节点 / 地址','连接方式','关联环境','业务入口','最近心跳','状态',''],'尚未接入公网节点。','directory');
-    return;
+// Gateways are joined by the site-assigned identity. No inference from IP,
+// label or Host. Supplied roles may coexist. Only public edges are DNS targets.
+const gatewaySections={overview:'概览',resources:'配置与归属',history:'变更历史'};
+const gatewayKinds={listener:'监听',route:'路由',upstream:'上游',endpoint:'转发目标',policy:'安全策略',certificate:'证书',link:'线路'};
+const gatewayIntents={discover:'首次盘点',adopt:'接管配置',release:'归还配置',upsert:'更新配置',rollback:'回滚',delete:'删除配置'};
+const gatewayKey=r=>r.kind+'/'+r.id;
+const gatewayKind=r=>Object.hasOwn(gatewayKinds,r.kind)?gatewayKinds[r.kind]:r.kind;
+const assignedGateway=id=>networkState.gateways.find(g=>g.gateway===id);
+const availableGateway=id=>networkState.available_gateways.find(g=>g.gateway===id);
+const gatewayRoles=g=>g.roles?.length?g.roles.map(r=>r==='public'?'公网入口':r==='environment'?'环境网关':r).join(' / '):'独立使用';
+const gatewayTime=t=>formatTime(typeof t==='number'&&t<1e11?t*1000:t);
+function gatewayOwnerSummary(g){
+  if(g.status==='offline')return '归属待核对';
+  const total=g.resource_count??g.resources?.length;
+  if(total==null)return '已关联';
+  const n=g.managed_count??g.releasable?.length??0;
+  return n?'本站托管 '+n+' / '+total+' 项':'仅关联';
+}
+function resourceOwner(g,r){
+  const key=gatewayKey(r);
+  const name=g.releasable?.includes(key)?'本站托管':r.owner==='local'?'本机管理':
+    r.owner==='external'?'外部维护':r.owner||'未分配';
+  return name+(r.protected?' · 受保护':'')+(g.drift?.includes(key)?' · 已变化':'');
+}
+// The page intentionally renders only public fields. Do not show raw specs,
+// connection secrets, private certificate material or host configuration paths.
+function resourceSummary(r){
+  const s=r.spec||{};
+  const parts=[s.protocol?.toUpperCase?.(),s.host,s.port,s.path,
+    s.mode==='on_demand_tls'?'按需签发 TLS 证书':s.mode,
+    s.transport?transportName(s.transport):'',s.peer];
+  if(Array.isArray(s.members))parts.push(...s.members);
+  const summary=parts.filter(v=>['string','number'].includes(typeof v)&&v!=='').join(' · ');
+  return [summary,typeof s.upstream==='string'?s.upstream:''].filter(Boolean).join(' → ');
+}
+function gatewayRestriction(g){
+  if(g.status==='offline')return '网关离线。重新连接后请刷新，再核对配置。';
+  if(g.status==='drift')return '现场配置已经变化。请重新核对归属和配置版本。';
+  if(!g.editable)return '当前仅可查看。变更归属需要网关管理授权。';
+  return '';
+}
+function attachPicker(){
+  const body=picker('关联已有网关','选择已安装 edge-use 的主机，核对现场配置后再决定哪些交给本站管理。');
+  const choices=networkState.available_gateways;
+  if(!choices.length)body.append(node('div','empty',svg('machines','art'),node('h3','','暂无可关联的网关'),
+    node('p','','请在目标主机的 OIC 上安装 edge-use，向本站授予访问权限，再刷新列表。已关联的网关不会重复出现。')));
+  for(const g of choices){
+    const note=gatewayRestriction(g);
+    const b=button(node('span','grow',node('b','',g.gateway),
+      node('small','',[g.host,gatewayRoles(g),note||'可接管 '+(g.adoptable?.length||0)+' 项'].filter(Boolean).join(' · '))),
+      ()=>networkEditor('gateway_attach',g),'gateway-candidate');
+    b.prepend(svg('machines','directory-art'));
+    b.disabled=!!note;
+    b.append(statusBadge(g.status),svg('right'));
+    body.append(b);
   }
-  const e=edgeFor(key);
-  if(!e)return showPage('edge');
-  heading(key,e.address+' · '+(e.external?'站点维护 · 只读':e.identity?'节点已绑定':'等待本机安装后回调'),'已使用监听与路由');
-  pageButton('关联环境',!e.external&&canNet('line_bind')?()=>networkEditor('line_bind',e):null);
+}
+function gatewayList(){
+  const {edges,lines,gateways}=networkState,routes=visibleRoutes();
+  const keys=Array.from(new Set([...gateways.map(g=>g.gateway),...edges.map(e=>e.edge)]));
+  heading('网关管理','查看公网入口、环境网关和独立网关的线路与配置归属。','已接入的网关');
+  pageButton('安装网关',canNet('edge_add')?()=>networkEditor('edge_add'):null);
+  const attach=$('linkGateway');
+  attach.hidden=!canNet('gateway_attach');
+  attach.onclick=attach.hidden?null:safe(attachPicker);
+  setList(keys.map(key=>{
+    const g=assignedGateway(key),e=edgeFor(key),links=primaryLines(lines.filter(l=>l.edge===key));
+    const envs=[...new Set([...(g?.environments||[]),...links.map(l=>l.environment)])];
+    const last=g?.last_seen||e?.last_seen;
+    const note=g?gatewayOwnerSummary(g):e.external?'站点维护':'本站管理';
+    const access=routes.filter(r=>onEdge(r,key));
+    const entryCount=g?.editable?g.resources?.filter(r=>r.kind==='route').length:null;
+    const modes=uniqueValues(links,lineName);
+    return [itemName(key,uniqueValues([g?.host,e?.address],x=>x).join(' · '),svg('machines','directory-art'),()=>showPage('edge',key)),
+      node('div','',g?gatewayRoles(g):'公网入口',node('small','',note)),
+      node('div','',envs.join('、')||'未关联',modes.length?node('small','',modes.join('、')):null),
+      entryCount??(e?access.length:'—'),
+      node('div','',statusBadge(g?.status||e?.status),last?node('small','',gatewayTime(last)):null),svg('right')];
+  }),['网关 / 主机','用途 / 归属','关联环境 / 回源','路由','状态 / 最近心跳',''],'尚未接入网关。','directory');
+}
+function gatewayResources(g){
+  const rows=g.resources||[];
+  $('listTitle').textContent='配置与归属';
+  if(!rows?.length&&gatewayRestriction(g))return empty(gatewayRestriction(g));
+  const controls=stepsBar();
+  if(g.editable&&canNet('gateway_release')&&g.releasable?.length)
+    controls.append(button('归还配置',()=>networkEditor('gateway_release',g),'normal','branch'));
+  if(!gatewayRestriction(g)&&canNet('gateway_adopt')&&g.adoptable?.length)
+    controls.append(button('接管配置',()=>networkEditor('gateway_adopt',g),'primary','plus'));
+  const filter=node('select');filter.setAttribute('aria-label','筛选配置类型');
+  const kinds=uniqueValues(rows,r=>r.kind);
+  options(filter,[['','全部类型'],...kinds.map(k=>[k,gatewayKind({kind:k})])]);
+  const bar=stepsBar(kinds.length>1?filter:null,...controls.children);
+  bar.classList.add('gateway-filters');
+  const show=()=>{
+    const visible=rows.filter(r=>!filter.value||r.kind===filter.value);
+    setList(visible.map(r=>[node('b','',r.id),gatewayKind(r),resourceSummary(r)||'—',
+      node('span','gateway-owner',r.protected?svg('shield'):null,resourceOwner(g,r))]),
+      ['配置项','类型','当前配置','管理归属'],'暂无可查看的配置。');
+    if(bar.childElementCount)$('list').prepend(bar);
+    if(g.status==='drift')$('list').prepend(node('div','gateway-note',gatewayRestriction(g)));
+  };
+  filter.onchange=show;
+  show();
+}
+function gatewayHistory(g){
+  $('listTitle').textContent='变更历史';
+  const rows=(g.history||[]).slice().sort((a,b)=>b.revision-a.revision);
+  setList(rows.map(h=>[h.revision??'—',netActions[h.intent]||gatewayIntents[h.intent]||h.intent||'—',
+    h.changed?.join('、')||'—',h.owner||'—',gatewayTime(h.at||h.timestamp),
+    h.operation_id?stepsBar(node('code','',h.operation_id.length>12?h.operation_id.slice(0,12)+'…':h.operation_id),copy(h.operation_id)):'—']),
+    ['配置版本','操作','变更范围','执行方','时间','操作编号'],gatewayRestriction(g)||'暂无可查看的变更记录。');
+}
+function gatewayOverview(g,e){
+  const note=gatewayRestriction(g);
+  const tools=stepsBar(statusBadge(g.status));
+  if(g.editable&&canNet('gateway_detach'))tools.append(button('解除网关关联',()=>networkEditor('gateway_detach',g),'text danger'));
+  const item=(label,value)=>node('div','',node('small','',label),node('div','',value));
+  const roles=node('div','gateway-summary',
+    item('用途',gatewayRoles(g)),e?.address?item('公网地址',e.address):item('所在主机',g.host||'未报告'),
+    item('关联环境',g.environments?.length?stepsBar(...g.environments.map(envLink)):'暂无'),
+    item('配置版本',g.revision??'未报告'),item('配置归属',gatewayOwnerSummary(g)));
+  const summary=node('div','inventory',roles,note?node('p','guidance',note):null);
+  appendOverview(viewCard('网关概览',summary,tools));
+}
+function gatewayRoutes(g){
+  const rows=(g.resources||[]).filter(r=>r.kind==='route');
+  $('listTitle').textContent='网关路由';
+  setList(rows.map(r=>[r.id,resourceSummary(r)||'—',resourceOwner(g,r)]),
+    ['路由','当前配置','管理归属'],gatewayRestriction(g)||'暂无可查看的路由。');
+}
+
+function showEdges(key,v){
+  if(!key)return gatewayList();
+  const {lines}=networkState,routes=visibleRoutes();
+  const g=assignedGateway(key),e=edgeFor(key),candidate=availableGateway(key);
+  if(!e&&!g)return showPage('edge');
+  heading(key,g?['edge-use',g.host].filter(Boolean).join(' · '):
+    [e.address,e.external?'站点维护 · 只读':e.identity?'节点已绑定':'等待本机安装后回调'].filter(Boolean).join(' · '),'已使用监听与路由');
+  if(g){
+    setSections(gatewaySections);
+    if(locationView.section==='resources')return gatewayResources(g);
+    if(locationView.section==='history')return gatewayHistory(g);
+    gatewayOverview(g,e);
+    if(!e)return gatewayRoutes(g);
+  }
+  if(!g&&candidate&&canNet('gateway_attach')&&!gatewayRestriction(candidate))
+    pageButton('关联已有网关',()=>networkEditor('gateway_attach',candidate),'link');
+  else pageButton('关联环境',!e.external&&canNet('line_bind')?()=>networkEditor('line_bind',e):null);
   const tools=[];
   if(!e.identity&&!e.external&&networkState.can_issue_installer)tools.push(button('获取新安装命令',()=>showInstaller(e.edge),'normal','terminal'));
   const more=node('details','secondary');
@@ -166,11 +303,17 @@ function showEdges(key,v){
     more.append(node('summary','','更多操作'),used?node('p','guidance','删除前请先解除线路、路由和解析记录的关联。'):
       button('删除公网节点',()=>networkEditor('edge_remove',e),'text danger'));
   }
-  appendOverview(viewCard('接入状态',node('div','inventory',pairs({'公网地址':e.address,
-    '绑定身份':e.external?'由站点维护':e.identity?e.identity.slice(0,12)+'…':'尚未绑定','最近心跳':formatTime(e.last_seen)}),tools.length?stepsBar(...tools):null,more.childElementCount?more:null),statusBadge(e.status)),
-    viewCard('环境与回源线路',lineTable(lines.filter(l=>l.edge===key))));
-  const rs=routes.filter(r=>onEdge(r,key));$('count').textContent=rs.length;
-  $('list').append(networkRoutes(rs));
+  if(!g||!e.external)appendOverview(viewCard('接入状态',node('div','inventory',pairs({'公网地址':e.address,
+    '绑定身份':e.external?'由站点维护':e.identity?e.identity.slice(0,12)+'…':'尚未绑定','最近心跳':formatTime(e.last_seen)}),tools.length?stepsBar(...tools):null,more.childElementCount?more:null),statusBadge(e.status)));
+  const paths=lines.filter(l=>l.edge===key);
+  if(!g||paths.length||!e.external)appendOverview(viewCard('环境与回源线路',lineTable(paths)));
+  const rs=routes.filter(r=>onEdge(r,key));
+  if(g&&!rs.length)gatewayRoutes(g);
+  else{
+    $('listTitle').textContent='应用入口';
+    $('count').textContent=rs.length;
+    $('list').append(networkRoutes(rs));
+  }
   if(!e.identity&&!e.external){
     const refreshEdge=safe(async()=>{
       if(v!==revision)return;
@@ -375,7 +518,7 @@ function connectionFields(intent,s,offer,fields,field,fixed,watched){
     }else if(!s.edge){
       const list=networkState.edges.filter(e=>!e.external&&(!offer.edges||offer.edges.includes(e.edge))&&!edgeLines(e.edge,s.environment).length)
         .map(e=>[e.edge,e.edge+' · '+e.address]);
-      if(!list.length)throw Error('没有可新关联的节点。请先添加公网节点，或调整已有线路。');
+      if(!list.length)throw Error('没有可新关联的节点。请先安装公网入口网关，或调整已有线路。');
       select=field('edge','公网节点','',{list});
     }
   }
@@ -435,7 +578,50 @@ function connectionFields(intent,s,offer,fields,field,fixed,watched){
     if(!c.transport)throw Error('请选择可用的连接方式。');
   };
 }
+function gatewayFields(intent,g,offer){
+  const fields=$('fields'),releasing=intent==='gateway_release',attaching=intent==='gateway_attach';
+  if(offer.revision!=null&&offer.revision!==g.revision)
+    throw Error('网关版本已变化，请关闭此页并刷新，重新核对配置。');
+  if(g.editable&&['adoptable','releasable'].some(k=>offer[k]&&
+      (offer[k].length!==g[k]?.length||offer[k].some(value=>!g[k]?.includes(value)))))
+    throw Error('可管理的配置已经变化，请先刷新列表。');
+  fields.append(pairs({'网关':g.gateway,'主机':g.host,'用途':gatewayRoles(g),'配置版本':g.revision}));
+  if(intent==='gateway_detach'){
+    fields.append(node('p','guidance danger','当前转发规则会保留。依赖本站管理权的发布将受限，请核对要归还的配置。'),
+      pairs({'本站托管':g.releasable||[]}));
+    return ()=>({});
+  }
+  const allowed=new Set((releasing?g.releasable:g.adoptable)||[]);
+  const hint=node('div','gateway-total');
+  hint.setAttribute('aria-live','polite');
+  const grid=node('div','gateway-choices',hint),controls=[];
+  for(const r of g.resources||[]){
+    const ref=gatewayKey(r),control=node('input');
+    control.type='checkbox';control.name='resources';control.value=ref;
+    control.disabled=r.protected||!allowed.has(ref);
+    controls.push(control);
+    const label=node('span','grow',node('b','',gatewayKind(r)+' · '+r.id),
+      node('small','',[resourceSummary(r),resourceOwner(g,r)].filter(Boolean).join(' / ')));
+    grid.append(node('label','link-choice',control,label,control.disabled?svg('shield'):null));
+  }
+  const selected=()=>controls.filter(c=>c.checked&&!c.disabled).map(c=>c.value);
+  function update(){
+    const n=selected().length;
+    hint.textContent=n?(releasing?'将归还 ':'将接管 ')+n+' 项配置':attaching?'仅关联，保留现有归属':
+      '选择要'+(releasing?'归还':'接管')+'的配置';
+    $('preview').disabled=!attaching&&!n;
+  }
+  fields.append(grid);
+  fields.oninput=()=>{invalidate();update()};
+  update();
+  return ()=>{
+    const resources=selected();
+    if(!attaching&&!resources.length)throw Error('请至少选择一项配置。');
+    return {resources};
+  };
+}
 function fabricFields(intent,s,offer){
+  if(intent.startsWith('gateway_'))return gatewayFields(intent,s,offer);
   const fields=$('fields'),refs={},fixed={},watched=[];
   fields.replaceChildren();
   // All identifiers are either selected from the current inventory or supplied
@@ -490,7 +676,7 @@ function fabricFields(intent,s,offer){
     const choices=node('div','edge-choices',node('strong','',edit?'关联公网节点':'同时关联公网节点（可选）'));
     fields.append(choices);
     const boxes=edgeChoices().map(([id,title])=>[id,toggle('edges',title,s.record?.edges.includes(id),choices)]);
-    if(!boxes.length)choices.append(node('small','','请先在「公网节点管理」中添加节点。'));
+    if(!boxes.length)choices.append(node('small','','请先在「网关管理」中添加节点。'));
     const wildcard=!edit&&toggle('wildcard','同时设置一级泛解析（*.根域名）');
     if(wildcard)watched.push(()=>{wildcard.disabled=!boxes.some(([,el])=>el.checked)});
     readExtra=c=>{
@@ -576,7 +762,7 @@ async function networkEditor(intent,scope={}){
   if($('picker').open)$('picker').close();
   $('action').value='interaction.apply';
   $('changeTitle').textContent=intent==='line_bind'&&scope.environment&&scope.edge?'调整线路':netActions[intent];
-  $('changeScope').textContent=[scope.project,scope.zone,scope.edge,scope.environment,scope.deployment].filter(Boolean).join(' / ')||'本站';
+  $('changeScope').textContent=[scope.project,scope.zone,scope.gateway,scope.edge,scope.environment,scope.deployment].filter(Boolean).join(' / ')||'本站';
   $('purpose').textContent='正在获取当前可用选项…';
   $('advanced').hidden=$('publishField').hidden=$('preview').disabled=true;
   $('fields').hidden=false;$('fields').oninput=null;$('fields').replaceChildren();
@@ -585,21 +771,30 @@ async function networkEditor(intent,scope={}){
   const params={intent};
   if(intent==='app_edit')params.application=scope.project;
   if(scope.deployment)params.deployment=scope.deployment;
+  if(scope.gateway)params.query=scope.gateway;
   try{
-    const response=await siteCall('options',params);
-    if(id!==formVersion)return;
-    const offer=response.items.find(x=>(!params.deployment||x.deployment===params.deployment)&&
-      (!params.application||x.application===params.application));
-    if(!offer)throw Error(response.hint||'当前没有可用选项。请检查权限和站点配置。');
+    let offer,response;
+    do{
+      response=await siteCall('options',params);
+      if(id!==formVersion)return;
+      offer=response.items.find(x=>(!params.deployment||x.deployment===params.deployment)&&
+        (!params.application||x.application===params.application)&&(!scope.gateway||x.gateway===scope.gateway));
+      params.cursor=response.cursor;
+    }while(!offer&&params.cursor);
+    if(!offer)throw Error(response.hint||'当前没有可用选项。请刷新后检查权限和站点配置。');
     if(intent==='route_set'){
       offer.members=offer.members||[];
       if(id!==formVersion)return;
     }
     $('purpose').textContent=({
+      gateway_attach:'默认仅关联。要把部分配置交给本站维护，请勾选对应项。受保护项和未授权的配置保持原状。',
+      gateway_adopt:'选择交给本站维护的配置。受保护项和未授权的配置保持原状。',
+      gateway_release:'归还后当前转发规则会保留。依赖本站管理权的发布将受限，请确认后续由谁管理。',
+      gateway_detach:'解除关联不会卸载 edge-use。请先核对本站管理的配置。',
       edge_reset:'重置节点身份将影响所有经此节点访问的应用，请先确认业务已切换。',
       edge_remove:'删除需要节点无绑定身份且不存在使用中的记录、线路和路由。',
       line_unbind:'解除关联只影响指定的回源线路。',record_remove:'仅适用于没有路由引用的外部解析。',
-      zone_remove:'只有没有解析记录的区域可以移除。',edge_add:'登记后会显示一次性安装命令，需在这台公网主机运行。',
+      zone_remove:'只有没有解析记录的区域可以移除。',edge_add:'在新主机部署公网网关。登记后在目标主机执行一次性安装命令。已有 OIC 时，可在设备上安装并授权 edge-use，再从网关列表选择「关联已有网关」。',
       zone_add:'选择外部 DNS 时，请同时在域名服务商处设置解析。精确记录优先于泛解析。',
       record_set:'@ 表示根域名，* 表示一级泛解析。更改会影响该名称下的所有路径。',
       line_bind:'线路负责把公网节点收到的流量送到环境，同一环境中的应用可共用这条线路。',
@@ -612,7 +807,7 @@ async function networkEditor(intent,scope={}){
     })[intent];
     const collect=fabricFields(intent,scope,offer);
     networkDraft={intent,scope,offer,collect};
-    $('preview').disabled=false;
+    if(!intent.startsWith('gateway_')||intent==='gateway_detach')$('preview').disabled=false;
   }catch(e){
     if(e!==stale&&id===formVersion)$('purpose').textContent=errorText[e.message]||e.message;
   }
@@ -635,6 +830,16 @@ async function previewNetwork(id){
     for(const [k,v] of Object.entries(changes)){
       details[titles[k]||k]=k==='weights'?Object.entries(v).map(([id,w])=>id+' × '+w):
         k==='transport'?transportName(v):k==='policy'?policyLabels[v]:k==='wildcard'?v?'开启':'关闭':v;
+    }
+    if(intent.startsWith('gateway_')){
+      delete details.resources;
+      details['网关']=scope.gateway;
+      details['主机']=scope.host;
+      details['原配置版本']=scope.revision;
+      const affected=pre.effects?.resources||changes.resources;
+      if(affected)details['涉及配置']=affected.length?affected.map(r=>typeof r==='string'?r:gatewayKey(r)):
+        intent==='gateway_detach'?'仅解除关联，无需归还配置':'仅关联，不接管配置';
+      if(pre.effects?.traffic_changed!=null)details['业务流量']=pre.effects.traffic_changed?'流量将变化，请核对影响':'保持原样';
     }
     if(intent==='github_register'){
       details['提交']=pre.commit;details['构建方式']=buildKind(pre.kind);details['端口']=pre.port;
@@ -684,7 +889,8 @@ async function finishNetwork(accepted,p){
     install(index);
     if(['register','app_edit','github_register'].includes(intent))
       await showPage('project',o.project||changes.application||scope.project);
-    else if(intent==='edge_remove')await showPage('edge');
+    else if(intent==='edge_remove'||intent==='gateway_detach')await showPage('edge');
+    else if(intent.startsWith('gateway_'))await showPage('edge',scope.gateway,'resources');
     else if(intent==='zone_remove')await showPage('zone');
     else if(intent==='edge_add'||intent==='edge_reset'){
       await showPage('edge',changes.edge);
@@ -693,7 +899,7 @@ async function finishNetwork(accepted,p){
     }else if(intent==='zone_add')await showPage('zone',changes.zone);
     else await showPage(view.page,view.key,view.section,true);
   }
-  notice(o.revision?'配置已保存。等待生效后，刷新查看状态。':netActions[intent]+'已完成。');
+  notice(o.revision&&!intent.startsWith('gateway_')?'配置已保存。等待生效后，刷新查看状态。':netActions[intent]+'已完成。');
 }
 
 function planRoutes(pre,body){

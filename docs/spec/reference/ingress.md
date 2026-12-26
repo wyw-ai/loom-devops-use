@@ -219,3 +219,13 @@ zones:
 ```
 
 失败摘要给出阻塞层、稳定原因码、已生效范围、恢复结果和合法下一步。例如 `domain_conflict`、`ambiguous_endpoint`、`no_route_to_environment`、`missing_capability`、`stale_plan`。不向无权者泄露其他项目身份、内网地址、密钥或完整配置。
+
+<a id="gateway"></a>
+
+## 管理独立网关
+
+沿用八个动作。inspect(view="network") 中 gateways 是已关联实例，available_gateways 是可关联实例。按当前授权显示归属、角色、资源、历史与可选集合。既有 edges、线路与路由反映转发层的配置。环境网关可以没有公网地址。外部线路仍由原站点维护，不能从网关关联状态推断线路所有权。
+
+- options(intent="gateway_attach") 返回可关联实例。preview 传候选 ref 和 changes.resources 数组。空数组只关联，非空逐项预览接管范围。
+- gateway_adopt 追加指定范围，gateway_release 归还指定范围。资源键从 adoptable 或 releasable 原样取得，不能猜测或使用通配符。gateway_detach 传空对象，确认后归还本站接管的范围并解除关联。
+- 只执行已预览、获准且版本未变的计划。apply(plan_ref,confirm=true) 后以 get_operation 及重新 inspect 核对结果。不可用时区分控制失联、外部变更及真实业务异常。禁止自动解除、重建或覆盖外部配置。

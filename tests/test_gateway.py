@@ -387,6 +387,53 @@ class Activation(unittest.TestCase):
                         self.fail("the target still has an active connection")
                 self.assertEqual(self.active.read_bytes(), original)
 
+    def test_graceful_handoff_waits_out_retries_and_rechecks_member(self):
+        original = self.start_drain()
+        self.counts = [1]
+        for lingering in (True, False):
+            self.lingering = lingering
+            started = self.clock
+            with patch.object(gateway, "_docker_member", wraps=gateway._docker_member) as inspect:
+                with gateway.drain(self.config, "music-a:80", graceful_id=self.member_id):
+                    self.assertGreaterEqual(self.clock - started, gateway._RETRY_WINDOW)
+                    self.assertEqual(inspect.call_count, 2)
+                    self.assertNotIn(b"server music-a:80", self.active.read_bytes())
+                    self.assertEqual(self.sampled, 0)
+            self.assertEqual(self.active.read_bytes(), original)
+
+    def test_graceful_handoff_requires_new_accepting_and_all_old_retiring(self):
+        original = self.start_drain()
+        workers = gateway._docker_workers
+        def blocked(cid):
+            if self.signals == cutover:
+                return generation
+            return workers(cid)
+        for generation in (({"100", "200"}, set()), ({"100", "200"}, {"100", "200"})):
+            cutover = self.signals + 1
+            with patch.object(gateway, "_docker_workers", blocked):
+                with self.assertRaisesRegex(Refusal, "drain_timeout"):
+                    with gateway.drain(self.config, "music-a:80", graceful_id=self.member_id):
+                        self.fail("unproven worker cutover")
+            self.assertEqual(self.active.read_bytes(), original)
+
+    def test_graceful_handoff_requires_pinned_routed_docker_member(self):
+        original = self.start_drain()
+        for address, cid, code in (("music-c:80", self.member_id, "gateway_drift"),
+                                   ("music-a:80", "e" * 64, "replica_changed")):
+            with self.assertRaisesRegex(Refusal, code):
+                with gateway.drain(self.config, address, graceful_id=cid):
+                    self.fail("unproven route or initial identity")
+        self.assertEqual(self.signals, 1)
+        def delay(seconds):
+            self.clock += seconds
+            self.member_id = "e" * 64
+        with patch.object(gateway.time, "sleep", delay):
+            with self.assertRaisesRegex(Refusal, "replica_changed"):
+                with gateway.drain(self.config, "music-a:80", graceful_id=self.member_id):
+                    self.fail("the original identity was lost")
+        self.assertEqual(self.active.read_bytes(), original)
+        self.assertEqual(self.signals, 3)
+
     def test_waits_for_target_to_close_then_stabilize(self):
         self.start_drain()
         self.counts = [1] * 30 + [0]

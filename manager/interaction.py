@@ -18,6 +18,7 @@ EDITABLE = {
     "restore": "data backup_id destination",
 }
 HINT = {
+    "gateway_scope_required": "请先核对网关配置归属，未获委托的路由不能随发布修改。",
     "approval_required": "需要站点批准，不能自行确认。",
     "read_only": "当前身份只可预览，联系有相应变更权限的操作者。",
     "invalid_path": "检查来源内的清单路径，登记时可指定 manifest。",
@@ -83,6 +84,15 @@ def prepare(db, site, grant, args):
             result[k] = item[k]
     if "revision" in item:
         result["revision"] = inputs.get("revision", item["revision"])
+    if item.get("update_source") and result.get("revision"):
+        from manager import sources
+        src = site["sources"][item["source"]]
+        revision = result["revision"]
+        result["update_source"] = item["update_source"]
+        record = src["revisions"][revision]
+        proof = sources.origin(src, revision, record["digest"])
+        if proof:
+            result["candidate_origin"] = proof
     if item.get("readonly"):
         return dict(result, state="blocked", code="read_only")
     result.update(preview(db, site, grant, dict(action=action, input=inputs), registration=create))
@@ -103,6 +113,9 @@ def prepare(db, site, grant, args):
 def apply(db, actor, args):
     check("publish", args)
     ref = args["plan_ref"]
+    if ref.startswith("gw-"):
+        from manager import gateways
+        return gateways.apply(db, actor, args)
     if ref.startswith("ctl-"):
         from manager import surface
         return surface.apply(db, actor, args)
@@ -173,6 +186,17 @@ def interact(db, actor, action, args, request=None):
     require(action in TOOLS, "unknown_action")
     schema = TOOLS[action]["input_schema"]
     fields(args, " ".join(schema["required"]), " ".join(schema["properties"]))
+    from manager import gateways
+    if action == "options" and isinstance(args.get("intent"), str) and args["intent"] in gateways.TASKS:
+        return gateways.options(db, actor, args)
+    if action == "preview" and label(args["ref"]).startswith("gw-"):
+        try:
+            return gateways.preview(db, actor, args)
+        except Refusal as error:
+            if error.code == "denied":
+                raise
+            return dict(state="blocked", code=error.code, hint=gateways.HINT.get(error.code,
+                        "请核对授权、当前关联和资源范围。"))
     if action == "inspect" and args.get("view"):
         from manager import edge_control, units, surface
         with db.atomic():
@@ -187,7 +211,10 @@ def interact(db, actor, action, args, request=None):
             result["intents"] = [k for k in surface.FORM if grant.has("actions", surface._cap(k))
                                  and (k != "edge_reset" or result["can_issue_installer"])
                                  and (k in ("app_edit", "github_register", "replica") or site.get("edge_control"))]
-            return result
+        result.update(gateways.inventory(db, site, grant, args))
+        if any(g.get("editable") for g in result["gateways"] + result["available_gateways"]):
+            result["intents"].extend(gateways.TASKS)
+        return result
     if action == "diagnose" and args.get("view") in ("traffic", "replica_logs"):
         from manager import edge_control, units
         if args["view"] == "replica_logs":

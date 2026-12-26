@@ -1,4 +1,39 @@
-# 启用公网节点与回源
+# 网关管理与回源
+
+## 原地关联独立网关
+
+独立网关先按 [edge-use 的 OIC 指引](https://github.com/wyw-ai/loom-oi-apps/blob/main/apps/edge-use/OIC.md) 准备现场投影、发布实例并向 DevOps 专用消费者授权。管理器只需要 OIS 消费端访问，不需要在站点存储 OIS 管理权限。专用授权文件由运行管理器的用户持有，仅本账户可读，所有副本使用同一套映射。以下为 site.json 的片段示例。站点与实例标识必须来自真实配对记录。
+
+```json
+{
+  "edge_oi": {
+    "url": "https://ois.example.org",
+    "instance_id": "ois-production",
+    "grant_file": "/etc/loom/edge-consumer.grant",
+    "gateways": {
+      "east": {
+        "host": "host-east",
+        "instance_ref": "inst-public-east",
+        "roles": ["public"],
+        "environments": ["production"],
+        "readers": ["observer"]
+      },
+      "origin": {
+        "host": "host-origin",
+        "instance_ref": "inst-env-origin",
+        "roles": ["environment"],
+        "environments": ["production"]
+      }
+    }
+  }
+}
+```
+
+站点仅发现固定的 Host 和实例，设备在线与否由 OIS 查询。roles 和 environments 描述此站点的关联用途，允许兼具两种角色或为空。当前只按站点登记的范围发现，不自动接管 OIS 中的所有设备。相同名字的新实例不能替代旧实例。授权需要 status 和全部关联环境的可见权，且有对应 gateways 或 edges 范围。readers 可对指定查看者补充摘要可见性，不能绕过环境检查。管理还需明确授予并批准 manage_network。已有网关在「关联已有网关」内选择；「安装网关」延续本页原生转发进程的安装方式，两种流程不能同时绑定同一监听端口。
+
+在界面选择已授权的配置范围或先仅关联。接管前核对 host、用途、修订、资源 ID 和影响，确认后核对双方回执及真实响应。已由原生部署引擎生成的 Nginx 仍由该引擎唯一写入。只读投影模式下，应用不会接收任意配置文本、信任私钥或系统命令，不能直接重写现有站点文件。投影按路由管理归属，转发与证书能力以实际适配器为准。
+
+接管范围核实后，管理员可以对每个实例登记 route_owners，格式为 `{"api.example.org":"route/api.example.org"}`，值必须引用本站已接管的真实资源。原生部署在预览和执行时核对所有涉及网关上的委托。归还或解除关联后，已运行的业务继续转发，受保护路由的下一次变更会被阻止。需要解除保护时先单独审核站点映射。若 OIS 在确认过程中失联，使用原 plan_ref 重试恢复回执，不要替换实例。
 
 ## 本机闭环
 

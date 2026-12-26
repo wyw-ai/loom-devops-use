@@ -856,8 +856,9 @@ def _tcp_count(cid, ip, port):
 _UNPROVEN = (Refusal, OSError, ValueError, TypeError, IndexError, KeyError)
 
 
-def _wait_generation(config, old, timeout, *, cid=None, address=None, member=None):
-    """Prefer full worker exit. Never force a long-lived connection to close."""
+def _wait_generation(config, old, timeout, *, cid=None, address=None, member=None,
+                     graceful=False):
+    """Wait for cutover, then prove idle or hand existing streams to the application."""
     deadline = time.monotonic() + timeout
     ready_since = idle_since = None
     while True:
@@ -871,11 +872,19 @@ def _wait_generation(config, old, timeout, *, cid=None, address=None, member=Non
             # Only a newly accepting worker and no still-accepting old one
             # constitute a cutover. In particular, nginx -s reload alone does not.
             if current - shutting and not (current - shutting) & old:
-                if not current & old or address is None:
+                if graceful:
+                    # Keep the target serving established streams through the
+                    # entire retry window, even if the old workers exit early.
+                    if ready_since is None:
+                        ready_since = time.monotonic()
+                    if time.monotonic() >= ready_since + _RETRY_WINDOW:
+                        require(member == _verified_member(cid, address), "replica_changed")
+                        return
+                elif not current & old or address is None:
                     # Restoring a healthy upstream adds capacity. There is no
                     # replica to stop in that direction, so cutover suffices.
                     return
-                if member is not None:
+                elif member is not None:
                     try:
                         if ready_since is None:
                             ready_since = time.monotonic()
@@ -910,8 +919,15 @@ def _wait_new_generation(config, old, timeout):
         time.sleep(0.2)
 
 
+def _verified_member(cid, address):
+    try:
+        return _docker_member(cid, address)
+    except _UNPROVEN:
+        raise Refusal("replica_changed") from None
+
+
 @contextmanager
-def drain(config, address):
+def drain(config, address, *, graceful_id=None):
     """Keep a member out of every route while replacing or restarting it."""
     target = re.escape(_address(address).encode())
     line = rb"(?m)^        server " + target + rb"(?: resolve)? max_fails=1 fail_timeout=10s;$"
@@ -923,18 +939,25 @@ def drain(config, address):
         drained, count = re.subn(line, b"        server 127.0.0.1:1 down;", original)
         before = _hash(original)
         if not count:
-            require(b"server " + _address(address).encode() + b" " not in original,
+            require(graceful_id is None and b"server " + _address(address).encode() + b" " not in original,
                     "gateway_drift")
             yield
             require(current_hash(config) == before, "gateway_drift")
             return
         cid = member = None
+        if graceful_id is not None:
+            require(config.get("kind") != "systemd"
+                    and config.get("resolver", "127.0.0.11") == "127.0.0.11",
+                    "unsupported_graceful_stop")
         if config.get("kind") == "systemd":
             old = _workers(config)
         else:
             cid, _ = _target(config, root)
             old = _docker_workers(cid)[0]
-            if config.get("resolver", "127.0.0.11") == "127.0.0.11":
+            if graceful_id is not None:
+                member = _verified_member(cid, address)
+                require(member[0] == graceful_id, "replica_changed")
+            elif config.get("resolver", "127.0.0.11") == "127.0.0.11":
                 try:
                     member = _docker_member(cid, address)
                 except _UNPROVEN:
@@ -942,7 +965,8 @@ def drain(config, address):
         require(old, "gateway_offline")
         result = _switch(root, config, drained, before)
         try:
-            _wait_generation(config, old, timeout, cid=cid, address=address, member=member)
+            _wait_generation(config, old, timeout, cid=cid, address=address, member=member,
+                             graceful=graceful_id is not None)
             require(current_hash(config) == result["digest"], "gateway_drift")
             yield
         finally:

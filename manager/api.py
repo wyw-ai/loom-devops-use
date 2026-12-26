@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from manager import routing, ingress, resources
+from manager import routing, ingress, resources, sources as origins
 from manager.catalog import annotate, link_choices
 from manager.plan import active, deployment_ref, preview, recheck, recommended_source, source_identity
 from manager.provenance import unit_digests
@@ -147,6 +147,8 @@ def deployment_choices(site, grant, projects, deployments):
         )
         if source.get("current") in revisions:
             item["current"] = source["current"]
+        if source.get("upstream"):
+            item["update_source"]=origins.describe(source)
         annotate(item, source, grant)
         sources.append(item)
 
@@ -256,6 +258,8 @@ def discover(db, site, grant, args):
             ):
                 if kind == "deployment":
                     describe_units(db, site, data, item)
+                if grant.has("actions","status"):
+                    origins.decorate(db,site,grant,kind,data,item)
                 rows.append(dict(item, kind=kind))
     result = page(rows, grant.actor, args)
     if (
@@ -357,6 +361,7 @@ def query(db, site, grant, action, args):
             candidate_manifest=candidate["manifest"],
             candidate_digest=candidate["digest"],
             change=current != candidate,
+            **origins.comparison(site,grant,running,candidate),
         )
     target = args["target"]
     kind, key = next(iter(target.items()))
@@ -375,7 +380,7 @@ def query(db, site, grant, action, args):
             ):
                 continue
             try:
-                result.append(visible(grant, item))
+                result.append(origins.decorate(db,site,grant,table,item,visible(grant,item)))
             except Refusal:
                 continue
         if "ref" in args:
@@ -399,7 +404,8 @@ def query(db, site, grant, action, args):
                 if k in env
             },
         )
-    answer = visible(grant, db.get(kind, key))
+    record=db.get(kind,key)
+    answer = origins.decorate(db,site,grant,kind,record,visible(grant,record))
     if kind == "project":
         answer["endpoints"] = sorted(
             {
@@ -608,6 +614,7 @@ def call(db, actor, action, args, request=None):
         from manager.interaction import interact
         return interact(db, actor, action.removeprefix("interaction."), args, request)
     check(action, args)
+    checked=origins.refresh(db,actor,args) if action=="check_updates" else None
     with db.atomic():
         site = db.site()
         grant = Grant(site, actor)
@@ -616,4 +623,5 @@ def call(db, actor, action, args, request=None):
             return preview(db, site, grant, args)
         if action in CHANGES or action == "healthcheck":
             return accept(db, site, grant, action, args, request)
-        return query(db, site, grant, action, args)
+        result=query(db, site, grant, action, args)
+        return origins.checked(result,checked) if action=="check_updates" else result

@@ -25,6 +25,8 @@ docker compose -p loom-ops exec -T devops cat /state/console.token > "$HOME/.loo
 
 ## 发布新版本
 
+已[接入更新来源](update-sources.md)的站点可以先在管理台检查管理器部署，核对 `manager.zip` 的提交和摘要，再按[常规流程](spec/reference/actions.md#updates)预览和确认。CI 交付和候选暂存都不会切流。需要手工交付时使用下面的步骤。
+
 构建机运行 `python -B release.py dist/v2`，获得 `manager.zip` 和 `SHA256SUMS`。通过可信交付渠道核对来源和摘要。包拥有站点管理权限，摘要相符本身不能证明发布者可信。以已获准的包为例，在站点的 Compose 目录执行以下命令，使用与当前版本不同的版本名。
 
 ```sh

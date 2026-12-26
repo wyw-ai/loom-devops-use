@@ -31,7 +31,7 @@
       <button data-page="project"><i data-icon="grid"></i>应用<span id="appCount" aria-hidden="true"></span></button>
       <button data-page="environment"><i data-icon="server"></i>环境<span id="envCount" aria-hidden="true"></span></button>
       <button data-page="zone"><i data-icon="world"></i>根域名管理</button>
-      <button data-page="edge"><i data-icon="flow"></i>公网节点管理</button>
+      <button data-page="edge"><i data-icon="flow"></i>网关管理</button>
     </nav>
     <div class="site-info"><div class="dot"></div><div>站点已连接<small class="host"></small></div><button class="icon" id="logout" title="退出登录" aria-label="退出登录"><i data-icon="logout"></i></button></div>
   </aside>
@@ -48,6 +48,7 @@
       <div class="heading">
         <div><h1 id="title">应用</h1><div id="subtitle"></div></div>
         <div class="tools"><button class="normal" id="reload" aria-label="刷新" title="刷新"><i data-icon="refresh"></i><span>刷新</span></button>
+        <button id="linkGateway" class="normal" hidden><i data-icon="link"></i>关联已有网关</button>
         <button id="create" class="primary"><i data-icon="plus"></i><span>添加应用</span></button></div>
       </div>
       <nav class="tabs" id="sections" aria-label="详情导航" hidden></nav>

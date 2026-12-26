@@ -13,6 +13,8 @@ class OnboardUI(unittest.TestCase):
     def run_browser(self, scenario):
         node = shutil.which("node")
         script = Path(__file__).with_suffix(".cjs")
+        if scenario == "sources":
+            script = script.with_name("test_source_ui.cjs")
         module = os.getenv("LOOM_PLAYWRIGHT_MODULE", "playwright")
         if not node or subprocess.run(
             [node, "-e", "require.resolve(process.argv[1])", module],
@@ -42,6 +44,9 @@ class OnboardUI(unittest.TestCase):
 
     def test_create_and_edit_environment(self):
         self.run_browser("environment")
+
+    def test_update_check_and_release_origins(self):
+        self.run_browser("sources")
 
     def test_application_offers_across_environments(self):
         self.run_browser("offers")

@@ -92,6 +92,8 @@ APPS.update({
     EVAL: App(EVAL, "app", "python", ("worker.py",)),
     "memory-use": App("loom-memory", ".", "python", (
         "memory_use.py", "memorylib/schema.sql", *(f"memorylib/{name}.py" for name in MEMORY_LIB))),
+    "edge-use": App("loom-oi-apps", "apps/edge-use", "python",
+                    ("worker.py", "gateway.py", "adapters.py"), LINUX),
     "media-use": App("loom-oi-apps", "apps/media-use", "python",
                      ("worker.py", "processors.py", "signals.py", "speakers.py", "store.py", "requirements.txt")),
     "model-use": App("loom-oi-apps", "apps/model-use", "python", ("worker.py", "requirements.txt"),

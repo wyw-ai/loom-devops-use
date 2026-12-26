@@ -1,0 +1,202 @@
+"""Site-owned candidate importer. Called over a local socket by both Managers.
+
+Source locations, templates and publication authorities are operator configuration.
+Importing a verified snapshot never changes the running deployment.
+"""
+import argparse
+from contextlib import closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import socketserver
+import tempfile
+
+from host import catalog, main, remote_feeds
+from manager.state import Store
+from sdk.contract import Refusal, digest, label, require
+from sdk.manifest import inside, snapshot, sha
+from start import lock, save
+
+
+def checked_dir(name):
+    p=Path(name)
+    require(p.is_absolute() and p.resolve()==p and p.is_dir(),"invalid_path")
+    return p
+
+
+def file_bytes(path, limit):
+    require(path.resolve()==path and path.is_file() and path.stat().st_size<=limit,"invalid_artifact")
+    with path.open("rb") as f:
+        data=f.read(limit+1)
+    require(len(data)<=limit,"invalid_artifact")
+    return data
+
+
+def delivery(root, config):
+    candidates=[]
+    for path in root.glob("*/receipt-*.json"):
+        record=json.loads(file_bytes(path,8192))
+        if (record.get("repository")!=config["repository"] or record.get("artifact")!=config["artifact"]
+                or record.get("ref")!="refs/heads/"+config["ref"]):
+            continue
+        if config.get("pin") and config["pin"]!=record.get("commit"):
+            continue
+        seq=record.get("sequence")
+        require(type(seq) is list and len(seq)==2 and all(type(n) is int and n>0 for n in seq)
+                and record["platform"]=="linux/amd64" and str(record["run_id"])==path.parent.name,
+                "invalid_delivery")
+        candidates.append((seq,record,path.parent))
+    require(candidates,"missing_delivery")
+    seq,item,folder=max(candidates,key=lambda row:row[0])
+    require(all(s!=seq or r==item for s,r,_ in candidates),"ambiguous_delivery")
+    return item, folder
+
+
+def identity(cfg):
+    return {k:cfg[k] for k in ("kind","label","location","repository","ref","artifact") if k in cfg}
+
+
+def verified_asset(item, data):
+    require(re.fullmatch("[a-f0-9]{40}",item["commit"]) and item["schema"]==1
+            and item["platform"]=="linux/amd64" and item["size"]==len(data)
+            and hashlib.sha256(data).hexdigest()==item["sha256"],"bad_delivery")
+
+
+def artifact(cfg):
+    if (cfg["kind"]=="github_release" and not cfg.get("inbox")) or cfg.get("transport")=="github_release":
+        item,data=remote_feeds.artifact(cfg)
+    elif cfg["kind"]=="github_release":
+        folder=checked_dir(cfg["inbox"])
+        item,p=delivery(folder,cfg)
+        require(re.fullmatch("[a-f0-9]{64}",item["sha256"]),"invalid_artifact")
+        data=file_bytes(p/item["sha256"],128<<20)
+    else:
+        folder=checked_dir(cfg["inbox"])
+        item=json.loads(file_bytes(folder/"source.json",8192))
+        require(item["repository"]==cfg["repository"] and item["artifact"]==label(cfg["artifact"]),
+                "wrong_artifact")
+        data=file_bytes(folder/cfg["artifact"],128<<20)
+    verified_asset(item,data)
+    origin=dict(identity(cfg),verified=True,**{k:item[k] for k in
+                ("commit","platform","run_id","dependencies","sha256") if k in item})
+    return "ci-"+item["commit"][:12]+"-"+item["sha256"][:10], origin, data, item.get("sequence")
+
+
+def copy(root, source, *, replacement=None):
+    # Local workspace trees can change. Publish only one verified immutable snapshot.
+    prior=snapshot(source)
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        tree=Path(temp)/"source"
+        shutil.copytree(source,tree,symlinks=True)
+        require(prior==snapshot(tree)==snapshot(source),"source_changed")
+        if replacement:
+            expected,relative,data=replacement
+            require(prior==expected,"template_changed")
+            target=inside(tree,relative)
+            require(target.is_file(),"missing_artifact")
+            target.write_bytes(data)
+        fingerprint=snapshot(tree)
+        dst=root/fingerprint
+        if not dst.exists():
+            tree.rename(dst)
+        require(dst.resolve()==dst and snapshot(dst)==fingerprint,"source_changed")
+        return dict(path=str(dst),digest=fingerprint)
+
+
+def snapshot_candidate(home, config, src):
+    root=home/"updates"
+    root.mkdir(exist_ok=True,mode=0o700)
+    checked_dir(root)
+    if config["kind"]=="workspace":
+        folder=checked_dir(config["workspace"])
+        relative=config.get("relative",".")
+        path=checked_dir(folder/relative)
+        require(path.is_relative_to(folder) and not root.is_relative_to(path),"invalid_path")
+        desc=copy(root,path)
+        current=src.get("current")
+        record=src["revisions"].get(current)
+        if record and record["digest"]==desc["digest"] and record.get("origin",{}).get("verified") and record["origin"].get("kind")=="workspace":
+            return current,record
+        proof=dict(identity(config),verified=True,sha256=desc["digest"])
+        return "ws-"+desc["digest"][:20],dict(desc,origin=proof)
+    version,proof,body,sequence=artifact(config)
+    if config.get("manager"):
+        require(config["artifact"]=="manager.zip" and
+                src["project"] in ("devops-manager","devops"),"wrong_artifact")
+        def install(base, rev, value):
+            require(value==proof["sha256"] and rev==version,"wrong_artifact")
+        main.stage(home,version,proof["sha256"],body,install=install)
+        desc=catalog._source_tree(home,proof["sha256"],src["project"])
+    else:
+        template=src["revisions"][config["template"]]
+        dest=config["replace"]
+        require(Path(dest).name==config["artifact"],"wrong_artifact")
+        desc=copy(root,checked_dir(template["path"]),replacement=(template["digest"],dest,body))
+    desc["origin"]=proof
+    if sequence:
+        desc["sequence"]=sequence
+    return version,desc
+
+
+def sync(db,home,key,expected):
+    label(key)
+    checked_dir(home)
+    base=db.base_site()
+    src=base["sources"][key]
+    require(digest(src)==expected,"source_changed")
+    config=src["upstream"]
+    if config["kind"]=="image":
+        version,desc=remote_feeds.image(config,src,base.get("pins",{}))
+    else:
+        version,desc=snapshot_candidate(home,config,src)
+    with db.atomic(),lock(home/".catalog.lock"):
+        current=db.base_site()
+        source=current["sources"][key]
+        require(digest(source)==expected and not db.pending(),"busy")
+        revisions=source["revisions"]
+        require(version not in source.get("retired",[]) and revisions.get(version,desc)==desc,"version_conflict")
+        previous=revisions.get(source.get("current"),{})
+        if (previous.get("sequence") and desc.get("sequence") and previous!=desc
+                and previous["origin"]["ref"]==desc["origin"]["ref"]):
+            require(previous["sequence"]<desc["sequence"],"older_delivery")
+        if source.get("current")!=version:
+            revisions[version]=desc
+            source["current"]=version
+            save(db.path/"site.json",current)
+    return version
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.connection.settimeout(18)
+        try:
+            args=json.loads(self.rfile.readline(1024))
+            with closing(Store(self.server.site)) as db:
+                rev=sync(db,self.server.home,args["source"],args["expected"])
+            outcome=dict(ok=True,revision=rev)
+        except Exception as error:
+            outcome=dict(ok=False,code=error.code if isinstance(error,Refusal) else "source_unavailable")
+            print("candidate sync refused",outcome["code"],flush=True)
+        self.wfile.write(json.dumps(outcome).encode()+b"\n")
+
+
+def run():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--site",type=Path,required=True)
+    parser.add_argument("--home",type=Path,required=True)
+    args=parser.parse_args()
+    require(os.environ.get("LISTEN_FDS")=="1" and os.environ.get("LISTEN_PID")==str(os.getpid()),"socket_required")
+    with socketserver.UnixStreamServer("",Handler,bind_and_activate=False) as server:
+        server.socket.close()
+        server.socket=socket.socket(fileno=3)
+        server.site=checked_dir(args.site)
+        server.home=checked_dir(args.home)
+        server.serve_forever()
+
+
+if __name__=="__main__":
+    run()

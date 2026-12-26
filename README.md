@@ -26,13 +26,14 @@ python start.py demo
 
 ## 从哪里开始
 
+- [检查更新与追溯版本](docs/spec/reference/actions.md#updates)说明怎样核对运行制品和候选，确认后更新指定部署。管理员可[接入 CI 交付、工作区或固定镜像](docs/update-sources.md)。
 - [添加应用 → 从模板选择](docs/console.md#添加应用)展示 Loom 和官方配套服务。站点[标记已批准的来源](docs/official-services.md)并分配运行位置后，在网页确认一次即可登记并上线。内置 [PostgreSQL 和 Redis 模板](docs/data-services.md)。
 - [从网页部署 GitHub 项目](docs/console.md)可先登记公开仓库，发布时再指定运行环境和可选域名。站点管理员先[配置部署资源和授权](docs/spec/reference/projects.md#github-网页接入)。管理台还支持已有来源发布、调整副本、回滚和排查故障。
 - [One 项目发布](docs/iteration.md)说明离线申请、批准、Registry 分发、指定 Agent 验收、撤权与回退。维护者可以[按版本授权自动发布和持续探测](docs/iteration.md#supervision)。
 - [规范入口](docs/spec/README.md)汇总目标、架构和验收。
 - [本机 RA 验收](docs/ra-evaluation.md)从空白会话测试八种业务意图，并通过网页发送一句话完成真实发布。
 - [Agent 调用契约](docs/spec/reference/actions.md)列出候选、预检、提交、追踪和内部授权。
-- [接入公网节点](docs/edge-setup.md)和[管理台操作](docs/console.md#从零开通访问)说明如何选择回源方式、配置解析和应用路由。
+- [网关接入与回源](docs/edge-setup.md)和[已有 edge-use 的配置归属](docs/spec/reference/ingress.md#gateway)和[管理台操作](docs/console.md#从零开通访问)说明如何选择回源方式、配置解析和应用路由。
 - [域名、穿透与反向代理](docs/spec/architecture/ingress.md)说明流量如何从公网到达副本。[入口声明与变更](docs/spec/reference/ingress.md)给出部署和单独调整入口的参数。
 - [运行环境与依赖声明](docs/spec/reference/runtime.md)说明怎样选择宿主、独占沙盒、共享资源和已有设备。
 - [Minecraft 验收](docs/spec/goals/minecraft.md)从第一次分配电脑走到保留存档重建、独立升级与恢复。

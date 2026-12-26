@@ -158,6 +158,8 @@ Bundle 升级先核对 dry-run 的成员包和全部待停实例。站点必须�
 
 ## 登记服务来源
 
+下面登记的是运行单元的证据。需要查看整个 Release 的出处、绑定下一次更新的仓库或检查 CI 候选时，见[更新来源接入](update-sources.md)和[检查结果](spec/reference/actions.md#updates)。登记单元证据不会改变应用的更新来源。
+
 `discover` 与 `status` 为 Compose 子服务和 OIApp 单元返回 `unit_versions`，每项带 `kind`（`compose` / `oiapp` / `bundle`）、不可变 `digest`、清单里的包 `version`，以及 `repository`、`commit` 和 `provenance_status`。部署自身的 `version` 是发布快照，不是子服务版本；子服务行绝不回退到它。
 
 仓库与提交来自站点登记，并按不可变制品摘要绑定：Compose 用镜像 ID（`sha256:…`），OIApp 用 ZIP SHA-256。用 `devops.py` 登记：

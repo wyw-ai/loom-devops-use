@@ -1,0 +1,120 @@
+import hashlib
+import json
+from pathlib import Path
+from unittest import TestCase
+from unittest.mock import patch
+
+from executor.jobs import drain
+from host import feeds
+from manager import sources
+from sdk.contract import Refusal
+from sdk.manifest import snapshot
+from tests import test_management
+
+
+class SourceUpdates(TestCase):
+    def setUp(self):
+        self.t=t=test_management.Trial()
+        self.addCleanup(t.doCleanups)
+        t.setUp()
+        t.start()
+        self.home=t.root/"feed"
+        self.home.mkdir()
+        self.s=t.site["sources"]["source"]
+        t.site["source_socket"]="/run/source-test"
+        self.repo="https://github.com/author/demo"
+        self.dep=t.target["deployment"]
+        self.s["upstream"]=dict(kind="github_release",repository=self.repo,ref="main",
+            template="two",replace="version",artifact="version",inbox=str(self.home))
+        t.write()
+        self.item=self.deliver()
+        self.bridge=patch.object(sources,"request_sync",lambda _path,key,expected:feeds.sync(t.db,self.home,key,expected))
+        self.bridge.start()
+        self.addCleanup(self.bridge.stop)
+
+    def deliver(self,n=1):
+        payload=f"new build #{n}".encode()
+        sha=hashlib.sha256(payload).hexdigest()
+        entry=dict(artifact="version",repository=self.repo,commit=str(n)*40,sequence=[n,1],
+                   run_id=n,platform="linux/amd64",ref="refs/heads/main",schema=1,
+                   size=len(payload),sha256=sha)
+        folder=self.home/str(n)
+        folder.mkdir()
+        (folder/sha).write_bytes(payload)
+        (folder/"receipt-1.json").write_text(json.dumps(entry))
+        return entry
+
+    def inspect(self):
+        return self.t.ask("interaction.inspect",dict(self.t.target,updates=True))
+
+    def test_import_publish_and_origin_survive_source_change(self):
+        t=self.t
+        self.assertNotIn(str(self.home),str(t.ask("interaction.inspect",dict(application="demo"))))
+        info=self.inspect()
+        self.assertEqual(info["update_state"],"available")
+        self.assertEqual(self.inspect()["candidate"],info["candidate"])
+        self.assertEqual(t.ask("interaction.inspect",t.target)["version"],"one")
+        option,=t.ask("interaction.options",dict(intent="update",**t.target))["items"]
+        self.assertEqual(option["revision"],info["candidate"])
+        plan=t.ask("interaction.preview",dict(ref=option["ref"],revision=info["candidate"]))
+        self.assertEqual(plan["candidate_origin"],info["candidate_origin"])
+        t.ask("interaction.apply",dict(plan_ref=plan["plan_ref"],confirm=True))
+        drain(t.db)
+        self.assertEqual(self.inspect()["update_state"],"current")
+        site=t.db.site()
+        row=site["sources"]["source"]
+        row["upstream"]["ref"]="stable"
+        row["revisions"][info["candidate"]].pop("origin")
+        t.site=site
+        t.write()
+        status=t.ask("interaction.inspect",t.target)
+        self.assertEqual(status["origin"]["ref"],"main")
+        history=t.ask("interaction.history",dict(application="demo",kind="release"))
+        self.assertEqual(history["items"][0]["origin"]["sha256"],self.item["sha256"])
+        self.assertEqual(self.inspect()["update_state"],"unavailable")
+
+    def test_stale_or_corrupt_cannot_substitute(self):
+        i=self.inspect()
+        self.deliver(2)
+        newer=self.inspect()
+        self.assertNotEqual(i["candidate"],newer["candidate"])
+        (self.home/"2"/"receipt-1.json").unlink()
+        self.assertEqual(self.inspect()["update_state"],"unavailable")
+        (self.home/"1"/self.item["sha256"]).write_bytes(b"wrong")
+        self.assertFalse(self.inspect()["change"])
+        self.assertEqual(self.t.db.site()["sources"]["source"]["current"],newer["candidate"])
+
+    def test_grant_limited_to_verified_build_and_deployment(self):
+        t=self.t
+        t.site["grants"]["operator"]["updates_only"]={self.dep:{
+            k:self.item[k] for k in ("repository","sha256","commit")}}
+        t.write()
+        i=self.inspect()
+        t.plan("publish",revision=i["candidate"],**t.target)
+        for kw in (dict(revision="two"),dict(revision=i["candidate"],bindings={})):
+            plan=t.ask("preflight",dict(action="publish",input=dict(kw,**t.target)))
+            self.assertEqual(plan["code"],"denied")
+
+    def test_workspace_has_separate_immutable_copy(self):
+        t=self.t
+        self.s["upstream"]=dict(kind="workspace",location="device / docs / project",workspace=str(t.root/"two"))
+        t.write()
+        info=self.inspect()
+        self.assertEqual(info["update_state"],"available")
+        version=info["candidate"]
+        row=t.db.site()["sources"]["source"]["revisions"][version]
+        (t.root/"two"/"version").write_text("edited")
+        self.assertEqual(snapshot(Path(row["path"])),row["digest"])
+        self.assertNotEqual(self.inspect()["candidate"],version)
+
+    def test_not_authorized_never_contacts_provider(self):
+        with patch.object(sources,"request_sync") as hook:
+            with self.assertRaises(Refusal):
+                self.t.ask("interaction.inspect",dict(self.t.target,updates=True),"readonly")
+            hook.assert_not_called()
+
+    def test_undocumented_and_manual_never_report_checked_current(self):
+        for mode in ("manual","unbound"):
+            self.s["upstream"]={"kind":"manual"} if mode=="manual" else None
+            self.t.write()
+            self.assertEqual(self.inspect()["update_state"],mode)

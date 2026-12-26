@@ -40,6 +40,20 @@ class RegistryBuild(unittest.TestCase):
                     "--publisher", "fixture", *args])
         return json.loads((self.out / "manifest.json").read_bytes())["releases"]
 
+    def test_edge_use_package_excludes_site_and_state(self):
+        self.source("loom-oi-apps", {
+            "apps/edge-use/app.yaml": "app: {code: edge-use}\nruntime: {command: [python3, -B, worker.py]}",
+            "apps/edge-use/worker.py": "import gateway",
+            "apps/edge-use/gateway.py": "import adapters",
+            "apps/edge-use/adapters.py": "pass",
+            "apps/edge-use/site.json": "private",
+            "apps/edge-use/gateway.sqlite3": "private",
+            "apps/edge-use/prepare_oic.py": "installer",
+        })
+        release, = self.catalog("--only", "edge-use", "--platform", "linux")
+        with zipfile.ZipFile(self.out / release["path"]) as z:
+            self.assertEqual(set(z.namelist()), {"app.yaml","gateway.py","worker.py","adapters.py"})
+
     def test_git_snapshot_allowlist_and_immutable_versions(self):
         git_commit = self.source("3d-scene-use", {
             "oiapp/app.yaml": json.dumps(dict(version=1, app=dict(code="scene-use"),

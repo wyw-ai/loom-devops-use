@@ -90,6 +90,8 @@ def materialize(site, data):
         key = source["source"]
         require(base in pools and key not in site["sources"], "project_conflict")
         site["sources"][key] = dict(project=project, current=source["commit"], github=True,
+                                    upstream=dict(kind="github",repository=source["repository"],
+                                                  label=source["repository"],ref="默认分支"),
                                     revisions=source["revisions"])
         for grant in operators:
             if _enabled(grant, base):

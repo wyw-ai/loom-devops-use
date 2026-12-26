@@ -56,6 +56,10 @@ const results={queued:'排队中',running:'执行中',succeeded:'已完成',fail
 const steps={definition_committed:'配置已保存',recovering:'正在恢复',recovered:'恢复完成',started:'开始执行',verified:'验证通过',switching:'切换版本',healthy:'健康检查通过',build:'构建制品',ingress:'更新入口',scale:'调整副本',restart:'重启部署',probe:'健康检查',...results};
 const states={running:'运行中',stopped:'已停止',removed:'已下线',failed:'失败',starting:'启动中',unknown:'待核实'};
 const errorText={
+  gateway_scope_required:'发布需要网关路由的管理权。请在「网关管理 → 配置与归属」核对相应入口。',
+  gateway_offline:'网关暂不可用。请检查接入状态与 OI 授权。',
+  gateway_drift:'现场配置或归属已变化。请刷新后核对差异。',
+  ownership_conflict:'部分配置已受保护、由其他管理方维护或超出权限。请刷新并重新选择。',
   listener_required:'站点有多个对外监听或缺少默认协议。请先内网发布，再到域名与路由选择协议和端口。',
   invalid_address:'请输入有效的公网 IPv4 地址。',edge_exists:'节点标识或地址已存在。',zone_exists:'根域名已登记。',
   listener_denied:'该端口未获准作为业务入口。',port_denied:'该端口未获准，请核对站点允许范围和保留端口。',
@@ -218,7 +222,7 @@ async function call(action,input,credential){
   if(!loginRef&&!['browser_login','browser_resume'].includes(action))throw stale;
   const headers={'Content-Type':'application/json','X-Loom-Console':loginRef||'1'};
   if(credential)headers.Authorization='Bearer '+credential;
-  const timeout=action==='preview_github'?120000:30000;
+  const timeout=action==='preview_github'?120000:action==='check_updates'?60000:30000;
   const id=epoch,controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
   let r,data;
   try{
@@ -394,7 +398,7 @@ function help(){
     ['grid','应用','在「添加应用」登记 GitHub 仓库，或从模板选择「仅登记」「一键拉起」。在发布页管理 Release、重启和回滚。','project'],
     ['server','环境',r?'例如应用 '+r.project+' 在 '+r.environment+' 中的部署名为 '+nameOf(r)+'。打开环境查看资源、运行副本和线路。':'查看主机、依赖分配、运行副本和线路。','environment'],
     ['world','根域名管理','将根记录、泛解析或单个名称关联到公网节点。外部 DNS 还需要在域名服务商处配置解析。','zone'],
-    ['flow','公网节点管理','为每个环境选择回源方式，在节点运行安装命令。WireGuard 需放行 UDP，FRP 需放行 TCP。线路就绪后，到应用的「环境」页添加域名或裸 IP 入口。','edge']
+    ['flow','网关管理','新建公网入口，或关联已安装 edge-use 的网关。先核对现有监听、路由与归属，再选择本站托管的配置。线路就绪后可在应用的「环境」页添加域名或裸 IP 入口。','edge']
   ];
   for(const [icon,title,desc,key] of items)
     body.append(itemName(title,desc,node('span','mark',svg(icon)),()=>{$('picker').close();return showPage(key)},'resource'));
@@ -930,7 +934,7 @@ function drawer(row){
   $('resourceIcon').replaceChildren(mark(row));
   $('health').hidden=$('health').disabled=infrastructure||!target.deployment||!can('healthcheck');
   $('updates').hidden=$('updates').disabled=infrastructure||!target.deployment||!can('check_updates');
-  $('updates').textContent=githubProject(row.project)?'检查站点版本':'检查更新';
+  $('updates').textContent='检查更新';
   $('history').hidden=!can('history');
   $('change').querySelector('span').textContent=githubProject(row.project)?(target.deployment?'从 GitHub 更新':'从 GitHub 部署'):
     target.deployment?'更新部署':target.project?'新建部署':'查看已部署应用';
@@ -1004,6 +1008,7 @@ function summary(d){
     root.append(node('div','line',pill(d),badge(routesFor(d).length?ingressLabel(d):'未绑定域名',d.ingress_status==='verified'?'ok':'')),
       node('p','lead','应用 '+d.project+' 部署在 '+d.environment+'，当前版本为 '+(d.version||'未知')+'。'+
         (d.services?.length?'更新和回滚以整个部署为单位。':'')),buttons);
+    root.append(valueBox('当前 Release 出处',originView(d.origin)));
     if(d.services?.length&&!d.unit_versions)root.append(valueBox('组件',node('div','',d.services.join('、'))));
     if(d.unit_versions){
       const entries=Object.entries(d.unit_versions);
@@ -1016,8 +1021,8 @@ function summary(d){
         if(item.host&&item.channel)parts.push(item.host+'/'+item.channel);
         if(digest)parts.push(digest.slice(0,8));
         rows[name]=parts.join(' · ');
-        if(item.repository)repos[name]=link(item.repository+(item.commit?'/commit/'+item.commit:''),
-          repoName(item.repository)+(item.commit?'@'+item.commit.slice(0,8):''));
+        const repo=repositoryLink(item.repository,item.commit);
+        if(repo)repos[name]=repo;
       }
       root.append(valueBox('组件版本与来源',pairs(rows)));
       if(Object.keys(repos).length)root.append(valueBox('GitHub 仓库',pairs(repos)));
@@ -1191,15 +1196,7 @@ async function select(action='status',more=false){
     if(data.cursor)$('record').append(button('更多操作',()=>select('history',true),'text more'));
     if(!$('record').childElementCount)$('record').textContent='暂无操作';
   }else if(action==='check_updates'){
-    const transition=(a,b)=>a&&a!==b?[a,b].join(' → '):b;
-    const digest=d=>d?.replace(/^sha256:/,'').slice(0,12);
-    $('details').append(valueBox(data.change?'有不同的可发布版本':'已使用站点当前版本',pairs({
-      '当前版本':data.current,'候选版本':data.candidate,
-      '来源':transition(data.current_source,data.source),
-      '清单路径':transition(data.current_manifest,data.candidate_manifest),
-      '源码摘要':transition(digest(data.current_digest),digest(data.candidate_digest))
-    })));
-    if(data.change)$('details').append(button('查看发布选项',()=>changeOptions('update',target)));
+    $('details').append(updateComparison(data,resource));
   }else{dirty=true;progress(data)}
 }
 for(const [id,a] of Object.entries({status:'status',history:'history',networkTab:'networkTab',nodesTab:'nodesTab',health:'healthcheck',updates:'check_updates',networkRefresh:'networkTab'})){
@@ -1314,6 +1311,11 @@ function optionSummary(c){
   const radio=node('input');radio.type='radio';radio.name='candidate';radio.value=c.ref;
   const row=node('label','choice',radio,node('span','grow',
     node('b','',c.title),node('small','',lines.filter(Boolean).join(' · '))));
+  if(['switch_source','register'].includes(c.intent)){
+    const source=choices.sources?.find(s=>s.source===c.source&&s.project===c.application)?.update_source;
+    if(source)row.querySelector('.grow').append(node('small','',[source.label||sourceTypes[source.kind],
+      source.ref,source.artifact,source.revision].filter(Boolean).join(' · ')));
+  }
   if(c.used_by?.length){
     const consumers=c.used_by.map(d=>d.environment+' / '+d.name).join('、');
     row.querySelector('.grow').append(node('small','','使用中 · '+consumers));
@@ -1328,8 +1330,8 @@ function changeOptions(intent,scope={},match={}){
   selectedChange=null;
   invalidate();notice('');
   $('action').value='apply';
-  $('changeTitle').textContent=title;
-  $('purpose').textContent=description;
+  $('changeTitle').textContent=match.revision?'发布已检查的版本':title;
+  $('purpose').textContent=match.revision?'核对目标环境和已检查的推荐版本。预览不会替换当前部署。':description;
   const focused=scope.deployment&&catalog.find(d=>d.deployment===scope.deployment);
   if(focused&&target.deployment!==focused.deployment){
     resource=focused;target=targetOf(focused);detail=cache.get(focused.deployment)||focused;
@@ -1348,13 +1350,15 @@ function changeOptions(intent,scope={},match={}){
   const items=[];
   function choose(c){
     invalidate();
-    selectedChange=c;
+    selectedChange=match.revision?{...c,checkedRevision:match.revision}:c;
     $('preview').disabled=false;
     custom.replaceChildren();
     const fresh=!c.deployment&&['launch','reuse'].includes(c.intent)||choices.network&&c.intent==='update';
-    $('publishField').hidden=!fresh;
+    $('publishField').hidden=!!match.revision||!fresh;
     $('publishDomain').value='';
-    if(c.revisions?.length&&['launch','update','build'].includes(c.intent)){
+    if(match.revision){
+      custom.append(pairs({'已检查版本':match.revision,'来源':match.source}));
+    }else if(c.revisions?.length&&['launch','update','build'].includes(c.intent)){
       const revisions=node('select');
       revisions.required=true;revisions.name='revision';
       const versions=c.revisions.map(v=>[v,v+(v===c.revision?' · 推荐':'')]);
@@ -1381,6 +1385,14 @@ function changeOptions(intent,scope={},match={}){
     };
   }
   function emptyChoices(hint){
+    if(intent==='switch_source'){
+      session.append(node('p','guidance','尚无其他已授权的来源。请让站点管理员为这个应用登记并授权更新源，再刷新页面。'));
+      return;
+    }
+    if(match.revision){
+      session.append(node('p','guidance danger','推荐版本不再可用，或来源与部署已经变化。请刷新后重新检查更新。'));
+      return;
+    }
     const reason=intent==='reuse'&&!scope.deployment?
       '没有可复用的版本或空闲位置。要替换已运行的版本，请打开对应部署，再选择「复用已有版本」。':hint;
     session.append(node('p','guidance',reason||'没有符合条件的变更，请核对运行位置和权限。'));
@@ -1401,6 +1413,9 @@ function changeOptions(intent,scope={},match={}){
     if(!current())return;
     const next=response[0]?.cursor;
     const offers=response.flatMap(r=>r.items).filter(c=>{
+      if(match.revision)return c.intent==='update'&&c.deployment===scope.deployment&&
+        (!match.source||match.source===c.source)&&(!match.current||c.current_release===match.current)&&
+        (c.revisions?.includes(match.revision)||c.revision===match.revision);
       if(match.release)return c.release_id===match.release;
       if(match.source)return c.source===match.source;
       return scope.deployment?c.deployment===scope.deployment:!c.deployment;
@@ -1453,7 +1468,8 @@ async function previewOption(id){
   if(!c?.ref)throw Error('请选择变更');
   const f=namedFields(),params={ref:c.ref};
   for(const field of $('fields').querySelectorAll('[required]'))if(!field.reportValidity())return;
-  if(f.revision&&f.revision.value!==c.revision)params.revision=f.revision.value;
+  if(c.checkedRevision)params.revision=c.checkedRevision;
+  else if(f.revision&&f.revision.value!==c.revision)params.revision=f.revision.value;
   if(f.replicas)params.replicas=Number(f.replicas.value);
   if(f.manifest?.value.trim())params.manifest=f.manifest.value.trim();
   if(!$('publishField').hidden&&$('publishDomain').value.trim())params.domain=$('publishDomain').value.trim();
@@ -1463,6 +1479,9 @@ async function previewOption(id){
   try{
     const pre=await call('preview',params);
     if(id!==formVersion)return;
+    if(c.checkedRevision&&pre.state==='ready'&&(pre.revision!==c.checkedRevision||
+        pre.deployment!==c.deployment||pre.current_release!==c.current_release||pre.source!==c.source))
+      throw Error('预览版本与已检查的版本不一致。请刷新后重新检查更新。');
     if(pre.code==='binding_required'&&pre.dependency&&pre.candidates?.length){
       requestBinding(pre);return;
     }
@@ -1473,7 +1492,8 @@ async function previewOption(id){
       plan.environment=c.environment;
       if(c.intent==='register')plan.registered=c.application;
     }
-    if(pre.code==='stale_option')$('planView').append(button('重新选择',()=>changeOptions(
+    if(c.checkedRevision&&pre.code==='stale_option')$('planView').append(node('p','danger','候选版本已变化。请关闭窗口并重新检查更新。'));
+    else if(pre.code==='stale_option')$('planView').append(button('重新选择',()=>changeOptions(
       ['restart','start','stop','scale'].includes(c.intent)?'runtime':c.intent,
       c.deployment?{deployment:c.deployment}:{application:c.application,...(c.environment?{environment:c.environment}:{})}
     )));
@@ -1661,7 +1681,7 @@ function githubEditor(project,service){
   const prompt=!service&&available.length?'请选择运行环境':'没有可用环境';
   options(f.environment,selected?list:optionList(service?[]:list,prompt),selected?.environment);
   f.environment.disabled=!!service||!available.length;
-  if(service)f.domain.value=routesFor(detail).find(r=>r.path==='/')?.domain||service.domains?.[0]||'';
+  if(service)f.domain.value=routesFor(detail.deployment===service.deployment?detail:service).find(r=>r.path==='/')?.domain||service.domains?.[0]||'';
   function suggest(){
     const pool=poolFor(f.environment.value);
     const hint=$('domainHint');
@@ -1786,7 +1806,7 @@ function showPlan(pre,a,input){
     '解绑地址':input.remove?.map(x=>{const r=detail.ingress?.find(i=>i.ingress_id===x.ingress_id);return r?r.domain+r.path:x.ingress_id}).join('、'),
     '变更后的地址':(pre.ingress||input.ingress||[]).map(r=>r.domain+(r.path||'/')+(r.deny?'（拒绝访问）':'')).join('、'),
     '保留内容':pre.retained?.map(v=>keep[v]||v),'待清理制品':a==='prune'?pre.candidates?.join('、'):undefined,'待绑定资源':pre.dependency,
-    '所需能力':pre.missing?.join('、'),'原因':errorText[pre.code]||(!pre.line&&pre.hint)||pre.code,'计划有效期':pre.expires_in_seconds&&pre.expires_in_seconds+' 秒'}));
+    '所需能力':pre.missing?.join('、'),'原因':errorText[pre.code]||(!pre.line&&(!ready||!scope.gateway)&&pre.hint)||pre.code,'计划有效期':pre.expires_in_seconds&&pre.expires_in_seconds+' 秒'}));
   planRoutes(pre,body);
   if(pre.assembly?.length){
     const rows=node('div','allocations');

@@ -1,6 +1,7 @@
 """Check the network panel against an isolated API fixture in a disposable browser."""
 
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import unittest
@@ -10,6 +11,12 @@ from web.page import render
 
 class IngressUI(unittest.TestCase):
     def test_intents_and_logout(self):
+        self.run_browser(BROWSER_TEST)
+
+    def test_gateway_ownership(self):
+        self.run_browser(Path(__file__).with_name("test_gateway_ui.cjs").read_text(encoding="utf8"))
+
+    def run_browser(self, script):
         node = shutil.which("node")
         module = os.getenv("LOOM_PLAYWRIGHT_MODULE", "playwright")
         if (
@@ -24,7 +31,7 @@ class IngressUI(unittest.TestCase):
         env = dict(os.environ)
         env.pop("LOOM_DEVOPS_DATABASE_URL", None)
         result = subprocess.run(
-            [node, "-e", BROWSER_TEST],
+            [node, "-e", script],
             check=False,
             input=render(),
             capture_output=True,

@@ -97,12 +97,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if len(body) != length or len(desc) > 70000 or not sep:
                 raise ValueError("invalid chunk")
             msg = json.loads(desc)
-            authorize(policy, msg["entry"], claims)
+            handler = receive
+            if isinstance(msg, dict) and isinstance(msg.get("entry"), dict) and msg["entry"].get("kind") == "server":
+                import server_receipts
+                msg["entry"] = server_receipts.authorize(policy, msg["entry"], claims)
+                handler = server_receipts.receive
+            else:
+                authorize(policy, msg["entry"], claims)
         except (PermissionError, jwt.PyJWTError, ValueError, KeyError, TypeError) as exc:
             print("refused", type(exc).__name__, flush=True)
             return self.respond(403)
         try:
-            done = receive(policy, msg, data)
+            done = handler(policy, msg, data)
         except (ValueError, KeyError, TypeError) as exc:
             print("invalid upload", type(exc).__name__, flush=True)
             return self.respond(422)

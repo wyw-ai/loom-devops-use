@@ -23,7 +23,7 @@
 | version | build、launch、update、reuse、rollback |
 | runtime | replica、start、stop、restart、scale、undeploy |
 | resource | launch、update、reuse、undeploy 中的依赖变更 |
-| network | edge_add、line_bind、zone_add、record_set、route_set、route_remove、line_unbind、edge_reset、edge_remove、record_remove、zone_remove、ingress |
+| network | gateway_attach、gateway_adopt、gateway_release、gateway_detach、edge_add、line_bind、zone_add、record_set、route_set、route_remove、line_unbind、edge_reset、edge_remove、record_remove、zone_remove、ingress |
 | maintenance | policy、backup、restore、prune |
 
 类别说明可用词汇。带意图的候选按实际授权和对象筛选，标注只读、所需字段和当前版本。空闲位置与当前部署不得互换。复用版本时先看 `used_by`，需要查证时用 `history(kind="release",application=...,ref=...)`。在同一位点切版本需继续持有原分配。授权不完整或配置漂移时停止。
@@ -36,7 +36,35 @@
 - 引用由站点依据调用主体、对象和事实生成，不能替代授权。查询不占资源。返回 cursor 时须继续核对后续候选。只有完整结果才可断言唯一。仅登记且没有获准来源时返回 no_match 与 stop。预检重新解析，变更前再次核权、核对计划指纹及执行归属。候选失效时重新查询，禁止把过期目标替换成另一个候选。
 - 同一应用可能同时有空位置和运行中的部署。收到“新开一套”只看空位，收到“更新”只看已有部署。不得用第一条、相似名称或一个看起来合理的新位置消除歧义。
 
-## 从公网节点到回滚
+<a id="updates"></a>
+
+## 检查来源和确认更新
+
+在现有八个 Action 中按对象查询。普通查询不刷新上游，只有明确请求检查时才读取[站点配置的来源](../../update-sources.md)。
+
+| 调用 | 证据与范围 |
+| --- | --- |
+| `inspect(application=…)` | `update_source` 描述应用当前的更新来源。按授权显示种类、名称、仓库或位置、引用、制品、检查方式和已登记修订。内部来源键用于选择，不能证明构建出处 |
+| `inspect(deployment=…)`、`history(application=…,kind="release",ref=…)` | `origin` 对应运行或指定的 Release。可含仓库、分支、提交、依赖提交、平台、运行号、制品与 SHA-256，按实际证据返回。来源权限不足时省略 |
+| `inspect(deployment=…,updates=true)` | 先核验 `check_updates` 及运行、候选两方来源权限。返回 `current_release_id`、运行出处 `origin`、当前配置 `update_source`、候选出处 `candidate_origin`、`update_state`、`change` 和 `hint` |
+
+优先读 Release 保存的证据。旧记录仅在原来源的修订与快照摘要吻合时读取对应证据，网页登记的 GitHub 快照可据此还原仓库与提交。无依据时返回历史快照、`verified=false`，候选也可能缺少出处。不得用今天的配置、文件名或相似版本补写历史。`verified` 的范围随来源而定，例如工作区只核对快照内容。
+
+检查比较运行与候选两组字段，分别为 `current_source / source`、`current / candidate`、`current_digest / candidate_digest`、`current_manifest / candidate_manifest`。按 `update_state` 决定下一步，不能仅凭 `change` 判断版本新旧。
+
+| 状态 | 处理 |
+| --- | --- |
+| `current` | 与本次核实的推荐快照一致。范围限于指定收件箱、分支、工作区或批准的镜像 |
+| `available` | 构建输入存在差异。展示来源和摘要后可预览，不能据此断言版本号更高 |
+| `diverged` | 有仓库或分支分歧，先核对是否有意换源，再明确选版 |
+| `manual`、`unbound` | 仅手工登记或没有有效绑定。可按授权选已登记版本，无法判断上游最新版本 |
+| `unavailable` | 刷新失败、存在在途操作或检查结果与当前候选不符。`change=false`，已登记快照仅供参考。按提示排查后重试 |
+
+更新已有部署时，用 `options(intent="update",deployment=…)` 核对原位置、来源和修订，取本次 `ref`，把检查返回的 `candidate` 作为 `revision` 传给 `preview`。目标、来源或快照变化时重新检查。按[确认与追踪规则](#plan)提交，凭原操作号查结果，再查部署实际版本、出处和健康。需要回退时，用 `options(intent="rollback",deployment=…)` 选择本部署历史中的可恢复版本，重新预览和确认。
+
+## 从网关管理到回滚
+
+网关可独立存在。先查 inspect(view=network)，查看已关联和可关联的实例。使用 [四种网关意图](ingress.md#gateway) 按资源关联、接管、归还或解绑。管理权、配置版本、真实连接三者分开判断。安装新网关与认领已有配置分别确认。
 
 业务意图通过 `options` 枚举。`query` 匹配对象名，动作名填 `intent`。返回 `parameter=changes` 时才将表中的业务参数放入 `changes`。部署和版本候选已包含全部位置标识，不能把整个候选复制给 `preview`。表中写入步骤都包含预览、审批、确认和读取操作结果。
 
@@ -114,7 +142,7 @@
 
 | Action | 输入方式 | 一次操作的范围 |
 | --- | --- | --- |
-| `check_updates` | 直接调用 `deployment, component?` | 只查候选、来源、版本差异、稳定期与不满足的条件。按组件独立报告，不安装 |
+| `check_updates` | 直接调用 `deployment, component?` | 当前仅支持默认组件 `project`。按授权刷新并比较候选，不安装。对外由 [inspect 的 updates 参数](#updates) 请求 |
 | `healthcheck` | 直接调用 `deployment, incident?` | 运行已登记、限时、无业务写入的探针，返回操作号和证据。只在关联故障的恢复条件得到验证后记录解决，不能手工把失败标成成功 |
 | `backup` | 预检 `deployment, data` | 为声明过的持久数据创建恢复点，返回 `backup_id`、一致性与可恢复性检查结果。未经验证的备份不能作为升级依据 |
 | `prune` | 预检 `deployment` | 列出并只清理计划中的过期未引用制品。保留当前、上一组可恢复版本与所有其他引用。不能触及持久卷、用户文件或备份 |

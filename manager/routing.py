@@ -274,6 +274,8 @@ def propose(db, site, grant, dep, release, action, args, bound, effect):
     routes = _snapshot(db, site, future, release, others)
     rendered = gateway.render(routes, proxy)
     affected = sorted({r["domain"] for r in previous + resolved["ingress"]})
+    from manager.gateways import check_routes
+    check_routes(db, site, affected)
     # Stop and scale modify the local pool only. They must still work with
     # a disconnected FRPS or DNS API. Do not create a tunnel on the way down.
     if action == "change_runtime" and args.get("intent") in (
@@ -289,6 +291,7 @@ def propose(db, site, grant, dep, release, action, args, bound, effect):
     bound["network"] = dict(
         resolved,
         resources=resources,
+        affected_domains=affected,
         baseline=current,
         target=hashlib.sha256(rendered.encode()).hexdigest(),
     )
@@ -380,6 +383,8 @@ def apply(db, site, op, bound, dep, release):
     plan = bound.get("network")
     if not plan:
         return
+    from manager.gateways import check_routes
+    check_routes(db, site, plan.get("affected_domains", []))
     others = [
         d
         for ref, d in db.all("deployment").items()

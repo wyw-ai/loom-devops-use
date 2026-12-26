@@ -86,6 +86,12 @@ class Catalog:
                             "新部署默认内部访问。已有入口沿用，配置节点路由用 route_set。")
             info["optional"] = dict(launch=["domain", "bindings", "revision"], update=["domain", "bindings", "revision"],
                                     reuse=["domain", "bindings"], rollback=[])[kind]
+        if kind in ("update","launch","switch_source","register","build") and info.get("source"):
+            from manager.sources import describe
+            source=self.site["sources"][info["source"]]
+            info["update_source"]=describe(source)
+            if kind=="update" and source.get("upstream"):
+                info["hint"]="先 inspect(deployment=部署标识,updates=true) 核对来源和最新版本。已核对时用本次 ref 与 revision 预览。"
         needed = [action, "get_operation"]
         if action == "publish":
             needed.extend(["build", "deploy"])

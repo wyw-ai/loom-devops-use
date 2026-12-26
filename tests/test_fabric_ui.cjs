@@ -253,7 +253,7 @@ async function run(page){
     await el('overview').getByText('更多操作').click();
     await el('overview').getByText('删除公网节点',{exact:true}).click();
     await review();
-    await el('list').getByText('尚未接入公网节点。').waitFor();
+    await el('list').getByText('尚未接入网关。').waitFor();
     assert.deepEqual(errors,[]);
   }catch(e){
     // Never copy the install command, credentials, downloaded script or other page contents.

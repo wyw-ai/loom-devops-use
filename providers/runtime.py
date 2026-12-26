@@ -131,6 +131,10 @@ def resolve(site, project, revision):
         project=project["project"],
         manifest=project["manifest"],
     )
+    from manager.sources import origin
+    proof=origin(source,revision,fingerprint)
+    if proof:
+        release["origin"]=proof
     if source.get("official") in ("registry", "chat") and not source.get("github"):
         release["official"] = source["official"]
     if source.get("official") in ("postgres", "redis") and not source.get("github"):
@@ -219,6 +223,9 @@ def build(site, release):
                     key = item["image"] + ":" + item["version"]
                     pin = site.get("pins", {}).get(key)
                     image = release.get("image_ref", key) if item["image"] == release.get("official") else key
+                    proof = release.get("origin") or {}
+                    if proof.get("kind") == "image" and proof.get("verified"):
+                        require(pin == "sha256:" + proof["sha256"], "image_changed")
                     require(pin and image_id(image) == pin, "image_changed")
                     artifacts[name] = pin
             elif item["kind"] == "oiapp" and item.get("source") == "offline":

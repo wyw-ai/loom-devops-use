@@ -36,7 +36,7 @@ class Replicas(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def docker(self, op, *args):
+    def docker(self, op, *args, timeout=None):
         if op == "run":
             self.assertEqual(args[args.index("--network") + 1], self.conf["network"])
             self.assertEqual(args[args.index("--pull") + 1], "never")
@@ -65,6 +65,13 @@ class Replicas(unittest.TestCase):
             row = next(r for r in self.rows.values() if r["Id"] == args[-1])
             name = row["Name"][1:]
             self.assertIn(op, ("rm", "start", "stop", "restart"))
+            if self.conf.get("graceful_stop_seconds"):
+                if op == "stop":
+                    self.assertEqual(args, ("--time", "-1", row["Id"]))
+                    self.assertEqual(timeout, self.conf["graceful_stop_seconds"])
+                elif op in ("rm", "start"):
+                    self.assertEqual(args, (row["Id"],))
+                    self.assertFalse(row["State"]["Running"])
             if op == "rm":
                 del self.rows[name]
             else:
@@ -82,8 +89,13 @@ class Replicas(unittest.TestCase):
             raise Refusal("health_failed")
 
     @contextmanager
-    def drain(self, config, address):
+    def drain(self, config, address, *, graceful_id=None):
         self.assertEqual(config, self.site["network"]["gateway"])
+        row = self.rows.get(address.split(":")[0])
+        if self.conf.get("graceful_stop_seconds") and row and row["State"]["Running"]:
+            self.assertEqual(graceful_id, row["Id"])
+        else:
+            self.assertIsNone(graceful_id)
         member = address.split("-")[-1].split(":")[0]
         self.calls.append(("drain", member))
         try:
@@ -169,6 +181,92 @@ class Replicas(unittest.TestCase):
         green = self.backends()["green"].split(":")[0]
         self.assertEqual(self.rows[green], before[green])
         self.action("probe", A)
+
+    def test_graceful_restart_and_update_pin_each_healthy_peer(self):
+        self.conf["graceful_stop_seconds"] = 35
+        self.action("apply")
+        old = deepcopy(self.rows)
+        for op, image, steps in (("restart", A, ["start"]), ("apply", B, ["rm", "run"])):
+            self.calls.clear()
+            self.action(op, image)
+            expected = []
+            for member, peer in (("blue", "green"), ("green", "blue")):
+                expected.extend([("probe", peer), ("drain", member), ("probe", peer)])
+                expected.extend((step, member) for step in ("stop", *steps, "probe", "restore"))
+            self.assertEqual(self.calls, expected)
+            for name, row in self.rows.items():
+                self.assertEqual(row["Image"], image)
+                self.assertEqual(row["Id"] == old[name]["Id"], op == "restart")
+
+    def test_graceful_update_restores_failed_member_without_force(self):
+        self.conf["graceful_stop_seconds"] = 35
+        self.action("apply")
+        self.calls.clear()
+        self.fail = "blue"
+        with self.assertRaisesRegex(Refusal, "health_failed"):
+            self.action("apply", B)
+        self.assertEqual(self.calls[:3], [("probe", "green"), ("drain", "blue"), ("probe", "green")])
+        self.assertEqual(self.calls[3:], [(op, "blue") for op in (
+            "stop", "rm", "run", "probe", "stop", "rm", "run", "probe", "restore")])
+        self.action("probe", A)
+
+    def test_graceful_roll_requires_active_healthy_peer_before_and_after_cutover(self):
+        self.conf["graceful_stop_seconds"] = 35
+        self.action("apply")
+        self.calls.clear()
+        self.dep["replicas"] = 1
+        with self.assertRaisesRegex(Refusal, "health_failed"):
+            self.action("restart")
+        self.assertFalse(self.calls)
+        self.dep["replicas"] = 2
+        self.fail = "green"
+        with self.assertRaisesRegex(Refusal, "health_failed"):
+            self.action("apply", B)
+        self.assertEqual(self.calls, [("probe", "green")])
+        self.calls.clear()
+        with patch.object(replicas.rt, "probe", side_effect=[None, Refusal("health_failed")]):
+            with self.assertRaisesRegex(Refusal, "health_failed"):
+                self.action("restart")
+        self.assertEqual(self.calls, [("drain", "blue"), ("restore", "blue")])
+
+    def test_graceful_roll_never_escalates_or_touches_another_id(self):
+        self.conf["graceful_stop_seconds"] = 35
+        self.action("apply")
+        original = deepcopy(self.rows)
+        for result in ("outcome_unknown", "still_running", "replaced"):
+            def stop(op, *args, timeout=None):
+                self.assertEqual(op, "stop")
+                self.assertEqual(timeout, 35)
+                if result == "outcome_unknown":
+                    raise Refusal(result)
+                if result == "replaced":
+                    self.docker(op, *args, timeout=timeout)
+                    self.rows[self.backends()["blue"].split(":")[0]]["Id"] = "c" * 64
+
+            for op, image in (("restart", A), ("apply", B)):
+                self.rows = deepcopy(original)
+                self.calls.clear()
+                code = "outcome_unknown" if result == "outcome_unknown" else "replica_changed"
+                with self.subTest(result=result, op=op), patch.object(replicas.rt, "docker", stop):
+                    with self.assertRaisesRegex(Refusal, code):
+                        self.action(op, image)
+                    self.assertEqual(self.calls[-1], ("restore", "blue"))
+
+    def test_graceful_stop_is_only_a_validated_two_member_site_option(self):
+        for seconds in (True, 0, -1, 121, "35", None):
+            self.conf["graceful_stop_seconds"] = seconds
+            with self.assertRaisesRegex(Refusal, "invalid_graceful_stop"):
+                self.action("apply")
+        self.conf["graceful_stop_seconds"] = 35
+        with self.assertRaisesRegex(Refusal, "invalid_graceful_stop"):
+            replicas.validate(dict(self.conf, members=self.conf["members"][:1]), self.shape)
+        self.assertFalse(self.calls)
+        del self.conf["graceful_stop_seconds"]
+        self.dep["graceful_stop_seconds"] = self.shape["graceful_stop_seconds"] = 35
+        self.action("apply")
+        self.calls.clear()
+        self.action("restart")
+        self.assertEqual([op for op, _ in self.calls], ["drain", "restart", "probe", "restore"] * 2)
 
     def test_foreign_peer_is_rejected_before_any_write(self):
         self.action("apply")

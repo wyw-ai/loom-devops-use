@@ -7,12 +7,17 @@ AREAS = {
     "version": ("build", "launch", "update", "reuse", "rollback"),
     "runtime": ("replica", "start", "stop", "restart", "scale", "undeploy"),
     "resource": ("launch", "update", "reuse", "undeploy"),
-    "network": ("edge_add", "line_bind", "zone_add", "record_set", "route_set", "route_remove",
+    "network": ("gateway_attach", "gateway_adopt", "gateway_release", "gateway_detach",
+                "edge_add", "line_bind", "zone_add", "record_set", "route_set", "route_remove",
                 "edge_reset", "line_unbind", "edge_remove", "record_remove", "zone_remove", "ingress"),
     "maintenance": ("policy", "backup", "restore", "prune"),
 }
 
 INTENTS = {
+    "gateway_attach": "关联已有 edge-use，可选择范围",
+    "gateway_adopt": "接管已关联网关的指定配置",
+    "gateway_release": "归还配置，保留现有业务",
+    "gateway_detach": "解除网关关联并归还配置",
     "edge_reset": "撤销公网节点身份，等待重新接入", "line_unbind": "解除未使用的环境线路",
     "edge_remove": "移除未绑定、无引用的公网节点", "record_remove": "移除未使用的外部解析关联",
     "zone_remove": "移除空的根域名",
@@ -57,7 +62,7 @@ TOOLS = {
         "仅登记来源没有匹配项时停止，告知需要管理员批准。不要猜位置或 ID。", **OBJECT, **PAGING,
         query=string("应用、环境、来源、部署或域名的名称片段。要做的动作填 intent"),
         area=string("不确定意图时仅传类别，查该类可用任务。资源供给见 inspect(environment)。", *AREAS),
-        intent=string("接入公网节点 edge_add，关联环境或切换线路 line_bind（WireGuard、FRP TCP、FRP WebSocket、直连），根域名 zone_add，解析 record_set，公网路由 route_set。GitHub 仅登记 github_register，授权来源登记 register，换源 switch_source，公开 GitHub 首发 connect，新部署 launch，更新 update，"
+        intent=string("已有 edge-use 用 gateway_attach，追加接管 gateway_adopt，归还 gateway_release，解除关联 gateway_detach。新建公网节点 edge_add，关联环境或切换线路 line_bind（WireGuard、FRP TCP、FRP WebSocket、直连），根域名 zone_add，解析 record_set，公网路由 route_set。GitHub 仅登记 github_register，授权来源登记 register，换源 switch_source，公开 GitHub 首发 connect，新部署 launch，更新 update，"
                       "复用 reuse，回滚 rollback，扩容缩容 scale，单副本操作 replica，重启 restart，停机 stop，下线 undeploy。其他任务可按 area 查。")),
     "preview": action(
         "预览变更，使用 options 的 ref。通常只传 ref，省略即沿用原清单。blocked 时按提示处理。"
@@ -69,7 +74,7 @@ TOOLS = {
         bindings=dict(type="object", description="仅按预检依赖提示指定"),
         replicas=dict(type="integer", minimum=1, description="scale 使用 preview(ref,replicas=目标总数)，不要传 changes"), ingress=LIST, add=LIST, update=LIST, remove=LIST,
         data=string("数据键"), backup_id=string(), destination=string("", "new", "replace"),
-        changes=dict(type="object", description="仅候选注明 parameter=changes 或维护策略时填写。edge_add 关联环境、line_bind 建立或切换线路时，transport 按候选选择，省略则沿用已有方式或站点默认。")),
+        changes=dict(type="object", description="仅候选注明 parameter=changes 或维护策略时填写。gateway_attach 传 resources 数组，空数组只关联。gateway_adopt 和 gateway_release 只选候选列出的资源键，gateway_detach 传空对象。edge_add 关联环境、line_bind 建立或切换线路时，transport 按候选选择，省略则沿用已有方式或站点默认。")),
     "apply": action(
         "执行已获准的部署或变更。确认用户要求执行且预览已批准，同时传原 plan_ref 和 confirm=true，只提交一次。"
         "排队或执行中用 get_operation 查询至终态，禁止重复发布。",
@@ -78,8 +83,8 @@ TOOLS = {
         "查询发布进度、结果。提供 operation_id 或 plan_ref 之一。仅 succeeded 且 deployed 不为 false 才算完成，"
         "公网还要检查 routes。", **REF),
     "inspect": action(
-        "查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索。查单项时仅传 application、environment 或 deployment 之一，省略 view。查部署更新可传 updates=true。"
-        "查公网节点、域名、线路方式与连通状态、路由用 view=network，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。", view=string("", "network", "replicas"), **OBJECT, query=string(), updates=dict(type="boolean"), **PAGING),
+        "查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索。查单项时仅传 application、environment 或 deployment 之一，省略 view。更新前用 deployment 和 updates=true 核对真实来源与当前、候选版本。仅 available 通过 options(intent=update,deployment) 取新引用并用 candidate 作为 revision 预览。unavailable 或 diverged 时先核实。"
+        "用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。", view=string("", "network", "replicas"), **OBJECT, query=string(), updates=dict(type="boolean"), **PAGING),
     "history": action(
         "按应用、部署、环境三选一查看有权访问的历史操作、版本、备份或事件。", **OBJECT,
         kind=string("", "operation", "release", "backup", "incident"), ref=string(), **PAGING),

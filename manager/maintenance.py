@@ -117,6 +117,10 @@ def observe(db, dep, cfg, *, active=lambda: True):
     if datetime.now(timezone.utc).hour not in window:
         return
     update = call(db, actor, "check_updates", dict(deployment=ref))
+    # A saved revision can still be previewed manually after a source change.
+    # Only a successfully checked candidate can advance unattended.
+    if update["update_state"] != "available":
+        return
     snapshot = dict(source=update["source"], revision=update["candidate"],
                     manifest=update["candidate_manifest"], digest=update["candidate_digest"])
     if update["change"] and active() and all(source_identity(q) != snapshot for q in watch["quarantine"]):
