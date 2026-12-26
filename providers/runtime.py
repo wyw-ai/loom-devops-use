@@ -449,8 +449,11 @@ def action(site, slot, dep, release, name, intent, key):
         require(artifact == item["version"], "package_changed")
         if "local_service" in slot:
             official_apps.before_action(site, slot, dep, release, intent)
-        provider = local_bundle if item["package"].startswith("bundle:") else local_oic
-        provider.reconcile(conf, intent, item["package"], artifact)
+        if item["package"].startswith("bundle:"):
+            local_bundle.reconcile(conf, intent, item["package"], artifact)
+        else:
+            rollout = local_oic.rollout_policy(slot, dep, intent, key)
+            local_oic.reconcile(conf, intent, item["package"], artifact, rollout=rollout)
         if "local_service" in slot and intent not in ("stop", "undeploy"):
             official_apps.check_ready(slot)
     elif unit["provider"] == "oic" and conf.get("url"):

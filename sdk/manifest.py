@@ -1,10 +1,18 @@
 """Resolve only immutable, operator-approved snapshots. Never run a command from a manifest."""
 
 import hashlib
+import re
 from pathlib import Path
 
 from manager.ingress import validate_endpoints
 from sdk.contract import Refusal, digest, fields, label, loads, require, unique
+
+
+def verify_package(home, artifact):
+    require(isinstance(artifact, str) and re.fullmatch("[0-9a-f]{64}", artifact),
+            "invalid_artifact")
+    package = inside(home, f"packages/{artifact}.zip")
+    require(package.is_file() and sha(package) == artifact, "package_changed")
 
 
 def read_document(path):

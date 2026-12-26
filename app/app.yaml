@@ -133,6 +133,29 @@
             "type": "object",
             "description": "仅按预检依赖提示指定"
           },
+          "rolling": {
+            "type": "object",
+            "description": "仅 scale 候选支持时可选。省略沿用策略，按候选 defaults 调整。",
+            "properties": {
+              "max_unavailable": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "max_surge": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "min_ready_seconds": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "drain_timeout": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          },
           "replicas": {
             "type": "integer",
             "minimum": 1,

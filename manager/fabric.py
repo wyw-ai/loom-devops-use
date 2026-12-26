@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS loom_devops.members (
     site_id uuid NOT NULL, node text NOT NULL, instance text NOT NULL, artifact text NOT NULL,
     seen_at timestamptz NOT NULL, PRIMARY KEY(site_id,node)
 );
+CREATE TABLE IF NOT EXISTS loom_devops.executor_members (
+    site_id uuid NOT NULL, node text NOT NULL, instance text NOT NULL, artifact text NOT NULL,
+    seen_at timestamptz NOT NULL, PRIMARY KEY(site_id,node)
+);
 CREATE TABLE IF NOT EXISTS loom_devops.coordinator (
     site_id uuid PRIMARY KEY REFERENCES loom_devops.sites(id),
     instance text NOT NULL, node text NOT NULL, epoch bigint NOT NULL, expires_at timestamptz NOT NULL
@@ -62,6 +66,39 @@ def nodes():
     require(2 <= len(values) <= 32 and len(values) == len(set(values))
             and all(re.fullmatch(r"[a-z][a-z0-9-]{0,39}", v) for v in values), "bad_cluster")
     return values
+
+
+def executor_pool(env):
+    """The operator alone binds executors with equivalent access to the target."""
+    pool = env.get("executors", [env.get("executor")])
+    require(isinstance(pool, list) and pool and all(isinstance(n, str) for n in pool)
+            and len(pool) == len(set(pool)) and set(pool) <= set(nodes())
+            and not ("executors" in env and "executor" in env), "executor_binding_required")
+    return pool
+
+
+def live_executors(db, pool):
+    rows = db.db.execute("""
+        SELECT node FROM loom_devops.executor_members WHERE site_id=%s AND node=ANY(%s)
+        AND seen_at > clock_timestamp()-interval '4 seconds'""", (db.site_id, pool))
+    return {row[0] for row in rows}
+
+
+def members(db):
+    """Return only node identities, health and digests, never local addresses."""
+    result = {node: dict(node=node) for node in nodes()}
+    for role, table in (("manager", "members"), ("executor", "executor_members")):
+        for node, artifact, alive in db.db.execute(
+            f"SELECT node,artifact,seen_at>clock_timestamp()-interval '4 seconds' "
+            f"FROM loom_devops.{table} WHERE site_id=%s", (db.site_id,)
+        ):
+            if node in result:
+                result[node][role] = dict(artifact=artifact, ready=alive)
+    row = db.db.execute("SELECT node,epoch FROM loom_devops.coordinator WHERE site_id=%s "
+                        "AND expires_at>clock_timestamp()", (db.site_id,)).fetchone()
+    if row and row[0] in result:
+        result[row[0]]["epoch"] = row[1]
+    return list(result.values())
 
 
 def emit(db, kind, sender, recipient, request_id, payload):

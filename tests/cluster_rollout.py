@@ -25,8 +25,10 @@ def exercise(wrapper):
 
     cfg = json.loads(run("config", "--format", "json"))
     project = cfg["name"]
-    managers = {"devops-a", "devops-b"}
-    expected = managers | {"edge", "executor-a", "executor-b", "redis"}
+    managers = {s for s in cfg["services"] if s.startswith("devops-")}
+    assert len(managers) >= 2
+    executors = {s.replace("devops-", "executor-") for s in managers}
+    expected = managers | executors | {"edge", "redis"}
     assert "trial" in project or "devcheck" in project, "refusing non-test project"
     assert expected <= cfg["services"].keys()
     for volume in cfg["volumes"].values():
@@ -35,7 +37,8 @@ def exercise(wrapper):
         assert all(volume["type"] != "bind" for volume in service.get("volumes", []))
 
     def states():
-        rows = run("ps", "-a", "--format", "{{.Service}} {{.State}}").decode().splitlines()
+        rows = run("ps", "-a", "--format", "{{.Name}} {{.Service}} {{.State}}").decode().splitlines()
+        rows = [row.split(maxsplit=1)[1] for row in rows if row.split()[0] != project + "-probe"]
         values = dict(row.split() for row in rows)
         assert len(values) == len(rows), "one container required per HA service"
         return values
@@ -53,8 +56,7 @@ def exercise(wrapper):
         # Match the exact bytes received via Core to Redis, allowing for
         # at-least-once delivery. Never echo stream contents or MACs.
         redis = ("exec", "-T", "redis", "redis-cli", "--raw")
-        routes = {"manager:observer", "manager:executor-a", "manager:executor-b",
-                  "executor-a:manager", "executor-b:manager"}
+        routes = {"manager:observer"} | {f"manager:{s}" for s in executors} | {f"{s}:manager" for s in executors}
         assert expected.keys() == routes
         lengths = {}
         for route in sorted(routes):
@@ -72,7 +74,9 @@ def exercise(wrapper):
     stopped = None
     completed = False
     injected = False
-    with subprocess.Popen([dc, *command, "edge", *python, "-u", "-c", entry, "probe", stage["artifact"]],
+    # A disposable test client needs the private site volume. The public edge must never mount it.
+    with subprocess.Popen([dc, "run", "--rm", "--no-deps", "--name", project + "-probe", "-T", "-e", "LOOM_DISPOSABLE_TEST=1",
+                           "--entrypoint", "python", "devops-a", "-I", "-B", "-u", "-c", entry, "probe", stage["artifact"]],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         try:
             child.stdin.write(source)
@@ -87,19 +91,20 @@ def exercise(wrapper):
                 if "control" not in record:
                     continue
                 service = "devops-" + record["node"]
-                assert service in managers
+                partner = "executor-" + record["node"]
+                assert service in managers and partner in executors
                 if record["control"] == "stop":
                     assert not injected and stopped is None
                     injected = True
                     stopped = service
-                    run("stop", "--timeout", "0", service)
+                    run("stop", "--timeout", "0", service, partner)
                     snapshot = states()
-                    assert snapshot[service] == "exited"
-                    assert all(snapshot[s] == "running" for s in expected - {service})
+                    assert snapshot[service] == snapshot[partner] == "exited"
+                    assert all(snapshot[s] == "running" for s in expected - {service, partner})
                 else:
                     assert record["control"] == "start" and service == stopped
                     assert states()[service] == "exited"
-                    run("start", service)
+                    run("start", service, partner)
                     stopped = None
                 child.stdin.write(b"ok\n")
                 child.stdin.flush()
@@ -110,7 +115,7 @@ def exercise(wrapper):
             if child.poll() is None:
                 child.terminate()
             if stopped is not None:
-                run("start", stopped)
+                run("start", stopped, stopped.replace("devops-", "executor-"))
     print(json.dumps(dict(result="passed", project=project)), flush=True)
 
 

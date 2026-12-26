@@ -17,7 +17,7 @@ HOME = Path("/state")
 BASE = Path("/opt/loom/dist/manager.zip")
 MARKER = b"<!-- cluster-rollout-v2 -->"
 VERSION = "trial-v2"
-NODES = {"a", "b"}
+NODES = set(os.environ["LOOM_CLUSTER_NODES"].split(","))
 
 
 def output(**fields):
@@ -50,6 +50,11 @@ def stage(database, site):
             data = original.read(file)
             if file.filename == "web/index.html":
                 data += b"\n" + MARKER + b"\n"
+            if file.filename == "executor/remote.py":
+                # Only a process actually running the new executor code can mark its DB connection.
+                data += (b"\n_run = tick\ndef tick(db, target, root, home):\n"
+                         b"    db.db.execute(\"SELECT set_config('application_name',%s,false)\","
+                         b"('trial-executor-v2-' + target,))\n    return _run(db,target,root,home)\n")
             archive.writestr(file, data)
     digest = sha256(buf.getvalue()).hexdigest()
     proc = subprocess.run([sys.executable, "-I", "-B", "/opt/loom/host/main.py", "stage", VERSION, digest],
@@ -59,16 +64,16 @@ def stage(database, site):
 
 
 def send(path, data=None, headers=None, node=None):
-    host = "devops-" + node if node else "127.0.0.1"
+    host = "devops-" + node if node else "edge"
     with closing(HTTPConnection(host, 8850, timeout=8)) as client:
-        client.request("POST" if data else "GET", path, data, headers or {})
+        client.request("POST" if data else "GET", path, data, {"Host": "127.0.0.1:8850", **(headers or {})})
         response = client.getresponse()
         body = response.read()
         assert response.status == 200, (path, response.status)
         if not node:
             upstream = response.getheader("X-DevOps-Upstream")
-            assert upstream in {"devops-a:8850", "devops-b:8850"}, "no upstream proof"
-            node = upstream.split(":")[0][-1]
+            assert upstream in {f"devops-{n}:8850" for n in NODES}, "no upstream proof"
+            node = upstream.split(":")[0].removeprefix("devops-")
         return body, node, response.getheader("Set-Cookie")
 
 
@@ -115,6 +120,13 @@ def traffic(name, headers, samples, errors, stop):
 def probe(database, site, digest):
     initial = sha256(BASE.read_bytes()).hexdigest()
     assert digest != initial and all(revision(node)[0] == initial for node in NODES)
+    def workers(release):
+        return dict(database.execute("""SELECT node, instance FROM loom_devops.executor_members
+          WHERE site_id=%s AND artifact=%s AND seen_at > clock_timestamp()-interval '4 seconds'""",
+                                     (site, release)).fetchall())
+
+    wait_for(lambda: workers(initial).keys() == NODES, "initial executors")
+    original = workers(initial)
     headers = {"Content-Type": "application/json"}
     agent = dict(headers, Authorization="Bearer " + (HOME / "oi.token").read_text("ascii").strip())
     browser = dict(headers, Origin="http://127.0.0.1:8850", **{"X-Loom-Console": "1"})
@@ -162,11 +174,13 @@ def probe(database, site, digest):
 
     down = up = None
     try:
-        wait_for(lambda: {x[2] for lane in samples.values() for x in lane} == NODES, "both upstreams")
+        wait_for(lambda: {x[2] for lane in samples.values() for x in lane} == NODES, "all upstreams")
         options = api("options", application="devops", environment="local", intent="update")
         choice, = [r for r in options["items"] if VERSION in r["revisions"]]
         plan = api("preview", ref=choice["ref"], revision=VERSION)
         assert plan["state"] == "ready" and plan["approval"] == "approved"
+        assert plan["strategy"] == "owner_last" and plan["replicas"] == len(NODES)
+        assert plan["units"] == ["Manager", "Executor"]
         start = time.monotonic()
         key = api("apply", plan_ref=plan["plan_ref"], confirm=True)["operation_id"]
         output(operation=key, before=initial, after=digest)
@@ -179,7 +193,7 @@ def probe(database, site, digest):
             return rows[0] if rows[0][1] == "succeeded" else None
 
         first, _, count, owner, old_epoch, release, req1 = wait_for(first_success, "first replica")
-        assert {owner, first} == NODES and release == digest and count == 1
+        assert owner != first and {owner, first} <= NODES and release == digest and count == 1
         assert revision(first)[0] == digest and revision(owner)[0] == initial
         assert api("get_operation", operation_id=key)["status"] == "running"
         assert commands() == [("executor-" + first,)] and coordinator() == (owner, old_epoch)
@@ -190,15 +204,17 @@ def probe(database, site, digest):
 
         def takeover():
             active = coordinator()
-            if active and active[0] == first and active[1] > old_epoch:
+            if active and active[0] in NODES - {owner} and active[1] > old_epoch:
                 return active
 
         new_owner, new_epoch = wait_for(takeover, "coordinator takeover")
         output(takeover=new_owner, epoch=new_epoch, since_fault_seconds=round(time.monotonic() - fault, 3))
-        wait_for(lambda: ("executor-" + owner,) in commands(), "successor dispatch")
+        wait_for(lambda: ("executor-" + owner,) in commands(), "successor dispatch", timeout=30 + 12 * len(NODES))
         same = api("get_operation", plan_ref=plan["plan_ref"])
         assert same["operation_id"] == key and same["status"] == "running"
-        assert revision() == (digest, new_owner)
+        assert all(revision(n)[0] == digest for n in NODES - {owner})
+        assert workers(digest).keys() == NODES - {owner}
+        output(upgraded_while_owner_offline=sorted(workers(digest)))
         time.sleep(.5)
         up = time.monotonic()
         control("start", owner)
@@ -212,6 +228,12 @@ def probe(database, site, digest):
         result = wait_for(finished, "release completion", timeout=100)
         deployment = api("inspect", deployment=result["deployment"])
         assert deployment["version"] == VERSION and deployment["health"] == "healthy"
+        inventory = api("inspect", view="replicas", deployment=result["deployment"])
+        assert inventory["runtime"] == "cluster" and len(inventory["items"]) == len(NODES)
+        assert sum(1 for pair in inventory["cluster"] if "epoch" in pair) == 1
+        assert any(s["step"] == "takeover" and s["previous"] == owner for s in result["steps"])
+        for pair in inventory["cluster"]:
+            assert all(pair[k]["ready"] and pair[k]["artifact"] == digest for k in ("manager","executor"))
         assert api("get_operation", plan_ref=plan["plan_ref"])["operation_id"] == key
         assert call(browser, "browser_resume")[0]["ref"] == user["ref"]
         for node in NODES:
@@ -219,24 +241,29 @@ def probe(database, site, digest):
         assert MARKER in send("/")[0]
         verified = time.monotonic()
         wait_for(lambda: {x[2] for lane in samples.values() for x in lane if x[0] > verified} == NODES,
-                 "both upgraded nodes serving via ingress")
+                 "all upgraded nodes serving via ingress")
         rows = executions()
-        assert len(rows) == 2
-        second, _, _, _, _, _, req2 = rows[1]
-        assert second == owner and req1 != req2
-        assert rows == [(first, "succeeded", 1, owner, old_epoch, digest, req1),
-                        (owner, "succeeded", 1, new_owner, new_epoch, digest, req2)], "execution mismatch"
+        requests = {r[-1] for r in rows}
+        assert len(rows) == len(requests) == len(NODES) and {r[0] for r in rows} == NODES
+        assert rows[0] == (first, "succeeded", 1, owner, old_epoch, digest, req1)
+        assert all(r[1:3] == ("succeeded", 1) and r[4] >= new_epoch and r[5] == digest for r in rows[1:])
+        final = workers(digest)
+        assert final.keys() == NODES and all(final[n] != original[n] for n in NODES)
+        active = database.execute("""SELECT application_name FROM pg_stat_activity
+                                  WHERE datname=current_database() AND application_name LIKE 'trial-executor-v2-%'""")
+        assert {r[0] for r in active} == {"trial-executor-v2-" + n for n in NODES}
+        output(executors_replaced=sorted(final), executor_code="v2")
         acknowledged = database.execute("""
             SELECT count(*) FROM loom_devops.executions x
               JOIN loom_devops.dispatch d USING(site_id,request_id)
               JOIN loom_devops.target_fence f ON f.site_id=x.site_id AND f.target=x.target
              WHERE x.site_id=%s AND x.operation_id=%s AND x.activated
                AND d.settled_at IS NOT NULL AND x.epoch=f.epoch""", (site, key)).fetchone()
-        assert acknowledged == (2,), "missing activation, fence or receipt"
+        assert acknowledged == (len(NODES),), "missing activation, fence or receipt"
         wait_for(lambda: all(done for _, _, _, done in deliveries()), "Core delivery")
         received = deliveries()
         counts = Counter(kind for kind, _, _, _ in received)
-        assert counts["event"] == counts["command"] == counts["receipt"] == 2
+        assert counts["event"] == 2 and counts["command"] == counts["receipt"] == len(NODES)
         streams = {}
         for kind, request, raw, done in received:
             envelope = json.loads(bytes(raw))
@@ -245,9 +272,9 @@ def probe(database, site, digest):
             route = envelope["from"] + ":" + envelope["to"]
             streams.setdefault(route, []).append(sha256(bytes(raw)).hexdigest())
             if kind != "event":
-                assert request in (req1, req2) and request == envelope["request_id"]
+                assert request in requests and request == envelope["request_id"]
         for kind in ("command", "receipt"):
-            assert {req for k, req, _, _ in received if k == kind} == {req1, req2}
+            assert {req for k, req, _, _ in received if k == kind} == requests
         output(core_deliveries=counts, attempts={r[0]: r[2] for r in rows},
                elapsed_seconds=round(time.monotonic() - start, 3))
     finally:

@@ -11,13 +11,18 @@ EDITABLE = {
     "build": "revision",
     "publish": "revision domain bindings ingress",
     "deploy": "domain bindings ingress",
-    "change_runtime": "replicas",
+    "change_runtime": "replicas rolling",
     "set_ingress": "domain add update remove",
     "set_policy": "changes",
     "backup": "data",
     "restore": "data backup_id destination",
 }
 HINT = {
+    "chat_listener_migration_required": "原实例占用固定端口。请与管理员约定首次交接窗口，勿自动停止正在服务的实例。",
+    "registry_migration_required": "请先核验并迁移原文件索引到 PostgreSQL，不能直接启动空库。",
+    "rolling_unsupported": "该运行时不支持所选滚动策略，请查看候选的 runtime 和 defaults。",
+    "invalid_rolling": "最大不可用数须小于目标数，与临时增量不能同时为零。请核对就绪与排空时间。",
+    "scale_unsupported": "先 inspect(view=replicas,deployment=...) 核对运行时和容量。Registry 多副本需使用 PostgreSQL。",
     "incompatible_exports": "更新会改变实例现有的对外能力，请核对包与实例导出后再试。",
     "migration_review_required": "当前版本或候选缺少已核准的数据兼容证明。请管理员核对数据格式、备份和回滚方案后再发布。",
     "gateway_scope_required": "请先核对网关配置归属，未获委托的路由不能随发布修改。",
@@ -172,7 +177,7 @@ def public_names(row):
 # detail views, which remain accessible without a separate note-reading tool.
 DIRECTORY_FIELDS = frozenset("""
     kind application environment deployment name display_name state health
-    version release_id replicas running_replicas ingress_status infrastructure
+    version release_id replicas running_replicas max_replicas self_managed ingress_status infrastructure
 """.split())
 
 

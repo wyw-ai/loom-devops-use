@@ -76,8 +76,9 @@ def materialize(site, data):
                 offline=template.get("offline", False),
                 taken_over=template.get("taken_over", False))
             # Logical environments share the host's replica pool and executor.
-            if "executor" in template:
-                envs[name]["executor"] = template["executor"]
+            for binding in ("executor", "executors"):
+                if binding in template:
+                    envs[name][binding] = template[binding]
             for edge in site.get("network", {}).get("edges", {}).values():
                 if base in edge.get("tunnels", {}):
                     edge["tunnels"][name] = edge["tunnels"][base]
@@ -107,14 +108,17 @@ def materialize(site, data):
         require(digest(node) == allocation["location"], "replica_slot_changed")
         require(name not in env["slots"] and project not in env["ingress"]["projects"],
                 "environment_conflict")
-        members = [dict(name=key) for key in ("blue", "green")]
+        capacity = node.get("max_replicas", 2)
+        require(type(capacity) is int and 1 <= capacity <= 256, "invalid_replicas")
+        names = (["blue", "green"] + [f"worker-{n}" for n in range(3, capacity + 1)])[:capacity]
+        members = [dict(name=key) for key in names]
         conf = dict(provider="docker", members=members, network=node["network"],
                     container_port=data["projects"][project]["port"], wait=30,
                     internal=True, restricted=True)
-        env["slots"][name] = dict(project=project, units=dict(web=conf), max_replicas=2)
+        env["slots"][name] = dict(project=project, units=dict(web=conf), max_replicas=capacity)
         env["ingress"]["projects"][project] = dict(
             domains=allocation["domains"], endpoints=["web"], default_access="public",
-            groups=dict(default=["blue", "green"], blue=["blue"], green=["green"]))
+            groups=dict(default=names, **{key: [key] for key in names}))
         for grant in operators:
             if _enabled(grant, base):
                 _allow(grant, "deployments", allocation["deployment"])

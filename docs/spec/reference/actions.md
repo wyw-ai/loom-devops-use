@@ -207,3 +207,18 @@ DevOps OIApp 在未指定页大小时分别取 4 条目录、6 条候选、5 条
 ```
 
 请求公网时还要核对部署入口的实际验证结果。若需要额外的环境或共享资源选择，按预检缺口重新选择，见 [Minecraft 验收](../goals/minecraft.md)。
+
+<a id="replica-set"></a>
+## 副本和发布进度
+
+用 `inspect(view="replicas", deployment=...)` 读取容量、成员和当前策略。控制集群按节点核对 Manager 和 Executor，业务进程按所属部署计数。通过 `options(intent="scale", deployment=...)` 选择允许的目标，`preview(ref=..., replicas=...)` 填目标总数。策略参数只使用候选允许的字段。发布或扩缩只确认一次，接管时沿用原操作号查询 `get_operation`，不得以重复提交代替查证。
+
+普通应用的副本目标与控制节点数分开。自更新预览返回 `strategy=owner_last`、`units`、节点数和观察期。自更新的每步需收到执行回执，再核对新一代 Manager、Executor 的摘要和心跳。查询操作的 `steps` 可以看到 `takeover`、任期、目标与 `pair_ready`。调度交接不另建 Release。
+
+```json
+{"ref":"<scale 候选的 ref>","replicas":3,"rolling":{"max_unavailable":0,"max_surge":1,"min_ready_seconds":2,"drain_timeout":30}}
+```
+
+- 仅在候选声明支持 `rolling` 时传入，字段和 `replicas` 同级。省略则继承。策略在扩缩成功后与部署一起保存，升级、重启、回退沿用。预览确认至少可用数和站点授权容量。时间单位均为秒。
+- OIC 逐个替换，允许先启动新成员，也可用不可用预算腾出槽位。两项预算不能同时为零。固定端口的 Docker 位置要求站点已配置优雅停止，拒绝临时新增与无法保留可用副本的变更。站点 GitHub 位置可设置 `max_replicas`，未配置时沿用两份容量。
+- Chat 与 PostgreSQL Registry 的新模板默认允许三份，初始一份。Registry 文件模式须先离线迁移。旧 Chat 独占端口要安排首次交接。管理台或 Agent 都不得为了完成一次普通发布自行中断旧实例。数据库备份与恢复按对应的数据服务流程进行。

@@ -77,6 +77,19 @@ def _private_file(path, minimum=1):
             and minimum <= path.stat().st_size <= 4096, "official_secret_missing")
 
 
+def _registry_file(value, protected):
+    require(isinstance(value, str) and Path(value).is_absolute(), "invalid_data_path")
+    path = _path(value)
+    require(not any(path.is_relative_to(p) for p in protected), "invalid_data_path")
+    return path
+
+
+def _check_legacy_registry(data):
+    # A legacy index is a migration source, never a PostgreSQL data directory.
+    # Preserve it separately and explicitly import it before switching slots.
+    require(not (data / "releases.json").exists(), "registry_migration_required")
+
+
 def _chat_secret(token):
     if not token.exists():
         with open(token, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
@@ -119,9 +132,20 @@ def generate(args):
         local["user"] = args.user
     ref = oic.instance_ref(channel, args.host, instance, package)
     grants = []
+    capacity = getattr(args, "max_replicas", None)
+    require(capacity is None or type(capacity) is int and capacity > 0, "invalid_replicas")
     if kind == "registry":
         grants.append(grant(channel, instance, read_env, READ))
-        cfg = dict(source=label(args.registry_source or env), state_dir=str(data))
+        cfg = dict(source=label(args.registry_source or env))
+        postgres = getattr(args, "postgres_dsn_file", None)
+        if postgres is not None:
+            _check_legacy_registry(data)
+            path = _registry_file(str(postgres), (*paths, Path(args.payload).resolve()))
+            _private_file(path)
+            cfg["postgres_dsn_file"] = str(path)
+        else:
+            require(capacity is None or capacity == 1, "registry_migration_required")
+            cfg["state_dir"] = str(data)
         if args.publisher or args.artifact_origin:
             require(args.publisher and args.artifact_origin, "publisher_origin_required")
             for origin in args.artifact_origin:
@@ -171,6 +195,8 @@ def generate(args):
                 releases={pin: str(package_dir / "app.yaml")}, config=cfg)
     slot = dict(project=project, source=source, local_service=kind, consumer=probe,
                 capabilities=[kind], data=dict(db=str(data)), units={kind: conf})
+    if kind == "chat" or "postgres_dsn_file" in cfg:
+        slot["max_replicas"] = capacity or 3
     src = dict(project=project, official=kind, current=revision,
                revisions={revision: dict(path=str(root), digest=snapshot(root))})
     patch = dict(sources={source: src}, environments={env: dict(slots={name: slot})})
@@ -198,8 +224,19 @@ def validate(slot, release):
             "official_site_mismatch")
     data = _path(slot["data"]["db"])
     cfg = conf["config"]
+    capacity = slot.get("max_replicas", 1)
+    require(type(capacity) is int and capacity > 0, "invalid_replicas")
+    protected = (data, _path(conf["local"]["state_dir"]),
+                 *(Path(p).parent for p in conf["releases"].values()))
     if kind == "registry":
-        require(str(data) == cfg["state_dir"], "official_site_mismatch")
+        require(cfg.keys() <= {"postgres_dsn_file", "state_dir", "source", "artifact_origins",
+                               "publishers"} and cfg.get("source"), "official_site_mismatch")
+        if "postgres_dsn_file" in cfg:
+            require("state_dir" not in cfg, "official_site_mismatch")
+            _registry_file(cfg["postgres_dsn_file"], protected)
+        else:
+            require(str(data) == cfg.get("state_dir"), "official_site_mismatch")
+            require(capacity == 1, "registry_migration_required")
     else:
         require(cfg.get("operator") == "consumer:" + probe["instance_ref"] + ":" + probe["token_env"],
                 "official_site_mismatch")
@@ -214,8 +251,7 @@ def validate(slot, release):
                 and type(cfg["port"]) is int and 0 < cfg["port"] <= 65535
                 and cfg["deployment"] == slot["project"] and cfg["view_id"] == conf["instance"],
                 "official_site_mismatch")
-        _chat_files(cfg, (data, _path(conf["local"]["state_dir"]),
-                          *(Path(p).parent for p in conf["releases"].values())))
+        _chat_files(cfg, protected)
 
 
 def before_action(site, slot, dep, release, intent):
@@ -224,7 +260,9 @@ def before_action(site, slot, dep, release, intent):
         return
     kind = slot["local_service"]
     conf = slot["units"][kind]
-    require(dep.get("replicas", 1) == 1 and not dep.get("ingress")
+    count = dep.get("replicas", 1)
+    require(type(count) is int and 0 < count <= slot.get("max_replicas", 1)
+            and not dep.get("ingress")
             and site["sources"][slot["source"]].get("official") == kind, "official_site_mismatch")
     data = _path(slot["data"]["db"])
     require(data.is_dir(), "invalid_data_path")
@@ -235,6 +273,9 @@ def before_action(site, slot, dep, release, intent):
         _check_legacy_chat(data)
         for key in CHAT_FILES:
             _private_file(_path(cfg[key]), 32 if key == "token_file" else 1)
+    elif "postgres_dsn_file" in conf["config"]:
+        _check_legacy_registry(data)
+        _private_file(_path(conf["config"]["postgres_dsn_file"]))
     for env, record in site["environments"].items():
         for key, other in record.get("slots", {}).items():
             if (env, key) == (dep["environment"], dep["name"]):
@@ -290,7 +331,10 @@ def main():
             p.add_argument("--" + key, required=True)
         for key in ("project", "slot", "instance", "credential-env", "user", "ca-file"):
             p.add_argument("--" + key)
+        p.add_argument("--max-replicas", type=int,
+                       help="Allowed replica count (defaults to 3 for Chat and PostgreSQL Registry)")
         if kind == "registry":
+            p.add_argument("--postgres-dsn-file", help="Absolute private DSN file for shared Registry state")
             p.add_argument("--registry-source")
             p.add_argument("--publisher")
             p.add_argument("--publisher-env", default="LOOM_REGISTRY_PUBLISH")

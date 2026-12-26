@@ -78,7 +78,16 @@ class Catalog:
         if required:
             info["required"] = required
         if kind == "scale":
+            from manager.rollout import profile
+            dep = self.deps[info["deployment"]]
+            slot = self.site["environments"][dep["environment"]]["slots"][dep["name"]]
             info["hint"] = "用 preview(ref, replicas=目标副本总数)，参数与 ref 同级，不传 changes。"
+            units = list(slot.get("units", {}).values())
+            initial = len(units[0]["members"]) if units and units[0].get("provider") == "docker" and units[0].get("members") else 1
+            info.update(max_replicas=slot.get("max_replicas"), replicas=dep.get("replicas", initial))
+            if config := profile(slot):
+                info.update(config, optional=["rolling"], rolling=dep.get("rolling", config["defaults"]))
+                info["hint"] += " 可选 rolling，省略沿用。先查副本，再检查预览的滚动预算。"
         if kind in ("register", "switch_source"):
             info.update(optional=["manifest"], hint="用 preview(ref) 登记。仅修改清单路径时补传 manifest，应用名由引用确定。")
         if kind in ("launch", "reuse", "update", "rollback"):
@@ -242,6 +251,10 @@ class Catalog:
             if dep and ingress.infrastructure(self.site, dep):
                 continue
             if dep and intent in RUNTIME:
+                if intent == "scale":
+                    slot = self.site["environments"][env].get("slots", {}).get(dep["name"], {})
+                    if dep["deployment"] == self.site.get("self_deployment_ref") or not slot.get("max_replicas"):
+                        continue
                 yield self.choice(intent, "change_runtime", dict(base, intent=intent), row,
                                   required=["replicas"] if intent == "scale" else [])
                 continue

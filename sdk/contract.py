@@ -81,7 +81,7 @@ CHANGES = {
     "publish": ("revision", "deployment project environment name bindings ingress"),
     "deploy": ("release_id", "deployment project environment name bindings ingress"),
     "rollback": ("deployment release_id", ""),
-    "change_runtime": ("deployment intent", "replicas"),
+    "change_runtime": ("deployment intent", "replicas rolling"),
     "set_ingress": ("deployment", "expected_revision add update remove"),
     "undeploy": ("deployment", ""),
     "set_policy": ("deployment expected_revision changes", ""),
@@ -111,7 +111,7 @@ def check(action, args, preflight=False):
             fields(value, "", "deployment project environment")
             require(len(value) == 1)
             label(next(iter(value.values())))
-        elif key in ("input", "bindings", "changes"):
+        elif key in ("input", "bindings", "changes", "rolling"):
             require(type(value) is dict)
         elif key in ("ingress", "add", "update", "remove"):
             require(type(value) is list and 0 < len(value) <= 64)
@@ -149,6 +149,7 @@ def check(action, args, preflight=False):
     if action == "change_runtime":
         require(args["intent"] in ("start", "stop", "restart", "scale"))
         require(("replicas" in args) == (args["intent"] == "scale"))
+        require("rolling" not in args or args["intent"] == "scale")
     if action == "save_project":
         require(
             args["mode"] in ("create", "update")

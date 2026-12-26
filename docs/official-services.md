@@ -28,7 +28,25 @@
 
 以下命令在安装了管理器的机器上执行，示例使用同一台已连入 OIS 的 Linux OIC。站点提供已批准的 OI 平台发行包中 `apps/registry` 目录、固定提交的 `loom-chat` 源码、Python 3.10 以上和可访问的 OIS。分别用真实发布版本、OIC 的 Host 和通道标识替换示例值。使用自签站点 CA 时传 `--ca-file`，仅回环测试可用 HTTP。
 
-Chat 额外需要以下准备。
+### 副本与更新
+
+先准备支持 `oic app create` 和 `oic app rollout` 的 OIC。首次发布创建一个逻辑实例，默认启动一个 Worker。Chat 和使用 PostgreSQL 的 Registry 默认允许扩到三个，用 `--max-replicas` 设置站点上限。管理台的「运行副本 → 扩缩容」和 Agent 的 `options(intent="scale")` 可调整数量和滚动预算。普通更新会核对目标包摘要和实例修订，保留原授权、对外身份与固定监听地址。多个 Worker 仍共用一个 OIC 进程和宿主。
+
+Registry 多副本须准备单独的 PostgreSQL 库。将连接串放入仅 OIC 账号可读的绝对路径文件，放在数据、源码、制品和回执目录之外。Registry 账号需要创建和使用 `loom_registry` schema 的权限。文件索引模式只允许单副本。
+
+已有站点首次迁移应安排维护窗口，先保存站点配置、安装回执、发行包和业务库备份。
+
+- 旧 Registry 停写后备份 `releases.json`，按原配置停止并下线旧实例。用新包执行 `runtime/oiapp-registry migrate --source "$SOURCE" --index "$INDEX" --postgres-dsn-file "$DSN_FILE"`，分别传原来源、冻结索引绝对路径和专用连接文件。核对迁移结果后使用新目录和新配置登记，验证历史查询、下载、授权后再恢复写入。新写入产生后不能用旧索引回滚。
+- 原先独占端口的 Chat 要先停旧实例，再让 OIC 接管监听端口。以后更新不再需要这一步。旧 SQLite 站点还需按下文迁移数据库。
+- 由原持有者按原回执管理实例，不能手工清理回执绕过校验。在临时站点运行 [端到端验收](../tests/oic_rollout_e2e.py) 前，先按脚本说明准备独立数据库和事件总线。
+
+### 多副本验收记录
+
+在 Windows 临时站点用真实 OIS、OIC、PostgreSQL 和 Redis 运行上述脚本。DevOps 依次从一份扩到三份、更换包、回滚、重启、重复提交同一操作、缩至两份，最后停启和下线。更换包时更新测试构建标记，检查包摘要变化。在线阶段通过 OIS 持续请求，Registry 成功 259 次，Chat 成功 201 次，没有请求失败。Chat 保留原群历史和固定端口。
+
+分别在各仓库验证 Worker 故障。Chat 运行新代码、回退及拒绝坏包期间读取成功 186 次。杀掉接收者后，未确认事件重新投递，旧代确认被拒，接手进程可以确认。Registry 正常滚动期间 390 次请求成功。额外强杀正在处理请求的 Registry 进程时，144 次成功，1 次返回 `CALL_RESULT_UNKNOWN`。OIC 补足进程，调用方仍须先核实该次结果。不能从日常滚动通过推断强杀任意进程也能保留在途请求。
+
+### Chat 前置条件
 
 - 在 OIC 服务实际调用的 Python 环境中执行 `python3 -m pip install -r /opt/src/loom-chat/requirements.txt`，安装 psycopg 3 和 redis-py。Windows 使用 `python`。核对 OIC 的 PATH，OIC 安装应用包时不会自动安装依赖。
 - 为 Chat 创建独立 PostgreSQL 数据库，授予 Chat 角色在该库建表和读写权限。使用直连或会话池，视图锁和发布锁需要固定连接。聊天记录、补读位置和待发布事件都保存在这里。与 DevOps 管理库和 RA 数据库分开备份。
@@ -42,6 +60,7 @@ common=(--environment lab --host lab --channel lab --ois https://ois.example.org
         --receipt-dir /srv/devops/state/receipts)
 python3 -B -m providers.official_apps registry "${common[@]}" \
   --out /opt/catalog/registry-v1 --revision v1 --payload /opt/oi/apps/registry \
+  --postgres-dsn-file /opt/ops/private/registry.postgres.url --max-replicas 3 \
   --data-dir /opt/ops/state/registry --publisher team --artifact-origin http://127.0.0.1:8851
 python3 -B -m providers.official_apps chat "${common[@]}" \
   --out /opt/catalog/chat-v1 --revision v1 --payload /opt/src/loom-chat \
@@ -53,7 +72,7 @@ python3 -B -m providers.official_apps chat "${common[@]}" \
 
 - 管理器保管来源快照、安装回执和站点配置。每次生成使用新目录，保持发行文件不可写。若管理器和 OIC 使用不同账号，给 OIC 用户只读遍历输出目录、读取 `source/package` 和执行 Registry 二进制的权限。管理器以指定的非 root 用户运行本机 CLI。Windows 和同账户启动时省略 `--user`。
 - 业务数据目录归 OIC 用户且仅其可写。Chat 的独立令牌文件夹需事先创建，文件不存在时生成随机令牌。适配器、回环 HTTP 服务和 Redis 发布与接收线程随同一实例启停，发布 11 个操作和 `message_received` 事件。一个实例固定绑定一个 Actor。Chat 的 `--data-dir` 仅用于检查遗留文件，管理器需能列出目录。目录备份与恢复会返回 `external_backup_required`。请用 PostgreSQL 工具备份和恢复 Chat 库。
-- Registry 始终提供 6 个查询操作。仅在同时指定发布者和可访问的制品源时额外为同一实例生成独立写授权，用于发布包和组合。可调用的动作仍受清单的 `exports.actions` 限制。上例使用同机 [DevOps 制品服务](iteration.md) 的回环端口，跨机交付需选择目标设备可访问的受信 HTTPS 地址。索引持久化在 `releases.json`。目录启动不自动发布项目，也不授予设备安装权。
+- Registry 始终提供 6 个查询操作。仅在同时指定发布者和可访问的制品源时额外为同一实例生成独立写授权，用于发布包和组合。可调用的动作仍受清单的 `exports.actions` 限制。上例使用同机 [DevOps 制品服务](iteration.md) 的回环端口，跨机交付需选择目标设备可访问的受信 HTTPS 地址。上例索引持久化在专用 PostgreSQL 库。文件模式的索引保存在 `releases.json`。目录启动不自动发布项目，也不授予设备安装权。
 
 ### 迁移旧 Chat 实例
 

@@ -101,6 +101,6 @@ Chat 和 Registry 的服务构建从完整提交历史计算数据格式相关�
 
 ## 长连接服务的滚动更新与重启
 
-仅当两个 Docker 副本均接流量、应用可自行收尾且客户端支持重连时，站点管理员可在 `site.json` 的 `environments.<环境>.slots.<位置>.units.<单元>` 中与 `members` 同级设置 `"graceful_stop_seconds": 35`（整数 1–120 秒）。OIS 自身收尾约需 22 秒。未配置时仍按原规则等待旧 worker 退出或确认目标 TCP 连接排空。
+当至少两个 Docker 副本均接流量、应用可自行收尾且客户端支持重连时，站点管理员可在 `site.json` 的 `environments.<环境>.slots.<位置>.units.<单元>` 中与 `members` 同级设置 `"graceful_stop_seconds": 35`（整数 1–120 秒）。OIS 自身收尾约需 22 秒。未配置时仍按原规则等待旧 worker 退出或确认目标 TCP 连接排空。
 
-执行器逐台核验另一副本健康，确认 Docker 网关的新 Nginx worker 已接管、旧 worker 已退出或正在关闭，等待 12 秒重试窗口并复核目标身份，再用 `docker stop --time -1` 让应用结束已有连接。该配置只限制客户端等待时间。超时按 `outcome_unknown` 处理，核对原操作和容器状态后再继续，禁止强杀。
+执行器在摘流前后分别核验所有其他目标副本的身份和健康，确认 Docker 网关的新 Nginx worker 已接管、旧 worker 已退出或正在关闭，等待 12 秒重试窗口并复核目标身份，再用 `docker stop --time -1` 让应用结束已有连接。该配置只限制客户端等待时间。超时按 `outcome_unknown` 处理，核对原操作和容器状态后再继续，禁止强杀。

@@ -69,6 +69,8 @@ def validate_archive(data):
             if name == "requirements.txt":
                 require(body.replace(b"\r\n", b"\n") == (BASE / name).read_bytes().replace(b"\r\n", b"\n"),
                         "host_upgrade_required")
+        if os.getenv("LOOM_CLUSTER_NODES"):
+            require("executor/remote.py" in names, "invalid_package")
         require({"web/server.py", "web/index.html", "manager/state.py", "manager/api.py",
                  "executor/jobs.py", "sdk/contract.py", "requirements.txt"} <= names, "invalid_package")
 

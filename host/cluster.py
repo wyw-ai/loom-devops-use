@@ -6,11 +6,9 @@ from pathlib import Path
 import secrets
 import signal
 import subprocess
+import sys
 import threading
 
-import psycopg
-
-from executor import remote
 from host import catalog
 from manager import fabric
 from sdk.contract import Refusal, require
@@ -88,20 +86,32 @@ def execute(home, database, *, local=LOCAL, binary="/opt/loom/loom-devops-bus"):
                    LOOM_BUS_NODES=",".join(fabric.nodes()),
                    LOOM_BUS_REDIS=os.environ["LOOM_BUS_REDIS"],
                    LOOM_BUS_KEY=(home / "bus.token").read_text("ascii").strip())
+    from host.main import command
+    from start import read
+    initial = read(home / "cluster.json")["initial"]
+    native = os.getenv("LOOM_NATIVE_SITE")
+    site = Path(native) if native else None
+    worker = Path(__file__).with_name("executor_worker.py")
+    child = None
     with lock(local / ".executor.lock"), subprocess.Popen([binary], env=env) as relay:
         try:
             while not stopping.is_set():
-                try:
-                    with closing(database(home)) as db:
-                        db.listen()
-                        while not stopping.is_set():
-                            require(relay.poll() is None, "relay_stopped")
-                            remote.tick(db, target, local, home)
-                            db.wait_for_work(timeout=.25)
-                except psycopg.Error:
-                    print("Executor database unavailable, reconnecting", flush=True)
-                    stopping.wait(1)
+                require(relay.poll() is None, "relay_stopped")
+                if child is None or child.poll() is not None:
+                    if child is not None and child.returncode != 0:
+                        stopping.wait(1)
+                    if stopping.is_set():
+                        break
+                    active = local / "active"
+                    version = active.read_text("ascii").strip() if active.exists() else initial
+                    command(home, version, 0, site=site)  # admission, integrity and archive checks
+                    child = subprocess.Popen([sys.executable, "-I", "-B", str(worker),
+                                              str(home), str(local), version], stdin=subprocess.DEVNULL)
+                stopping.wait(.15)
         finally:
+            if child and child.poll() is None:
+                child.terminate()
+                child.wait()
             relay.terminate()
             try:
                 relay.wait(timeout=6)

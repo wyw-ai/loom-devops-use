@@ -206,7 +206,7 @@ def discover(db, site, grant, args):
                 "release_id",
                 "state",
                 "revision",
-                "display_name", "description", "replicas",
+                "display_name", "description", "replicas", "rolling",
                 "capabilities",
                 "purpose",
                 "observed_at",
@@ -500,6 +500,10 @@ def describe_units(db, site, deployment, result):
     from manager.units import members
 
     release = db.get("release", deployment.get("release_id"), False)
+    slot = site["environments"].get(deployment.get("environment"), {}).get("slots", {}).get(deployment.get("name"), {})
+    result["max_replicas"] = slot.get("max_replicas")
+    if deployment.get("deployment") == site.get("self_deployment_ref") and site.get("self_deployment_ref"):
+        result["self_managed"] = True
     services, versions = deployment_units(db, site, deployment, release=release)
     if services:
         result["services"] = services

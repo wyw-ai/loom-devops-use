@@ -82,7 +82,7 @@ def validate(conf, shape):
     require(type(members) is list and members, "invalid_replicas")
     if "graceful_stop_seconds" in conf:
         seconds = conf["graceful_stop_seconds"]
-        require(len(members) == 2 and type(seconds) is int and 0 < seconds <= 120,
+        require(len(members) >= 2 and type(seconds) is int and 0 < seconds <= 120,
                 "invalid_graceful_stop")
     hosts, ports = set(), set()
     for member in members:
@@ -122,7 +122,8 @@ def _slots(site, dep, unit, conf, shape):
             name=name, member=member["name"], labels=labels, active=index < count,
             address=f'{name}:{shape["port"]}', network=conf["network"],
             port=shape["port"], local=member.get("port"), wait=conf.get("wait", 12),
-            graceful_stop_seconds=conf.get("graceful_stop_seconds"),
+            graceful_stop_seconds=dep.get("rolling", {}).get("drain_timeout", conf.get("graceful_stop_seconds")),
+            stable=dep.get("rolling", {}).get("min_ready_seconds", 0),
             mounts=mounts[index], tls=tls, restricted=conf.get("restricted", False),
             probe=(shape["health"] if conf.get("internal") else
                    f'{scheme}://127.0.0.1:{member["port"]}{shape["health"]}'),
@@ -250,7 +251,7 @@ def _stop_gracefully(slot, row):
             "replica_changed")
 
 
-def _roll(slot, old, artifact, op, config, peer=None):
+def _roll(slot, old, artifact, op, config, peers=()):
     from providers import gateway
 
     previous = old and old["Image"]
@@ -260,27 +261,39 @@ def _roll(slot, old, artifact, op, config, peer=None):
         require(op == "apply", "wrong_image")
     graceful = slot["graceful_stop_seconds"] is not None
     drain_options = {}
+
+    def verify_capacity():
+        require(peers, "health_failed")
+        for other, row in peers:
+            require(row, "health_failed")
+            _check(other, row["Image"], row["Id"])
+
+    def admit(cid):
+        result = _check(slot, artifact, cid)
+        if slot["stable"]:
+            time.sleep(slot["stable"])
+            result = _check(slot, artifact, cid)
+        return result
+
     if graceful and old and old["State"]["Running"]:
         require(config, "gateway_not_configured")
-        require(peer and peer[0]["active"] and peer[1], "health_failed")
-        other, row = peer
-        _check(other, row["Image"], row["Id"])
+        verify_capacity()
         drain_options["graceful_id"] = old["Id"]
     # Stop/undeploy and scale-in are pre-drained by the ingress controller.
     with gateway.drain(config, slot["address"], **drain_options) if config else nullcontext():
         if drain_options:
-            _check(other, row["Image"], row["Id"])
+            verify_capacity()
         if graceful and old:
             _stop_gracefully(slot, old)
         if old and previous == artifact:
             rt.docker("restart" if old["State"]["Running"] and not graceful else "start", old["Id"])
-            return _check(slot, artifact, old["Id"])
+            return admit(old["Id"])
         flags = () if graceful else ("-f",)
         if old:
             rt.docker("rm", *flags, old["Id"])
         try:
             cid = _create(slot, artifact)
-            return _check(slot, artifact, cid)
+            return admit(cid)
         except Refusal as error:
             if not old or error.code == "outcome_unknown":
                 raise
@@ -320,8 +333,8 @@ def action(site, dep, unit, conf, op, artifact, shape):
         for index, (slot, row) in enumerate(existing):
             if slot["active"]:
                 # The previous member may already be running a new image and ID.
-                peer = existing[1 - index] if slot["graceful_stop_seconds"] else None
-                actual = _roll(slot, row, artifact, op, gateway, peer)
+                peers = [p for i, p in enumerate(existing) if i != index and p[0]["active"]]
+                actual = _roll(slot, row, artifact, op, gateway, peers)
                 existing[index] = slot, actual
     for slot, row in reversed(existing):
         if not row:

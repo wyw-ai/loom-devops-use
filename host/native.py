@@ -49,8 +49,7 @@ def prepare(db, home, actor, bindings):
     require(not (home / "cluster.json").exists() and not (home / "enabled").exists()
             and not db.pending() and not db.get("project", APPLICATION, False)
             and not db.get("deployment", catalog.DEPLOYMENT, False), "site_in_use")
-    require(set(bindings) == set(envs) and set(bindings.values()) <= set(nodes),
-            "executor_binding_required")
+    require(set(bindings) == set(envs), "executor_binding_required")
     require("devops" not in site["sources"] and "local" not in envs
             and not any(src["project"] == APPLICATION for src in site["sources"].values()),
             "self_slot_conflict")
@@ -61,16 +60,21 @@ def prepare(db, home, actor, bindings):
                     "self_grant_conflict")
     for name, node in bindings.items():
         env = envs[name]
-        require("executor" not in env or env["executor"] == node, "executor_conflict")
+        pool = fabric.executor_pool({"executors": node.split(",")})
+        if "executor" in env or "executors" in env:
+            require(fabric.executor_pool(env) == pool, "executor_conflict")
         require(not any(s.get("monitor") for s in env.get("slots", {}).values()),
                 "legacy_monitor_review_required")
-        env["executor"] = node
+        if "executors" not in env and len(pool) == 1:
+            env["executor"] = pool[0]
+        else:
+            env["executors"] = pool
     argv = [sys.executable, "-I", "-B", str(main.BASE / "host/adapter.py"), str(home),
             catalog.DEPLOYMENT, str(db.path)]
     unit = dict(provider="native", argv=argv, timeout=75)
     site["self_deployment_ref"] = catalog.DEPLOYMENT
     envs["local"] = dict(slots=dict(manager=dict(project=APPLICATION, units=dict(manager=unit))),
-                         executor=nodes[0])
+                         executors=nodes)
     site["sources"]["devops"] = dict(project=APPLICATION, builder=dict(argv=argv), revisions={})
     for field, value in [("projects", APPLICATION), ("sources", "devops"),
                          ("environments", "local"), ("deployments", catalog.DEPLOYMENT)]:

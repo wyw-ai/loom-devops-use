@@ -53,7 +53,7 @@ const actions={...netActions,publish:'构建并发布',deploy:'复用已有版�
 const kinds={project:'应用',environment:'运行环境',deployment:'部署'};
 let choices={};
 const results={queued:'排队中',running:'执行中',succeeded:'已完成',failed:'失败',blocked:'受阻',not_accepted:'尚未受理',cancelled:'已取消',unknown:'待核实',rolled_back:'已回滚'};
-const steps={definition_committed:'配置已保存',recovering:'正在恢复',recovered:'恢复完成',started:'开始执行',verified:'验证通过',switching:'切换版本',healthy:'健康检查通过',build:'构建制品',ingress:'更新入口',scale:'调整副本',restart:'重启部署',probe:'健康检查',...results};
+const steps={receipt:'已核对执行回执',verifying_pair:'等待管理和执行节点就绪',coordinating:'已确定发布负责人',takeover:'接管发布',dispatched:'已交给执行节点',pair_ready:'管理与执行版本已核对',executor_finished:'执行完成',reassigned:'已改派未领取步骤',definition_committed:'配置已保存',recovering:'正在恢复',recovered:'恢复完成',started:'开始执行',verified:'验证通过',switching:'切换版本',healthy:'健康检查通过',build:'构建制品',ingress:'更新入口',scale:'调整副本',restart:'重启部署',probe:'健康检查',...results};
 const states={running:'运行中',stopped:'已停止',removed:'已下线',failed:'失败',starting:'启动中',unknown:'待核实'};
 const errorText={
   gateway_scope_required:'发布需要网关路由的管理权。请在「网关管理 → 配置与归属」核对相应入口。',
@@ -150,6 +150,11 @@ Object.assign(errorText,{
   unknown_revision:'站点没有登记这个版本，请刷新后重新选择。',
   source_denied:'无法使用这个应用来源，请联系管理员检查授权。',
   source_changed:'来源内容与登记时不同，请管理员重新确认版本。',
+  registry_migration_required:'请先将当前 Registry 索引迁入 PostgreSQL 并核对，再启用多副本。',
+  chat_listener_migration_required:'首次托管 Chat 须安排端口交接。确认维护窗口后先停止原单实例，再启动托管版本。',
+  invalid_rolling:'请核对滚动策略。至少保留一个可用副本，临时增量与最大不可用不能同时为零。',
+  rolling_unsupported:'该运行时不支持此滚动策略。请核对可用容量与排空时间。',
+  executor_unconfirmed:'执行端或管理端未确认新版本，已暂停后续切换，请核对节点状态。',
   scale_unsupported:'副本数超过已分配的容量，或此部署不支持调整副本。',
   zone_not_managed:'站点未管理这个域名，请先确认域名范围。',
   plan_expired:'计划已过期，请返回修改并重新预览。',
@@ -1004,7 +1009,7 @@ function summary(d){
     }
     const buttons=node('div','line service-tools');
     if(d.state!=='removed'){
-      if(!choices.intents||choices.intents.length)buttons.append(button('启停与副本',()=>changeOptions('runtime',target)));
+      if(!d.self_managed&&(!choices.intents||choices.intents.length))buttons.append(button('启停与副本',()=>changeOptions('runtime',target)));
       buttons.append(button('复用已有版本',()=>changeOptions('reuse',target)),
         button('回滚版本',()=>changeOptions('rollback',target)),button('管理域名',()=>select('networkTab')));
       const more=['backup','restore','prune','set_policy','undeploy'];
@@ -1132,7 +1137,7 @@ function progress(data){
   }
   box.append(pairs({'应用':data.application||data.project,'环境':data.environment,'操作人':data.actor,'受理时间':formatTime(data.created),
     '完成时间':data.finished&&formatTime(data.finished),'说明':errorText[data.code]||data.code}));
-  for(const step of data.steps||[])box.append(node('div','step',node('span','dot'),steps[step.step]||step.step,node('small','',formatTime(step.at))));
+  for(const step of data.steps||[])box.append(node('div','step',node('span','dot'),[steps[step.step]||step.step,step.owner&&('负责人 '+step.owner),step.epoch&&('任期 '+step.epoch),typeof step.target==='string'?step.target:''].filter(Boolean).join(' · '),node('small','',formatTime(step.at))));
   if(data.operation_id)box.append(node('div','idLine',node('small','','操作号'),node('code','grow',data.operation_id),copy(data.operation_id)));
   if(dirty)cache.delete(target.deployment);
   if(data.status==='succeeded'&&data.deployed!==false&&data.deployment&&data.action!=='undeploy'){
@@ -1381,8 +1386,35 @@ function changeOptions(intent,scope={},match={}){
     }
     if(c.intent==='scale'){
       const replicas=node('input');
-      replicas.type='number';replicas.name='replicas';replicas.min='1';replicas.required=true;replicas.value=detail.replicas||1;
-      custom.append(node('label','','目标副本数',replicas));
+      replicas.type='number';replicas.name='replicas';replicas.min='1';replicas.required=true;replicas.value=c.replicas||detail.replicas||1;
+      if(c.max_replicas)replicas.max=c.max_replicas;
+      custom.append(node('label','','目标副本数'+(c.max_replicas?' · 最多 '+c.max_replicas:''),replicas));
+      if(c.rolling){
+        const limits=node('div','rolling-limits'),summary=node('p','guidance');
+        const labels={max_unavailable:'最多不可用',max_surge:'最多临时新增',min_ready_seconds:'就绪观察（秒）',drain_timeout:'排空超时（秒）'};
+        const values={};
+        for(const [key,label] of Object.entries(labels)){
+          const el=node('input');
+          el.type='number';el.required=true;el.name='roll_'+key;el.value=c.rolling[key];
+          el.min=key==='drain_timeout'?1:0;el.max=key.startsWith('max_')?c.max_replicas:300;
+          if(c.runtime==='docker'){
+            if(key==='max_surge')el.readOnly=true;
+            if(key==='drain_timeout')el.max=c.defaults.drain_timeout;
+          }
+          values[key]=el;
+          limits.append(node('label','',label,el));
+        }
+        const update=()=>{
+          const n=Number(replicas.value),down=Number(values.max_unavailable.value),extra=Number(values.max_surge.value);
+          values.max_unavailable.max=Math.max(0,n-1);
+          const valid=down<n&&extra+down>0;
+          values.max_unavailable.setCustomValidity(valid?'':'至少保留一个可用副本，临时增量与最大不可用不能同时为零');
+          summary.textContent=valid?'逐个更新 · 至少保留 '+(n-down)+' 个就绪副本 · 最多占用 '+(n+extra)+' 个槽位':'请调整滚动策略，确保至少一个副本可用';
+        };
+        limits.addEventListener('input',update);replicas.addEventListener('input',update);update();
+        custom.append(summary,node('details','extra',node('summary','','滚动更新策略'),limits,
+          node('small','',c.runtime==='docker'?'固定端口不支持临时新增。':'应用升级、重启和回滚沿用此策略。')));
+      }
     }
     if(c.requires_digest_approval)custom.append(node('p','guidance','构建完成后，需先由站点批准制品才能安装。'));
     custom.oninput=event=>{
@@ -1478,6 +1510,7 @@ async function previewOption(id){
   if(c.checkedRevision)params.revision=c.checkedRevision;
   else if(f.revision&&f.revision.value!==c.revision)params.revision=f.revision.value;
   if(f.replicas)params.replicas=Number(f.replicas.value);
+  if(f.roll_max_surge)params.rolling=Object.fromEntries(Object.entries(f).filter(([key])=>key.startsWith('roll_')).map(([key,el])=>[key.slice(5),Number(el.value)]));
   if(f.manifest?.value.trim())params.manifest=f.manifest.value.trim();
   if(!$('publishField').hidden&&$('publishDomain').value.trim())params.domain=$('publishDomain').value.trim();
   const bindings=[...$('fields').querySelectorAll('select[data-dependency]')];
@@ -1808,6 +1841,8 @@ function showPlan(pre,a,input){
   body.append(pairs({'操作':pre.title||$('changeTitle').textContent,'部署':input.name||title?.name||scope.deployment,'应用':pre.application||scope.project||input.application,'环境':scope.environment||input.environment,
     '制品编号':input.release_id,'清单路径':input.manifest,'依赖':pre.assembly?.length?undefined:input.bindings&&Object.entries(input.bindings).map(([key,b])=>key+' → '+b.ref).join('、'),
     '版本':nextVersion&&[oldVersion,nextVersion].filter(Boolean).join(' → '),'执行顺序':pre.sequence,'变更意图':({scale:'调整副本数',stop:'停止',start:'启动',restart:'重启'})[intent],'副本数':input.replicas&&[detail.replicas,input.replicas].filter(Boolean).join(' → '),
+    '自更新':pre.strategy==='owner_last'?(pre.replicas+' 个节点 · 管理端与执行端逐一核对 · 负责人最后更新'):undefined,
+    '滚动策略':pre.rolling&&('至少 '+pre.min_ready+' 个就绪，临时新增上限 '+pre.rolling.max_surge+'，观察 '+pre.rolling.min_ready_seconds+' 秒，排空 '+pre.rolling.drain_timeout+' 秒'),
     '应用来源':[input.previous_source,input.source].filter(Boolean).join(' → '),'恢复目标':input.destination==='replace'?'覆盖原数据':input.destination==='new'?'新位置':'','数据':input.data,
     '新增地址':!pre.ingress&&input.domain||input.add?.map(x=>x.domain+(x.path||'/')).join('、'),
     '解绑地址':input.remove?.map(x=>{const r=detail.ingress?.find(i=>i.ingress_id===x.ingress_id);return r?r.domain+r.path:x.ingress_id}).join('、'),

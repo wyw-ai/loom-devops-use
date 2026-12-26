@@ -8,8 +8,9 @@
 | 同一仓库如何交付多个服务，如何从主干构建更新指定部署 | [站点接入与制品清单](../update-sources.md#server-ci) · [交付与发布分工](architecture/deployment.md#sources) · [检查结果与更新步骤](reference/actions.md#updates) · [来源与更新验收](goals/acceptance.md#updates) |
 | 已有 Caddy、Nginx 如何登记、接管和归还 | [网关归属验收](goals/ingress.md#ownership) · [网关分工](architecture/ingress.md) · [交互契约](reference/ingress.md#gateway) |
 | 页面与对象如何对应，如何验收从接入到回滚 | [五个入口与应用详情](architecture/console.md) · [跨入口验收](goals/acceptance.md#console) |
+| 如何按 N 个副本滚动，交接发布权，检查执行器 | [运行边界](architecture/distributed.md#replica-set) · [故障验收](goals/acceptance.md#replica-set) · [操作](reference/actions.md#replica-set) |
 | 怎样部署 DevOps 自己、更新期间如何继续接收请求 | [Compose 启动与自更新](../self-host.md) · [活动版本与执行权](architecture/distributed.md#local) |
-| 多台管理器怎样交接，跨主机如何防止重复执行 | [双副本与执行权](architecture/distributed.md#cluster) · [跨主机目标](architecture/distributed.md#topology) · [故障验收](architecture/distributed.md#tests) |
+| 多台管理器怎样交接，跨主机如何防止重复执行 | [多副本与执行权](architecture/distributed.md#cluster) · [跨主机目标](architecture/distributed.md#topology) · [故障验收](architecture/distributed.md#tests) |
 | 第一次拿到仓库，如何让 Agent 独立启动并证明能发布 | [本机启动](../running.md#local-start) · [引导边界](architecture/deployment.md#bootstrap) · [首次启动验收](goals/acceptance.md#bootstrap) |
 | Agent 要查、发布或恢复时，该调用什么、需要什么权限 | [面向任务的八个 Action 与内部授权](reference/actions.md) |
 | 空白会话能否完成部署、遇到歧义能否停下 | [八个原场景、资源装配与网页验收](goals/acceptance.md#cold) · [本机运行](../ra-evaluation.md) |

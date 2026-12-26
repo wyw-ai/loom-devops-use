@@ -82,7 +82,8 @@ class Replicas(unittest.TestCase):
     def probe(self, url, wait):
         self.assertEqual(wait, 12)
         member = {"http://127.0.0.1:18901/ready": "blue",
-                  "http://127.0.0.1:18902/ready": "green"}[url]
+                  "http://127.0.0.1:18902/ready": "green",
+                  "http://127.0.0.1:18903/ready": "gold"}[url]
         self.calls.append(("probe", member))
         if member == self.fail:
             self.fail = None
@@ -252,7 +253,23 @@ class Replicas(unittest.TestCase):
                         self.action(op, image)
                     self.assertEqual(self.calls[-1], ("restore", "blue"))
 
-    def test_graceful_stop_is_only_a_validated_two_member_site_option(self):
+    def test_three_member_roll_rechecks_every_peer_before_draining(self):
+        self.conf["graceful_stop_seconds"] = 35
+        self.conf["members"].append(dict(name="gold", port=18903))
+        self.action("apply")
+        self.calls.clear()
+        self.fail = "gold"
+        with self.assertRaisesRegex(Refusal, "health_failed"):
+            self.action("apply", B)
+        self.assertEqual(self.calls, [("probe", "green"), ("probe", "gold")])
+        self.dep["rolling"] = dict(min_ready_seconds=2, drain_timeout=35)
+        with patch("providers.replicas.time.sleep") as sleep:
+            self.action("apply", B)
+            self.assertEqual(sleep.call_count, 3)
+        self.assertEqual([m for action, m in self.calls if action == "stop"], ["blue","green","gold"])
+        self.action("probe", B)
+
+    def test_graceful_stop_requires_multiple_members(self):
         for seconds in (True, 0, -1, 121, "35", None):
             self.conf["graceful_stop_seconds"] = seconds
             with self.assertRaisesRegex(Refusal, "invalid_graceful_stop"):
@@ -407,3 +424,20 @@ class ReplicaTLS(unittest.TestCase):
             finally:
                 server.shutdown()
                 worker.join()
+
+class ComposeLayout(unittest.TestCase):
+    def test_all_manager_and_executor_volumes_are_paired(self):
+        from cluster_compose import render
+        for count in (2, 3, 7, 32):
+            text = render(count)
+            self.assertEqual(text.count("    <<: *executor\n"), count)
+            self.assertEqual(text.count("    <<: *manager\n"), count)
+            nodes = text.split("LOOM_CLUSTER_NODES: ")[1].splitlines()[0].split(",")
+            self.assertEqual(len(set(nodes)), count)
+            for name in nodes:
+                self.assertEqual(text.count(f"node-{name}:/node]"), 2)
+                self.assertIn(f"node-{name}:/node-{name}", text)
+                self.assertIn(f"devops-{name}:8850", text)
+        for count in (1, 33):
+            with self.assertRaises(ValueError):
+                render(count)

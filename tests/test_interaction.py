@@ -300,3 +300,39 @@ class Interaction(TestCase):
         self.assertEqual(self.db.all("plan"), before)
         self.execute(scale, replicas=2)
         self.assertEqual(self.call("inspect", **self.trial.target)["replicas"], 2)
+
+    def test_agent_scales_an_approved_pool_and_keeps_policy(self):
+        from unittest.mock import patch
+        from providers import runtime
+        self.trial.start()
+        target = self.trial.target
+        slot = self.trial.slot
+        dep = self.db.get("deployment", target["deployment"])
+        release = self.db.get("release", dep["release_id"])
+        spec = release["spec"]
+        spec["document"]["units"] = dict(server=dict(provider="oic", artifact="app"))
+        pin = "b"*64
+        spec["document"]["artifacts"]["app"] = dict(kind="oiapp", source="offline", package="sample", version=pin)
+        release["artifacts"]["app"] = pin
+        self.db.put("release", dep["release_id"], release)
+        root = self.trial.root
+        slot["units"]["server"] = dict(provider="oic", instance="demo", package="sample",
+            releases={pin: str(root / "app.yaml")}, local=dict(host="lab", channel="local",
+            binary=str(root / "oic"), config=str(root / "oic.yaml")))
+        self.trial.write()
+        scale = self.option("scale", **target)
+        self.assertEqual(scale["runtime"], "oic")
+        self.assertEqual(scale["max_replicas"], 3)
+        self.blocked(scale, "invalid_rolling", replicas=3, rolling=dict(max_unavailable=3))
+        self.blocked(scale, "invalid_rolling", replicas=3, rolling=dict(max_surge=0))
+        self.blocked(scale, "invalid_rolling", replicas=3, rolling=dict(drain_timeout=True))
+        self.blocked(scale, "invalid_rolling", replicas=3, rolling=dict(host="other"))
+        with patch.object(runtime, "action") as action:
+            self.execute(scale, replicas=3, rolling=dict(min_ready_seconds=4))
+            changed = action.call_args.args[2]
+            self.assertEqual(changed["replicas"], 3)
+            self.assertEqual(changed["rolling"]["min_ready_seconds"], 4)
+            self.execute(self.option("scale", **target), replicas=2)
+        observed = self.call("inspect", view="replicas", **target)
+        self.assertEqual(len(observed["items"]), 2)
+        self.assertEqual(observed["rolling"], dict(scale["defaults"], min_ready_seconds=4))

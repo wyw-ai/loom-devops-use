@@ -1,7 +1,6 @@
 """Fixed native builder and runner for the private supervisor's own manager."""
 
 from pathlib import Path
-import re
 import socket
 import sys
 
@@ -9,14 +8,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sdk.contract import Refusal, compact, fields, loads, require
-from sdk.manifest import inside, sha, snapshot
-
-
-def verify_package(home, artifact):
-    require(isinstance(artifact, str) and re.fullmatch("[0-9a-f]{64}", artifact),
-            "invalid_artifact")
-    package = inside(home, f"packages/{artifact}.zip")
-    require(package.is_file() and sha(package) == artifact, "package_changed")
+from sdk.manifest import inside, snapshot, verify_package
 
 
 def _control(home, action, artifact):

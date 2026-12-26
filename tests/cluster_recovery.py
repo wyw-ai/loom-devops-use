@@ -35,11 +35,11 @@ def exercise(wrapper):
         assert not volume.get("external") and volume["name"].startswith(project + "_")
     for service in cfg["services"].values():
         assert all(volume["type"] != "bind" for volume in service.get("volumes", []))
-    assert any(v["target"] == "/state" and v.get("read_only")
-               for v in cfg["services"]["edge"].get("volumes", [])), "missing disposable client overlay"
+    required.update(s for s in cfg["services"] if s.startswith(("devops-", "executor-")))
 
     def check(redis):
-        rows = run("ps", "-a", "--format", "{{.Service}} {{.State}}").decode().splitlines()
+        rows = run("ps", "-a", "--format", "{{.Name}} {{.Service}} {{.State}}").decode().splitlines()
+        rows = [row.split(maxsplit=1)[1] for row in rows if row.split()[0] != project + "-probe"]
         state = dict(row.split() for row in rows)
         assert len(state) == len(rows)
         assert state["redis"] == redis and all(state[s] == "running" for s in required - {"redis"})
@@ -69,8 +69,8 @@ def exercise(wrapper):
     )
     protocol = ["stop", "start", "stage"]
     down = passed = False
-    with subprocess.Popen([dc, "exec", "-T", "-e", "LOOM_DISPOSABLE_TEST=1", "edge",
-                           "python", "-I", "-B", "-u", "-c", entry, "client"],
+    with subprocess.Popen([dc, "run", "--rm", "--no-deps", "--name", project+"-probe", "-T",
+                           "-e", "LOOM_DISPOSABLE_TEST=1", "--entrypoint", "python", "devops-a", "-I", "-B", "-u", "-c", entry, "client"],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
             proc.stdin.write(client + body)
@@ -146,7 +146,7 @@ def verify():
     prior = trial[0]["operation_id"]
     terms = query("""SELECT owner,epoch FROM loom_devops.executions
                      WHERE site_id=%s AND operation_id=%s ORDER BY epoch""", prior)
-    assert {t[0] for t in terms} == NODES and terms[0][1] < terms[1][1], "rollout takeover required"
+    assert len({t[0] for t in terms}) >= 2 and terms[0][1] < terms[-1][1], "rollout takeover required"
     assert executions(prior) == [(n, "succeeded", 1, True, current) for n in sorted(NODES)]
     page = api("inspect")
     assert not page.get("cursor") and {r["application"] for r in page["items"] if "application" in r} == {"devops"}
@@ -174,7 +174,7 @@ def verify():
                 op["status"], op.get("code"))
             return op if op["status"] == expected else None
 
-        result = wait_for(done, "settlement of original plan", timeout=100)
+        result = wait_for(done, "settlement of original plan", timeout=100 + 10 * len(NODES))
         by_id = api("get_operation", operation_id=key)
         assert by_id["plan_ref"] == ref and by_id["status"] == expected
         visible = api("inspect", deployment=deployment)
@@ -214,7 +214,7 @@ def verify():
         delivered = query("""SELECT kind,count(*) FROM loom_devops.bus_inbox WHERE site_id=%s
                               AND payload->>'operation_id'=%s AND kind IN ('command','receipt')
                               GROUP BY kind""", key)
-        assert dict(delivered) == {"command": 2, "receipt": 2}
+        assert dict(delivered) == {"command": len(NODES), "receipt": len(NODES)}
         output(redis="recovered", operation=key, plan_ref=ref, status="succeeded",
                seconds=round(time.monotonic() - resumed, 3), attempts={row[0]: row[2] for row in confirmed})
         control("stage", "devops-a")

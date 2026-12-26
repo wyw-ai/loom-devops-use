@@ -64,13 +64,20 @@ docker compose -p loom-ops-trial exec -T -e LOOM_DISPOSABLE_TEST=1 devops python
 验收完成可用 `docker compose -p loom-ops-trial down` 停止测试项目并保留数据。
 
 <a id="cluster"></a>
-## 两个管理器滚动更新
+## 多节点滚动更新
 
-在独立项目中使用以下命令。单实例站点和集群使用不同的项目名、端口和卷。双副本模板按空站点初始化，禁止把正在运行的单机站点目录拿来初始化集群。
+在独立项目中使用以下命令。单实例站点和集群使用不同的项目名、端口和卷。默认模板含两组 Manager 与 Executor，按空站点初始化，禁止把正在运行的单机站点目录拿来初始化集群。
 
 ```sh
 docker compose -f compose.cluster.yaml -p loom-cluster up -d --build --wait
 docker compose -f compose.cluster.yaml -p loom-cluster ps
+```
+
+三节点示例可用下面的命令替代上一组命令。生成器接受 2 至 32，节点身份、独立卷和入口上游一起生成。后续命令也使用同一份文件和项目名。站点一经初始化就固定控制节点集合，不能用覆盖文件的方式对已有站点热增删控制节点。业务部署的副本数可独立调整。
+
+```sh
+python3 cluster_compose.py 3 -o compose.three.yaml
+docker compose -f compose.three.yaml -p loom-cluster up -d --build --wait
 ```
 
 管理台与 OI 管理 API 仍在 `http://127.0.0.1:8850/`。单入口内置读请求故障切换，外部正式访问须另配置受信入口。在有管理权限的主机上，沿用上面的 `ops` 命令，只需把目标服务改为任意一个在线管理器。
@@ -84,19 +91,20 @@ ops stage v2 "$digest" < dist/v2/manager.zip
 
 版本只需登记一次，通过管理台或同一组 OI 动作提交更新。使用 `ops update` 可以直接登记并提交。CLI 的 `exec` 连接只持续到目标容器停止。若其断开，切换到另一在线容器，使用已获得的 `operation_id` 或 `plan_ref` 查询进度。受理后无需重提。初始应用仍为 devops，目标仍为 local / manager。管理库、共享策略、包和登录会话均保留。
 
-- `devops-a` 与 `devops-b` 独立受理，当前持有者按单一操作号发布。任一节点的管理进程停止，另一台会在租约失效后接管。若待升级的节点仍离线，操作等待该目标恢复，超过核验期限将停在未决状态。
-- `executor-a` 与 `executor-b` 只执行各自收到的任务，节点级控制通过对应卷里的私有套接字完成。其他业务应用须在站点配置中为运行环境显式指定 `executor`（例如 `"executor":"b"`），并预装运行时、来源和操作授权。初始配置只批准了管理器自身。
-- 管理器发布包不包含固定宿主、独立 Executor 容器、Go 桥接二进制或 PostgreSQL。更新这些组件须独立维护。入口、管理库、Redis 与物理主机当前各只有一份。管理节点故障接管不会提供这些基础设施的容灾。
+- 各 Manager 独立受理，当前持有者按单一操作号发布。任一节点的管理进程停止，其余在线节点会在租约失效后竞选接管。若待升级的节点仍离线，操作等待该目标恢复，超过核验期限将停在未决状态。
+- Executor 只领取自己的任务，节点级控制通过对应卷里的私有套接字完成。其他业务应用须在站点配置中为运行环境显式指定 `executor`（例如 `"executor":"b"`）或等权的 `"executors":["a","b","c"]`，并预装运行时、来源和操作授权。初始配置只批准了管理器自身。
+- `manager.zip` 包含 Manager 与 Executor 业务代码。旧 Executor 结算当前步骤后退出，固定启动器按批准摘要重载新代。管理台的「运行副本」和 `inspect(view="replicas", deployment=...)` 可核对每个节点两个进程的实际摘要、心跳、负责人及任期。首次从旧启动器迁入要先升级宿主并初始化集群表。宿主、Go 桥接、代理和数据库仍单独维护。入口、管理库、Redis 与物理主机当前各只有一份。管理节点故障接管不会提供这些基础设施的容灾。
 - 默认镜像在 Go 构建阶段编译 [Loom Core 桥接](../bridge/README.md)。离线构建时，将受信的 Linux 二进制放入 `bridge/offline/loom-devops-bus`，设置 `DEVOPS_BUS_SHA256` 为已独立核对的摘要。另需预备基础镜像、Redis 镜像和 Python wheel。受信的管理器与执行器共享站点卷。桥接由执行器启动，正式配置不给入口挂载状态卷。
 
 ### 可重复的故障演练
 
-仅用于专门的空白临时站点。需要主机 Python 3，首次运行只使用新的项目名。测试覆盖文件让一次性的探针在入口容器内读取实验授权。演练会强停一个管理器，恢复它，另一次会停止 Redis 并发布不可启动的候选包。两个脚本必须顺序运行，不可用在正式站点。
+仅用于专门的空白临时站点。需要主机 Python 3，首次运行只使用新的项目名。临时客户端使用测试站点专属卷，入口不挂载任何凭据。演练会同时强停同一节点的 Manager 和 Executor，恢复它，另一次会停止 Redis 并发布不可启动的候选包。两个脚本必须顺序运行，不可用在正式站点。
 
 ```sh
+python3 cluster_compose.py 3 -o compose.trial.yaml
 cat > dc-trial <<'EOF'
 #!/bin/sh
-exec docker compose -p loom-ops-trial-ha -f compose.cluster.yaml -f tests/compose.trial.yaml "$@"
+exec docker compose -p loom-ops-trial-ha -f compose.trial.yaml "$@"
 EOF
 chmod 700 dc-trial
 export DEVOPS_PORT=49281 DEVOPS_HOST_IMAGE=loom-ops-trial:ha
@@ -106,15 +114,28 @@ LOOM_DISPOSABLE_TEST=1 python3 tests/cluster_recovery.py ./dc-trial
 ./dc-trial down
 ```
 
-第一个脚本在非负责人更新完成后强停负责人，确认存活节点取得更高代次、在原负责人离线期间派出下一步，再恢复原容器。要求两台实际程序版本、网页标识、浏览器会话、操作号、收件与 Redis 原始信封摘要均一致。第二个脚本断开 Redis 后提交回退，验证恢复前没有副作用，恢复后只执行一次，最后验证启动失败保留旧版。两个脚本分别统计入口请求数、错误和延迟。
+第一个脚本在非负责人更新完成后强停负责人，确认存活节点取得更高代次、在原负责人离线期间派出下一步，再恢复原容器。要求所有管理和执行节点的实际程序版本、网页标识、浏览器会话、操作号、收件与 Redis 原始信封摘要均一致。第二个脚本断开 Redis 后提交回退，验证恢复前没有副作用，恢复后只执行一次，最后验证启动失败保留旧版。两个脚本分别统计入口请求数、错误和延迟。
+
+### 三节点和五节点演练记录
+
+在同一 Docker 主机的隔离 Compose 项目分别启动三对、五对 Manager 和 Executor。经入口提交一次更新，首节点完成后强停当时负责发布的两个进程。其他节点在原负责人离线时继续，最后恢复该节点补齐。用测试包特有的 PostgreSQL 连接标记确认每个新版 Executor 都在运行。下表的请求数按健康检查、已授权的 Agent 接口和浏览器会话接口顺序统计，未在客户端重试。
+
+| 节点对数 | 交接 | 新负责人接管 | 整轮更新 | 三类成功请求 | 失败 | 最慢请求 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 3 | A → C | 3.358 秒 | 27.181 秒 | 309 / 293 / 292 | 0 | 115 ms |
+| 5 | E → B | 3.051 秒 | 42.520 秒 | 471 / 459 / 456 | 0 | 1,014 ms |
+
+两轮都从任期 1 切换到 2，每节点各一次执行和一次回执。分别断开 Redis 4.226 秒、4.344 秒后重新连通，断开期间没有执行回滚，恢复后均按原操作完成。不可启动的候选包发布失败，旧包继续服务。两轮恢复测试另有 656 和 923 次探测成功，无失败。
+
+实际验证了进程级交接。探测不能证明采样间隔内每一条请求或长连接都能成功，未模拟物理主机或共享数据库故障。管理台浏览器测试 `python -B -m unittest tests.test_cluster_ui` 使用真实本地管理器和临时库的五组测试心跳，检查桌面和移动宽度下的负责人、版本、刷新和布局。该测试需 Node、Playwright 与 Chrome，Agent 接口测试直接调用管理动作。
 
 ## 已有原生 PostgreSQL 站点接管
 
 已有站点使用 `python3 -B -m host.native`。在固定宿主版本的仓库目录执行。保留原有站点路径、管理库和授权环境变量。不要把现有数据库指给空站点的 Compose 初始化器。
 
 1. 备份管理库并在隔离库试恢复，备份站点目录、密钥、项目材料、旧程序和服务单元。确认没有待执行操作、监视策略或迭代任务。宿主机需提供同版 Python 依赖和从 `bridge` 编译的 `loom-devops-bus`，放在仓库根目录。工作进程以隔离模式启动，私有依赖目录通过 `LOOM_NATIVE_LIB` 指定。
-2. 设置 `LOOM_NATIVE_SITE` 为原站点目录、`LOOM_NATIVE_HOME` 为权限 0700 的新目录、`LOOM_CLUSTER_NODES=a,b`。原站点的 `LOOM_DEVOPS_DATABASE_URL` 使用 PostgreSQL URL。给 Executor 提供 `LOOM_BUS_REDIS`，在新目录写入随机生成的 64 位十六进制 `bus.token`，仅服务账号可读。
-3. 首次执行 `python3 -B -m host.native adopt operator v1 server=a < manager.zip`。末尾逐项指定所有物理环境的执行节点。逻辑环境从模板继承。程序复用原站点身份和数据库，新增集群表，追加 `devops-manager` 应用、`devops` 发布源和 `local/manager` 槽，只向指定操作者追加管理目标，不授予新动作或审批权限。先检查保留名称和现有通配授权。旧的公网代理应用可以继续叫 `devops`。
-4. 每个节点分别启动 `serve` 与 `executor`，指定 `LOOM_NODE=a` 或 `b`。两个 `serve` 分别设置独立的回环端口 `LOOM_PORT`。用 `edge` 绑定管理入口，指定 `LOOM_PORT` 和 `LOOM_UPSTREAMS=127.0.0.1:18853,127.0.0.1:18854`。先检查两个节点的 `/health`。此时未启用调度。
-5. 排空并停止原单机执行器，执行 `python3 -B -m host.native activate`。用返回的操作号查两份回执，核实成员心跳、唯一有效租约和旧部署。仅在激活后对外开放写入。后续运行 `stage v2 < manager.zip` 登记候选，再通过管理台或已授权的预览、执行流程更新。入口与执行器独立维护。
+2. 设置 `LOOM_NATIVE_SITE` 为原站点目录、`LOOM_NATIVE_HOME` 为权限 0700 的新目录、`LOOM_CLUSTER_NODES=a,b,c`。原站点的 `LOOM_DEVOPS_DATABASE_URL` 使用 PostgreSQL URL。给 Executor 提供 `LOOM_BUS_REDIS`，在新目录写入随机生成的 64 位十六进制 `bus.token`，仅服务账号可读。
+3. 首次执行 `python3 -B -m host.native adopt operator v1 server=a < manager.zip`。末尾逐项指定所有物理环境的执行节点。只有确实能操作同一目标和相同状态时才传 `server=a,b,c`。逻辑环境从模板继承。程序复用原站点身份和数据库，新增集群表，追加 `devops-manager` 应用、`devops` 发布源和 `local/manager` 槽，只向指定操作者追加管理目标，不授予新动作或审批权限。先检查保留名称和现有通配授权。旧的公网代理应用可以继续叫 `devops`。
+4. 每个节点分别启动 `serve` 与 `executor`，依次指定 `LOOM_NODE=a`、`b`、`c`。各 `serve` 分别设置独立的回环端口 `LOOM_PORT`。用 `edge` 绑定管理入口，指定 `LOOM_PORT` 和 `LOOM_UPSTREAMS=127.0.0.1:18853,127.0.0.1:18854,127.0.0.1:18855`。先检查所有节点的 `/health`。此时未启用调度。
+5. 排空并停止原单机执行器，执行 `python3 -B -m host.native activate`。用返回的操作号查每个目标的回执，核实成员心跳、唯一有效租约和旧部署。仅在激活后对外开放写入。后续运行 `stage v2 < manager.zip` 登记候选，再通过管理台或已授权的预览、执行流程更新。固定入口与启动器独立维护。
 6. 首次接管需要撤回时，先停止接收写请求，确认所有在途操作都有终态，再停新管理器和执行器。恢复原站点配置和程序入口。若要完全恢复接管前的数据，在独立库恢复备份，核对接管后的新增记录后再切数据库。不要在两个调度器同时运行时切换。两副本在同一主机上只隔离进程故障，主机、数据库和入口仍需单独保障。

@@ -1,4 +1,5 @@
 """Deployments own membership. No host addresses or commands from callers."""
+import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -21,8 +22,9 @@ def members(site, dep, release):
         conf = slot.get("units", {}).get(unit, {})
         if "compose" in spec:
             conf = next((s for s in spec["compose"]["steps"] if s["service"] == unit), {})
-        if dep.get("members") and dep["deployment"] == site.get("self_deployment_ref"):
-            for node in dep["members"]:
+        if dep["deployment"] == site.get("self_deployment_ref") and os.getenv("LOOM_CLUSTER_NODES"):
+            from manager.fabric import nodes
+            for node in nodes():
                 yield dict(replica=node, unit=unit, host=node, member=node, config=conf, item={})
             continue
         base = conf.get("members") or [dict(name=unit)]
@@ -63,7 +65,21 @@ def inventory(db, site, grant, key):
             actions.append("restart")
         items.append(dict(row, status="drained" if drained else dep["state"],
                           health=dep.get("health", "unknown"), actions=actions))
-    return dict(deployment=key, items=items, max_replicas=slot_for(site, dep).get("max_replicas"))
+    from manager.rollout import profile
+    slot = slot_for(site, dep)
+    result = dict(deployment=key, items=items, max_replicas=slot.get("max_replicas"))
+    if key == site.get("self_deployment_ref") and os.getenv("LOOM_CLUSTER_NODES"):
+        from manager import fabric
+        result.update(runtime="cluster", cluster=fabric.members(db))
+        for item in items:
+            pair = next(p for p in result["cluster"] if p["node"] == item["replica"])
+            if not all(pair.get(k, {}).get("ready") for k in ("manager", "executor")):
+                item.update(status="unavailable", health="unhealthy")
+            elif pair["manager"]["artifact"] != pair["executor"]["artifact"]:
+                item.update(status="switching", health="unknown")
+    elif config := profile(slot):
+        result.update(config, rolling=dep.get("rolling", config["defaults"]))
+    return result
 
 
 def details(db, actor, args, terminal=False):

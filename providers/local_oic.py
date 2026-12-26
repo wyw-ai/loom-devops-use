@@ -90,9 +90,16 @@ def _cli(local, *args, settings=None):
         payload = compact(settings).encode()
         require(len(payload) < 1 << 20, "invalid_input")
         argv.extend(["--input", "-"])
+    timeout = 35
+    if args[:2] == ("app", "rollout") and "--dry-run" not in args:
+        # Each replica has its own readiness and drain budget. A 35-second
+        # deadline for the entire transition can kill a healthy CLI mid-roll.
+        timeout += settings["replicas"] * (
+            35 + settings["min_ready_seconds"] + settings["drain_timeout"]
+        )
     try:
         result = subprocess.run(
-            argv, input=payload, capture_output=True, timeout=35, **_execution(local),
+            argv, input=payload, capture_output=True, timeout=timeout, **_execution(local),
         )
     except subprocess.TimeoutExpired:
         raise Refusal("outcome_unknown") from None
@@ -140,14 +147,22 @@ def _transition_revision(row, settings, previous):
     """Only for ambiguous CLI failures. Reproduce OIC's deviceInstance JSON
     (instances.go) and hashValue (management.go). Any mismatch fails closed.
     """
-    state = dict(name=row["instance_id"], package=row["package"], owner="local", autostart=False)
+    state = {}
+    if policy := row.get("rollout"):
+        # Struct field order is significant in Go's hashValue.
+        state["rollout"] = {k: policy[k] for k in (
+            "replicas", "max_unavailable", "max_surge", "min_ready_seconds",
+            "drain_timeout", "http_port", "restart_id",
+        ) if k in policy}
+    state.update(name=row["instance_id"], package=row["package"], owner="local", autostart=False)
     if settings:
         state["config"] = loads(compact(settings))  # Go sorts map keys, not struct fields.
     if exports := row.get("exports"):
         state["exports"] = {}
         if exports.get("instance_ref"):
             state["exports"]["instance_ref"] = exports["instance_ref"]
-        state["exports"]["actions"] = exports["actions"]
+        if "actions" in exports:
+            state["exports"]["actions"] = exports["actions"]
 
     def revision(running, prior):
         state.update(autostart=running, revision=prior)
@@ -163,18 +178,38 @@ def _transition_revision(row, settings, previous):
     return revision(row["autostart"], previous)
 
 
-def reconcile(conf, intent, package, digest):
+def rollout_policy(slot, dep, intent, key):
+    from manager.rollout import profile, policy
+
+    if intent in ("stop", "undeploy"):
+        return None
+    count = dep.get("replicas", 1)
+    if profile(slot).get("runtime") != "oic":
+        require(intent != "scale" and count == 1 and not dep.get("rolling"), "scale_unsupported")
+        return None
+    require(type(count) is int and 0 < count <= slot["max_replicas"], "scale_unsupported")
+    result = dict(replicas=count, **policy(slot, dep, {"replicas": count}))
+    if intent == "restart":
+        require(isinstance(key, str) and key, "missing_operation")
+        result["restart_id"] = fingerprint(["restart", key])
+    if slot.get("local_service") == "chat":
+        result["http_port"] = slot["units"]["chat"]["config"]["port"]
+    return result
+
+
+def reconcile(conf, intent, package, digest, *, rollout=None):
     validate(conf, package, digest)
-    require(intent in ("apply", "probe", "start", "stop", "restart", "undeploy"),
+    require(intent in ("apply", "probe", "start", "stop", "restart", "undeploy")
+            or intent == "scale" and rollout,
             "unsupported_intent")
     try:
-        _reconcile(conf, intent, package, digest)
+        _reconcile(conf, intent, package, digest, rollout)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         # Neither CLI diagnostics nor filesystem paths belong in operation history.
         raise Refusal("invalid_provider_response") from None
 
 
-def _reconcile(conf, intent, package, digest):
+def _reconcile(conf, intent, package, digest, rollout):
     local, instance = conf["local"], conf["instance"]
     releases, settings = conf["releases"], conf.get("config", {})
     source = Path(releases[digest])
@@ -200,22 +235,69 @@ def _reconcile(conf, intent, package, digest):
 
     def inspect(*, transition=False):
         view = call("inspect", package)
-        # A pending install/upgrade may have committed just before a timeout.
-        match = next((item for item in record.get("packages", [])
-                      if view["sha256"] == item["sha256"]
-                      and item["digest"] in releases
-                      and view["source"] == str(Path(releases[item["digest"]]))), None)
-        require(match and view["name"] == package and not view.get("registry"), "unexpected_package")
-        record["packages"] = [match]
+        require(view and view["name"] == package and not view.get("registry"), "unexpected_package")
         rows = view["instances"]
         require(len(rows) <= 1 and view["references"] == ([instance] if rows else []),
                 "unexpected_instance")
         row = rows[0] if rows else None
         if rows:
             check_instance(row)
+
+        def matches(item):
+            return (view["sha256"] == item["sha256"] and item["digest"] in releases
+                    and view["source"] == str(Path(releases[item["digest"]])))
+
+        # A lost response must not let us adopt an arbitrary revision. Only
+        # promote the exact package + instance transition precomputed by OIC.
+        pending = record.get("pending_rollout")
+        if pending and row and pending["revision"] == row["revision"]:
+            require(matches(pending["package"]) and row["autostart"]
+                    and pending["exports"] == row.get("exports")
+                    and pending["rollout"] == row.get("rollout"), "unexpected_instance")
+            record.update(revision=row["revision"], packages=[pending["package"]])
+            record.pop("pending_rollout")
+            _save(path, record)
+        match = next((item for item in record.get("packages", []) if matches(item)), None)
+        require(match, "unexpected_package")
+        record["packages"] = [match]
         if not transition:
             require(record.get("revision") == (row["revision"] if row else None), "unexpected_instance")
         return match["digest"], row
+
+    def deploy_pool(current, policy):
+        require(source.resolve() == source and source.is_file()
+                and not directory.resolve().is_relative_to(source.parent), "invalid_path")
+        require(snapshot(source.parent) == digest, "source_changed")
+        args = ("app", "rollout", instance, str(source), "--revision", current["revision"])
+        plan = call(*args, "--dry-run", settings=policy)
+        sha, revision = plan["sha256"], plan["revision"]
+
+        def verify_plan(reply, preview):
+            require(reply.get("exports_compatible") is True
+                    and reply.get("instance_exports") == current.get("exports"), "incompatible_exports")
+            require(reply["host"] == local["host"] and reply["channel"] == local["channel"]
+                    and reply["instance_id"] == instance and reply["package"] == reply["name"] == package
+                    and not reply.get("registry") and reply["source"] == str(source)
+                    and reply["previous_revision"] == current["revision"]
+                    and _hex(revision) and reply["revision"] == revision
+                    and _hex(sha) and reply["sha256"] == sha and reply["dry_run"] is preview
+                    and reply["replicas"] == policy["replicas"] and reply["rollout"] == policy,
+                    "unexpected_plan")
+
+        verify_plan(plan, True)
+        require(snapshot(source.parent) == digest, "source_changed")
+        record["pending_rollout"] = dict(
+            revision=revision, package=dict(digest=digest, sha256=sha),
+            exports=current.get("exports"), rollout=policy,
+        )
+        _save(path, record)
+        result = call(*args, "--sha256", sha, settings=policy)
+        verify_plan(result, False)
+        observed, after = inspect()
+        require(result.get("installed") is True and observed == digest and after
+                and after["revision"] == revision and "pending_rollout" not in record,
+                "install_unverified")
+        return after
 
     def remove_instance():
         _, target = inspect()
@@ -282,8 +364,14 @@ def _reconcile(conf, intent, package, digest):
     else:
         require(intent == "apply" and not record.get("revision"), "not_installed")
 
-    if old != digest:
-        require(intent == "apply", "package_changed")
+    if row and intent not in ("stop", "undeploy", "probe"):
+        require(not row.get("rollout") or rollout, "replica_policy_required")
+        if rollout and rollout.get("http_port") and not row.get("rollout"):
+            # A legacy Chat worker holds the listener itself. The operator
+            # must explicitly release it before OIC can own the stable port.
+            require(not row["ready"] and not row["autostart"], "chat_listener_migration_required")
+    require(old == digest or intent == "apply", "package_changed")
+    if old != digest and not (row and rollout):
         if not row:
             require(call("app", "inspect", instance) is None, "unexpected_instance")
         require(source.resolve() == source and source.is_file()
@@ -324,7 +412,7 @@ def _reconcile(conf, intent, package, digest):
             require(row.get("exports") == prior_exports, "unexpected_instance")
         _save(path, record)
 
-    if intent in ("stop", "restart", "undeploy"):
+    if intent in ("stop", "undeploy") or (intent == "restart" and not rollout):
         if row and row["autostart"]:
             change("app", "stop", instance, running=False)
             _, row = inspect()
@@ -342,14 +430,31 @@ def _reconcile(conf, intent, package, digest):
     if not row:
         require(intent == "apply", "not_installed")
         require(call("app", "inspect", instance) is None, "unexpected_instance")
-        change("run", package, "--name", instance, settings=settings, running=True)
-    elif intent != "probe" and not row["ready"]:
+        if rollout:
+            row = change("app", "create", package, "--name", instance, settings=settings, running=False)
+        else:
+            row = change("run", package, "--name", instance, settings=settings, running=True)
+    if rollout and intent != "probe":
+        policy = rollout.copy()
+        previous = row.get("rollout", {})
+        if "restart_id" in previous:
+            policy.setdefault("restart_id", previous["restart_id"])
+        if previous != policy or old != digest or not row["ready"] or not row["autostart"]:
+            row = deploy_pool(row, policy)
+    elif not rollout and intent != "probe" and not row["ready"]:
         change("app", "start", instance, running=True)
+    count = rollout["replicas"] if rollout else 1
     deadline = time.monotonic() + 10
     while True:
         observed, row = inspect()
         require(observed == digest, "package_changed")
-        if row["ready"] and row["registered"]:
+        if row.get("rollout"):
+            require(row["replicas"] == count, "unexpected_replicas")
+            ready = row["ready_replicas"] == count
+        else:
+            require(count == 1, "unexpected_replicas")
+            ready = True
+        if row["ready"] and row["registered"] and ready:
             return
         require(row["autostart"] and time.monotonic() < deadline, "service_not_registered")
         time.sleep(0.2)

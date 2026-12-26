@@ -48,6 +48,7 @@ def build(output):
         "manager/api.py",
         "manager/interaction.py",
         "manager/units.py",
+        "manager/rollout.py",
         "manager/surface.py",
         "manager/edge_control.py",
         "manager/links.py",

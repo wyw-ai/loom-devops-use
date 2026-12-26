@@ -77,6 +77,10 @@ TOOLS = {
         port=dict(type="integer", minimum=1, maximum=65535),
         revision=string("仅改选其他源码版本才填"), manifest=string("仅登记或明确要求更改路径时填写"),
         bindings=dict(type="object", description="仅按预检依赖提示指定"),
+        rolling=dict(type="object", description="仅 scale 候选支持时可选。省略沿用策略，按候选 defaults 调整。",
+                     properties={name: dict(type="integer",minimum=int(name == "drain_timeout")) for name in
+                                 ("max_unavailable","max_surge","min_ready_seconds","drain_timeout")},
+                     additionalProperties=False),
         replicas=dict(type="integer", minimum=1, description="scale 使用 preview(ref,replicas=目标总数)，不要传 changes"), ingress=LIST, add=LIST, update=LIST, remove=LIST,
         data=string("数据键"), backup_id=string(), destination=string("", "new", "replace"),
         changes=dict(type="object", description="仅候选注明 parameter=changes 或维护策略时填写。gateway_attach 传 resources 数组，空数组只关联。gateway_adopt 和 gateway_release 只选候选列出的资源键，gateway_detach 传空对象。edge_add 关联环境、line_bind 建立或切换线路时，transport 按候选选择，省略则沿用已有方式或站点默认。")),

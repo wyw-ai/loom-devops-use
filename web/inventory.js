@@ -144,7 +144,7 @@ function appDeploymentTable(ds){
       node('div','entry-links',...urls.map(u=>link(u,new URL(u).host)),
         ...domains.filter(host=>!urls.some(u=>new URL(u).host===host)).map(host=>node('small','',host)),
         button(domains.length||urls.length?'域名与路由':'添加入口',()=>openResource(d,'network'),'ref')),
-      stepsBar(button('扩缩容',()=>runtimeAction('scale',d),'text'),button('管理运行',()=>openResource(d),'normal'))];
+      stepsBar(d.max_replicas?button('扩缩容',()=>runtimeAction('scale',d),'text'):null,button('管理运行',()=>openResource(d),'normal'))];
   }),'尚未发布到任何环境。');
 }
 function deploymentPick(app){

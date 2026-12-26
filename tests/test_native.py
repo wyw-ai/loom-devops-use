@@ -70,3 +70,11 @@ class ExistingSite(unittest.TestCase):
         with self.assertRaises(Refusal):
             native.prepare(self.db, self.home, "operator", {"server": "a"})
         self.assertNotIn("local", self.db.site()["environments"])
+
+    def test_three_equivalent_executors_require_explicit_pool(self):
+        with patch.dict(os.environ, LOOM_CLUSTER_NODES="a,b,c"):
+            site = native.prepare(self.db, self.home, "operator", {"server":"a,c,b"})
+            self.assertEqual(site["environments"]["server"]["executors"], ["a","c","b"])
+            for invalid in ("a,b,a", "b,d", "", "a,,b"):
+                with self.assertRaisesRegex(Refusal, "executor_binding_required"):
+                    native.prepare(self.db, self.home, "operator", {"server":invalid})

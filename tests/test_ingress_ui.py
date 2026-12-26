@@ -78,6 +78,11 @@ async function check(page) {
     if (action === 'discover') return route.fulfill({json:{items:input.query?[dep]:[env,dep,{kind:'project',project:'music'}],
       choices:{network:true,sources:[{source:'repo',project:'music',registered:true,revisions:['r1','r2'],current:'r2'}],
       slots:[{environment:'test',project:'music',name:'music-next'}]}}});
+    if (action === 'interaction.inspect' && input.view === 'replicas'){
+      const manager={ready:true,artifact:'af'.repeat(32)};
+      return route.fulfill({json:{items:[],cluster:['a','b','c'].map((node,i)=>({node,manager,
+        epoch:i===1?7:undefined,executor:i===2?{ready:false}:manager}))}});
+    }
     if (action === 'interaction.inspect' && input.view === 'network') return route.fulfill({json:{
       zones:[{zone:'example.com',external:true,records:[]}],edges:[{edge:'bj',external:true,status:'external'}],
       routes:[],lines:[siteLine],intents:[],
@@ -92,7 +97,8 @@ async function check(page) {
       const current={...here,name:'music-prod',deployment:dep.deployment};
       const items={
         launch:[{...here,ref:'test-placement',intent:'launch',name:'music-next',title:'发布到 music-next'}],
-        scale:[{...current,ref:'scale-prod',intent:'scale',title:'调整副本数'}],
+        scale:[{...current,ref:'scale-prod',intent:'scale',title:'调整副本数',max_replicas:5,runtime:'oic',
+          rolling:{max_unavailable:0,max_surge:1,min_ready_seconds:1,drain_timeout:30}}],
         stop:[{...current,ref:'stop-prod',intent:'stop',title:'停止部署'}],
         update:[{...current,ref:'update-prod',intent:'update',title:'发布到 music-prod'}],
       }[input.intent]||[];
@@ -176,12 +182,23 @@ async function check(page) {
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await $('list').locator('.service-name').click();
   await $('routes').locator('.route').waitFor();
+  await $('nodesTab').click();
+  await $('details').getByText('发布负责人 b · 任期 7').waitFor();
+  await $('details').getByText('等待心跳').waitFor();
+  assert.equal(await $('details').locator('tbody tr').count(),3);
   await $('status').click();
   await $('details').getByText('启停与副本').click();
   await $('fields').getByText('调整副本数').click();
   const replicas=$('fields').locator('input[name=replicas]');
   await replicas.fill('3');
-  assert.deepEqual(await preview('preview'),{ref:'scale-prod',replicas:3});
+  await $('fields').getByText('滚动更新策略').click();
+  const surge=$('fields').locator('[name=roll_max_surge]');
+  await surge.fill('0');
+  assert.equal(await $('fields').locator('[name=roll_max_unavailable]').evaluate(e=>e.checkValidity()),false);
+  await surge.fill('1');
+  await $('fields').locator('[name=roll_min_ready_seconds]').fill('5');
+  assert.deepEqual(await preview('preview'),{ref:'scale-prod',replicas:3,
+    rolling:{max_unavailable:0,max_surge:1,min_ready_seconds:5,drain_timeout:30}});
   await $('revise').click();
   await replicas.fill('4');
   assert.ok(await $('confirm').isDisabled());

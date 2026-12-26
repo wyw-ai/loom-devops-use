@@ -64,6 +64,8 @@ with generation, closing(Store(site, _url=database)) as db:
     coordinate = None
     if node:
         import uuid
+        # Refuse a candidate with an unloadable executor before switching either role.
+        from executor import remote
         from manager import cluster
         from manager.fabric import nodes
         if node not in nodes():

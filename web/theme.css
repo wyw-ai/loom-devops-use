@@ -803,3 +803,8 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
   .dist-tabs button{transition:background-color .18s,color .18s}
   .dist-body .dist-unit{animation:rise .16s var(--ease)}
 }
+
+.rolling-limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:12px;margin:12px 0}
+.rolling-limits input{box-sizing:border-box;width:100%;min-width:0;font-variant-numeric:tabular-nums}
+.role-version{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.role-version code{font-size:.86em;letter-spacing:0}

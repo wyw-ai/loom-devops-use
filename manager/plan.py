@@ -1,5 +1,6 @@
 """Build the same immutable proposal for preview, acceptance and the first executor step."""
 
+import os
 import re
 
 from manager import ingress, routing, resources
@@ -244,6 +245,15 @@ def proposal(db, site, grant, action, args, *, project_record=None):
                     resource=resource,
                 )
             slot = config_for(env, dep["name"], candidate)
+            if ref == site.get("self_deployment_ref") and os.getenv("LOOM_CLUSTER_NODES"):
+                from manager.fabric import nodes
+                effect.update(runtime="cluster", replicas=len(nodes()), units=["Manager", "Executor"],
+                              strategy="owner_last", min_ready_seconds=5)
+            elif dep.get("rolling"):
+                from manager.rollout import policy
+                count = dep["replicas"]
+                strategy = policy(slot, dep, {"replicas": count})
+                effect.update(replicas=count, rolling=strategy, min_ready=count-strategy["max_unavailable"])
             require(
                 existing or not slot.get("adopt_only"), "explicit_adoption_required"
             )
@@ -305,11 +315,13 @@ def proposal(db, site, grant, action, args, *, project_record=None):
                 )
             if action == "change_runtime":
                 if args["intent"] == "scale":
+                    from manager.rollout import profile, policy
+                    runtime = profile(slot).get("runtime")
                     require(
                         0 < args["replicas"] <= slot.get("max_replicas", 0)
                         and slot.get("units")
                         and all(
-                            (v["provider"] == "native" and ("members" not in v
+                            runtime == "oic" or (v["provider"] == "native" and ("members" not in v
                                                             or len(v["members"]) >= args["replicas"]))
                             or (
                                 v["provider"] == "docker"
@@ -319,6 +331,10 @@ def proposal(db, site, grant, action, args, *, project_record=None):
                         ),
                         "scale_unsupported",
                     )
+                    effect["replicas"] = args["replicas"]
+                    if chosen := policy(slot, dep, args):
+                        effect.update(runtime=runtime, rolling=chosen,
+                                      min_ready=args["replicas"] - chosen["max_unavailable"])
                 effect["no_change"] = (args["intent"], dep["state"]) in (
                     ("start", "running"),
                     ("stop", "stopped"),
@@ -333,6 +349,9 @@ def proposal(db, site, grant, action, args, *, project_record=None):
                 # only. A filesystem snapshot would omit all PostgreSQL data.
                 if slot.get("local_service") == "chat":
                     require("db" in slot["units"]["chat"]["config"], "external_backup_required")
+                if slot.get("local_service") == "registry":
+                    require("postgres_dsn_file" not in slot["units"]["registry"]["config"],
+                            "external_backup_required")
                 require(args["data"] in slot.get("data", {}), "unknown_data")
                 require(
                     dep["state"] == "stopped"

@@ -93,13 +93,41 @@ class Handoff(TestCase):
             self.guard()
 
     def test_no_dispatch_if_previous_replica_has_disappeared(self):
-        self.op["rollout"].update(remaining=["a"],done=["b"],resume_after=cluster._seconds(self.a)-1)
+        self.op["rollout"].update(remaining=["a"],done=["b"],verify_pair="b",resume_after=cluster._seconds(self.a)-1)
         self.a.put("operation","op-x",self.op)
         cluster.tick(self.a,"a","first","d"*64)
         self.assertEqual(self.scalar("SELECT count(*) FROM loom_devops.dispatch WHERE site_id=%s"),0)
         cluster.tick(self.b,"b","peer","c"*64)
         cluster.tick(self.a,"a","first","d"*64)
+        self.assertEqual(self.scalar("SELECT count(*) FROM loom_devops.dispatch WHERE site_id=%s"),0)
+        self.heartbeat("b", "c"*64)
+        cluster.tick(self.a,"a","first","d"*64)
         self.assertEqual(self.scalar("SELECT target FROM loom_devops.dispatch WHERE site_id=%s"),"a")
+
+    def heartbeat(self, node, release):
+        self.b.db.execute("INSERT INTO loom_devops.executor_members VALUES (%s,%s,'worker',%s,clock_timestamp())",
+                          (self.site, node, release))
+
+    def test_dead_unclaimed_executor_is_replaced_once(self):
+        self.op["rollout"].update(verb="job", remaining=["b"], pool=["b","a"], attempted=[])
+        with self.a.atomic():
+            fabric.elected(self.a,"a","first")
+            cluster._send(self.a, self.op, "a", 1)
+        self.heartbeat("a","d"*64)
+        cluster.tick(self.a,"a","first","d"*64)
+        cluster.tick(self.a,"a","first","d"*64)
+        dispatched = self.b.db.execute("SELECT target,settled_at IS NULL FROM loom_devops.dispatch "
+                                       "WHERE site_id=%s ORDER BY target",(self.site,)).fetchall()
+        self.assertEqual(dispatched,[("a",True),("b",False)])
+        self.assertEqual(self.b.get("operation","op-x")["rollout"]["attempted"],["b"])
+
+    def test_unresponsive_executor_cannot_be_replaced_after_claim(self):
+        self.op["rollout"].update(verb="job", remaining=["b"], pool=["b","a"], attempted=[])
+        self.dispatch()
+        self.heartbeat("a","d"*64)
+        cluster.tick(self.a,"a","original","d"*64)
+        self.assertEqual(self.scalar("SELECT count(*) FROM loom_devops.dispatch WHERE site_id=%s"),1)
+        self.assertEqual(self.b.get("operation","op-x")["rollout"]["request"],self.key)
 
     def test_timeout_leaves_unknown_and_does_not_repeat(self):
         self.dispatch()

@@ -4,6 +4,7 @@ import socket
 from executor import jobs
 from manager import fabric
 from manager.state import Grant
+from sdk.manifest import verify_package
 from sdk.contract import Refusal, compact, digest, loads, require
 
 
@@ -90,7 +91,6 @@ def tick(db, target, root, home):
     if verb == "job":
         state = _job(db, op, prior)
     else:
-        from host.adapter import verify_package
         try:
             grant = Grant(site, op["actor"])
             if verb == "probe":

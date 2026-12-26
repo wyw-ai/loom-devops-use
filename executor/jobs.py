@@ -194,6 +194,8 @@ def run(db, op):
         )
         if intent == "scale":
             old["replicas"] = inputs["replicas"]
+            if "rolling" in plan["effect"]:
+                old["rolling"] = plan["effect"]["rolling"]
         try:
             old["state"] = {"stop": "stopped", "undeploy": "removed"}.get(
                 intent, "running"

@@ -32,9 +32,11 @@ def _start(db, op, node, epoch):
     if not own or op.get("deployment") != own:
         # Ordinary deployments stay pinned to their own host and data.
         env = site.get("environments", {}).get(op.get("environment"), {})
-        target = env.get("executor", hosts[0] if not op.get("environment") else None)
-        require(target in hosts, "executor_binding_required")
-        op["rollout"] = dict(remaining=[target], done=[], verb="job", artifact="")
+        pool = fabric.executor_pool(env) if op.get("environment") else hosts
+        live = fabric.live_executors(db, pool)
+        target = next((n for n in pool if n in live), pool[0])
+        op["rollout"] = dict(remaining=[target], done=[], verb="job", artifact="",
+                             pool=pool, attempted=[])
     else:
         require(op["project"] == site.get("sources", {}).get("devops", {}).get("project")
                 and op["project"] in ("devops", "devops-manager") and op["action"] in
@@ -55,7 +57,8 @@ def _start(db, op, node, epoch):
         # Update the peer first. Keep this order frozen across elections.
         op["rollout"] = dict(remaining=[h for h in hosts if h != node] + [node],
                              done=[], verb="probe" if probe else "switch",
-                             artifact=artifact, baseline=before)
+                             artifact=artifact, baseline=before,
+                             owner=node, epoch=epoch)
         op["status"] = "running"
     save(db, op, "coordinating", owner=node, epoch=epoch)
 
@@ -109,19 +112,29 @@ def _advance(db, op, node, epoch):
         require(op["status"] == "queued", "legacy_operation_unresolved")
         _start(db, op, node, epoch)
     roll = op["rollout"]
+    if roll["verb"] != "job" and (roll.get("owner"), roll.get("epoch")) != (node, epoch):
+        former = roll.get("owner")
+        roll.update(owner=node, epoch=epoch)
+        save(db, op, "takeover", previous=former, owner=node, epoch=epoch)
     key = roll.get("request")
     if not key:
         if _seconds(db) < roll.get("resume_after", 0):
             return
-        if roll["verb"] == "switch" and roll["done"]:
-            # No new batch until the prior generation is still serving after observation.
-            count = db.db.execute("""
-                SELECT count(*) FROM loom_devops.members WHERE site_id=%s AND node=ANY(%s)
-                 AND artifact=%s AND seen_at>clock_timestamp()-interval '2 seconds'""",
-                (db.site_id, roll["done"], roll["artifact"])).fetchone()[0]
-            if count != len(roll["done"]):
-                require(_seconds(db) < roll["resume_after"] + 60, "peer_unconfirmed")
+        if roll.get("verify_pair"):
+            pair = roll["verify_pair"]
+            ready = db.db.execute("""
+                SELECT m.node FROM loom_devops.members m JOIN loom_devops.executor_members e
+                  USING(site_id,node)
+                WHERE m.site_id=%s AND m.node=ANY(%s) AND m.artifact=%s AND e.artifact=m.artifact
+                  AND LEAST(m.seen_at,e.seen_at)>clock_timestamp()-interval '3 seconds'""",
+                (db.site_id, roll["done"], roll["artifact"])).fetchall()
+            if len(ready) != len(roll["done"]):
+                require(_seconds(db) < roll["resume_after"] + 60, "executor_unconfirmed")
                 return
+            roll.pop("verify_pair")
+            save(db, op, "pair_ready", target=pair, artifact=roll["artifact"])
+            if not roll["remaining"]:
+                return _committed(db, op)
         _send(db, op, node, epoch)
         return
     # Reroute authority only. Both the original payload and target remain fixed.
@@ -130,6 +143,24 @@ def _advance(db, op, node, epoch):
         WHERE site_id=%s AND request_id=%s AND settled_at IS NULL
         RETURNING target, deadline<=clock_timestamp()""", (node, epoch, db.site_id, key)).fetchone()
     require(row and row[0] == roll["remaining"][0], "dispatch_conflict")
+    if roll["verb"] == "job" and len(roll.get("pool", [])) > 1:
+        # UPDATE dispatch above owns the same row locked by remote._next.
+        # Once a target recorded intent an external write may have happened.
+        live = fabric.live_executors(db, roll["pool"])
+        other = next((n for n in roll["pool"] if n in live and n not in roll["attempted"]), None)
+        if row[0] not in live and other:
+            retired = db.db.execute("""
+                UPDATE loom_devops.dispatch d SET settled_at=clock_timestamp()
+                WHERE d.site_id=%s AND d.request_id=%s AND NOT EXISTS
+                  (SELECT 1 FROM loom_devops.executions x WHERE x.site_id=d.site_id
+                     AND x.request_id=d.request_id)
+                RETURNING target""", (db.site_id, key)).fetchone()
+            if retired:
+                roll["attempted"].append(row[0])
+                roll["remaining"] = [other]
+                roll.pop("request")
+                save(db, op, "reassigned", previous=row[0], target=other, request_id=key)
+                return _send(db, op, node, epoch)
     receipt = db.db.execute("""
         SELECT i.payload,x.status FROM loom_devops.bus_inbox i
         JOIN loom_devops.executions x USING(site_id,request_id)
@@ -161,11 +192,9 @@ def _advance(db, op, node, epoch):
                     artifact=roll["baseline"])
         return save(db, op, "recovering")
     roll["done"].append(target)
-    if not roll["remaining"]:
-        return _committed(db, op)
-    if roll["verb"] == "switch":
-        roll["resume_after"] = _seconds(db) + (5 if roll["baseline"] else 0)
-    save(db, op, "verified_replica", target=target)
+    roll["verify_pair"] = target
+    roll["resume_after"] = _seconds(db) + (5 if roll["verb"] == "switch" and roll["baseline"] else 0)
+    save(db, op, "verifying_pair", target=target)
 
 
 def tick(db, node, instance, artifact):
