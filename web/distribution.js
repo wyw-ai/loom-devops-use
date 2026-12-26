@@ -51,6 +51,7 @@ const distribution=(()=>{
       const c=item.candidate;
       box.append(node('div','dist-candidate',stepsBar(badge('候选版本','ok'),node('b','',c.version)),packageProof(c)));
     }
+    if(item.missing_platforms?.length)box.append(node('p','guidance','等待 '+item.missing_platforms.join('、')+' 制品，到齐后可预览'));
     if(item.code)box.append(node('p','guidance danger',explain(item.code)));
     return box;
   }
@@ -152,7 +153,7 @@ const distribution=(()=>{
       const offers=await request('options',{intent:'distribute',...scope});
       if(!open(panel))return;
       const matches=offers.items.filter(o=>o.registry===scope.registry&&o.application===scope.application);
-      if(!matches.length)throw Error('没有可用的分发候选，请刷新页面或联系仓库管理员。');
+      if(!matches.length)throw Error(offers.hint||'没有可用的分发候选，请刷新页面或联系仓库管理员。');
       if(matches.length===1)return inspect(matches[0]);
       panel.replaceChildren(node('h3','','选择分发版本'));
       for(const o of matches)panel.append(itemName(o.title||o.application,
@@ -160,7 +161,8 @@ const distribution=(()=>{
     }catch(e){displayError(panel,e)}
   }
   function row(group,canPublish){
-    const first=group[0],available=group.some(r=>r.candidate?.version);
+    const missing=[...new Set(group.flatMap(r=>r.missing_platforms||[]))];
+    const first=group[0],available=group.some(r=>r.candidate?.version&&!r.missing_platforms?.length);
     const action=()=>button('预览分发',()=>start(group),'normal','box');
     function details(){
       const panel=modal(first.application,first.registry+' · '+kindLabel(first.kind));
@@ -172,7 +174,8 @@ const distribution=(()=>{
     const versionsNow=versions(group,r=>r.version);
     const next=versions(group,r=>r.candidate?.version);
     const target=[...new Set(group.flatMap(r=>r.dependents||[]))];
-    const candidate=next?node('div','',badge(next,'ok'),target.length?node('small','','关联 '+target.join('、')):null):'—';
+    const candidate=next?node('div','',badge(next,missing.length?'':'ok'),missing.length?
+      node('small','','等待 '+missing.join('、')+' 制品'):target.length?node('small','','关联 '+target.join('、')):null):'—';
     return [title,platforms,versionsNow||'尚未发布',candidate,
       stepsBar(available&&canPublish?action():button('查看详情',details,'text','right'))];
   }

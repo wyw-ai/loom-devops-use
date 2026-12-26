@@ -115,6 +115,7 @@ def directory(db, site, grant, args, action):
                 result["items"][i] = dict(row, refresh_error=exc.code)
         return result
     rows, choices = [], []
+    waiting = set()
     for rid,cfg in configs.items():
         if "application" in args and not any(p.split("/",1)[1]==args["application"] for p in cfg["packages"]):
             continue
@@ -123,6 +124,7 @@ def directory(db, site, grant, args, action):
             row = dict(row, registry=rid)
             if matches(args,row) and can_view(cfg,row):
                 rows.append(row)
+                waiting.update(row.get("missing_platforms",[]))
         for item in catalog["choices"]:
             item = dict(item, registry=rid)
             if not matches(args,item) or not can_view(cfg,item) or not permitted(cfg,item):
@@ -132,7 +134,9 @@ def directory(db, site, grant, args, action):
             item["ref"] = OPTION + digest([grant.actor,cfg,item])
             choices.append(item)
     if action=="options":
-        require(grant.has("actions","distribution_read"),"denied")
+        if not choices and waiting:
+            return page([],args,missing_platforms=sorted(waiting),next="inspect",
+                        hint="仍在等待同一次构建的 "+ "、".join(sorted(waiting))+" 制品。到齐后再预览。")
         return page(choices,args,next="preview" if choices else "inspect",
                     hint="用 ref 预览本次上架及依赖变化，设备保持原版本。" if choices else
                          "当前没有匹配的已签收新版。用 inspect(view=distribution) 核对仓库和包名。")

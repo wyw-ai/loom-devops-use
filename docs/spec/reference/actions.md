@@ -52,7 +52,7 @@
 | `get_operation(operation_id=…)` | 无操作号时只传原 `plan_ref`。排队或执行中继续查原操作。单项 `acknowledged` 表示签收。整批 `succeeded` 后再回查目录中的版本、平台、成员和摘要。失败或未确认要说明原操作和缺少的回执 |
 | `history(view="distribution", registry=…, application="workspace", package_kind="bundle")` | 查询涉及该软件包的批次，包括由其他成员触发的重建。遇到 `refresh_error` 保留操作号稍后复查。可用 `diagnose(operation_id=…)` 查询分发状态 |
 
-查询、预览及追踪要求站点 `actions.distribution_read` 和对应的 `registries`、`packages` 范围，整批须覆盖所有受影响的包。确认还要求 `actions` 和 `approvals` 都含 `distribute`。可用 `distribution_only` 限制允许发起的提交和版本。见[配置示例](../../registry.md#setup)。无候选与无权查看可能表现相同。遇到 `unpublished_dependency` 先核实缺少的成员，`unmanaged_dependency` 交管理员核对关联包范围，`immutable_conflict` 须换新版本，`not_accepted` 先核对原批次和站点进程，禁止盲目重发。
+查询、预览及追踪要求站点 `actions` 包含 `distribution_read`，且 `registries`、`packages` 范围覆盖目标仓库及整批受影响的包。确认还要求 `actions` 和 `approvals` 都含 `distribute`。可用 `distribution_only` 限制允许发起的提交和版本。见[配置示例](../../registry.md#setup)。无候选与无权查看可能表现相同。遇到 `unpublished_dependency` 先核实缺少的成员，`unmanaged_dependency` 交管理员核对关联包范围，`immutable_conflict` 须换新版本，`not_accepted` 先核对原批次和站点进程，禁止盲目重发。
 
 <a id="updates"></a>
 

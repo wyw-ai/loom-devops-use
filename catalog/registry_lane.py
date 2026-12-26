@@ -106,6 +106,7 @@ class Publisher:
         newest = current(pending)
         bundles = [r for r in active.values() if r["kind"]=="bundle"]
         groups,items,offers = {},[],{}
+        staged = {}
         for key in sorted(set(active)|set(newest)):
             kind,name,platform,arch = key
             old,nxt = active.get(key),newest.get(key)
@@ -126,6 +127,7 @@ class Publisher:
                 item["code"] = "immutable_conflict"
             elif nxt and (not old or version(nxt)>version(old)):
                 item["candidate"] = self.public(nxt)
+                staged[nxt["sha256"]] = item
                 m=nxt["manifest"]
                 group=kind,name,m["version"],nxt["repo"],nxt["commit"]
                 groups.setdefault(group,[]).append((nxt,old,related))
@@ -133,7 +135,10 @@ class Publisher:
         for (kind,name,ver,repo,commit),members in groups.items():
             platforms = sorted(r["manifest"]["platform"] for r,_,_ in members)
             required = self.policy["repositories"][repo].get("required_platforms",{}).get(kind+"/"+name,[])
-            if not set(required).issubset(platforms):
+            missing = sorted(set(required).difference(platforms))
+            if missing:
+                for r,_,_ in members:
+                    staged[r["sha256"]]["missing_platforms"] = missing
                 continue
             deps = sorted({b["manifest"]["name"] for _,_,others in members for b in others})
             key = digest([[r["sha256"],old and old["sha256"],sorted(x["sha256"] for x in others)]

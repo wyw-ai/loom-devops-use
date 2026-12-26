@@ -98,6 +98,13 @@ async function run(page){
   await close();
   await click('有更新');
   assert.equal(await $('list').locator('tbody tr').count(),1);
+  for(const r of items)if(r.candidate)r.missing_platforms=['windows'];
+  await $('reload').click();
+  await $('list').getByText('等待 windows 制品').waitFor();
+  assert.equal(await $('list').getByText('预览分发').count(),0);
+  for(const r of items)delete r.missing_platforms;
+  await $('reload').click();
+  await $('list').getByText('预览分发').waitFor();
   mode='stale';
   await click('预览分发');await $('taskBody').getByText(/目标已变化/).waitFor();
   assert.equal(await $('taskBody').getByText('确认分发').count(),0);
@@ -135,8 +142,9 @@ async function run(page){
   assert.equal(writes,2);
   mode='readonly';
   await click('返回并刷新');
-  await $('message').getByText('已刷新').waitFor();
+  await $('list').getByText('预览分发').waitFor({state:'detached'});
   await $('list').getByText('filesystem',{exact:true}).waitFor();
+  await $('message').getByText('已刷新').waitFor();
   assert.equal(await $('list').getByText('预览分发').count(),0);
   await $('toggle').click();
   await $('menu').locator('[data-page=project]').click();

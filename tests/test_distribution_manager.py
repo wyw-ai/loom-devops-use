@@ -71,6 +71,13 @@ class Distribution(unittest.TestCase):
         with self.assertRaises(Refusal):
             self.call("preview",ref=choice["ref"])
 
+    def test_incomplete_platform_set(self):
+        self.requests.side_effect=lambda *a,**kw:dict(items=[dict(self.offer,missing_platforms=["windows"])],choices=[])
+        result=self.call("options",intent="distribute",application="fs")
+        self.assertEqual(result["items"],[])
+        self.assertEqual(result["missing_platforms"],["windows"])
+        self.assertIn("windows",result["hint"])
+
     def test_mismatched_receipt(self):
         plan=self.preview()
         self.requests.side_effect=lambda *a,**kw:dict(status="succeeded",items=self.items[:1])

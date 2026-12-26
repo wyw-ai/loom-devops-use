@@ -44,7 +44,7 @@
 
 ### 2. 发布进程与私有目录
 
-使用 Linux、Python 3.11+、PyYAML 及支持 RS256 的 PyJWT。同步本版本 `catalog/` 的 Python 模块到发布端。公网入口仅转发 CI 上传路径，`ingest.py` 接收上传。另配置独立的 systemd Unix 流式套接字，`Accept=no`，仅允许管理器连接。对应服务以站点发布账号运行下列命令，继承一个监听描述符。不能将发布套接字暴露给设备、浏览器或公网。
+使用 Linux、Python 3.11+、PyYAML 及支持 RS256 的 PyJWT。同步本版本 `catalog/` 的 Python 模块到发布端。公网入口仅转发 CI 上传路径，`ingest.py` 接收上传。参考 [socket 模板](../catalog/registry-distribution.socket) 和 [service 模板](../catalog/registry-distribution.service) 替换服务账号、目录和套接字路径，另配置独立的 systemd Unix 流式套接字，`Accept=no`，仅允许管理器连接。对应服务以站点发布账号运行下列命令，继承一个监听描述符。不能将发布套接字暴露给设备、浏览器或公网。
 
 ```sh
 python3 /opt/polaris-b-catalog/registry_lane.py /var/lib/polaris-b-catalog/site.json
@@ -54,7 +54,7 @@ python3 /opt/polaris-b-catalog/registry_lane.py /var/lib/polaris-b-catalog/site.
 
 ### 3. 管理器和 Agent 的权限
 
-在 DevOps 管理器站点配置中登记仓库并按调用身份授权。以下示例只覆盖 filesystem 和关联 Bundle。浏览器账号另需 `discover`，应用列表的授权目录使用 `status`。只经 OI 调用分发接口的身份无需部署权限。OIS 和 OIC 仍按 DevOps 实例和允许的 Action 授权。
+在 DevOps 管理器站点配置中登记仓库并按调用身份授权。以下示例只覆盖 filesystem 和关联 Bundle。浏览器账号另需 `discover`，分发目录不要求普通部署的 `status` 权限。只经 OI 调用分发接口的身份无需部署权限。OIS 和 OIC 仍按 DevOps 实例和允许的 Action 授权。
 
 ```json
 {
@@ -76,7 +76,7 @@ python3 /opt/polaris-b-catalog/registry_lane.py /var/lib/polaris-b-catalog/site.
 }
 ```
 
-只读角色保留 `distribution_read` 和可见范围，移除 `distribute` 动作与批准。若仅允许一次指定构建，在该身份下配置 `distribution_only`，以仓库 ID 为键，值恰好包含 `kind`、`application`、`commit`、`version`。例如限制为 `app`、`filesystem` 和获准的提交、版本。此限制作用于发起分发的候选，自动重建的 Bundle 仍须在包范围内。无需给 RA 工作区、SSH 或设备软件管理权限。
+只读角色保留 `distribution_read` 和可见范围，移除 `distribute` 动作与批准。若仅允许指定构建，在该身份下配置 `distribution_only`，以仓库 ID 为键，值恰好包含 `kind`、`application`、`commit`、`version`。例如限制为 `app`、`filesystem` 和获准的提交、版本。此限制作用于发起分发的候选，自动重建的 Bundle 仍须在包范围内。无需给 RA 工作区、SSH 或设备软件管理权限。
 
 ## 设备
 
@@ -125,6 +125,6 @@ oic upgrade code-mode --version latest --restart
 
 ```sh
 python -m unittest discover -s tests -p 'test_registry*.py'
-python -m unittest tests.test_catalog_distribution tests.test_distribution_ui
+python -m unittest tests.test_catalog_distribution tests.test_distribution_manager tests.test_distribution_ui
 ```
 文件锁及发布回执重试测试在 Linux 上运行。管理台测试需要 Node、Playwright 和 Chromium，使用模拟接口。真实站点验收需另取线上证据。

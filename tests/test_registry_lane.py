@@ -124,6 +124,8 @@ class RegistryLaneTests(unittest.TestCase):
             self.stage(self.app(platform)[0])
             if platform == "linux":
                 self.assertEqual(self.offers(), [])
+                staged, = [r for r in self.site.request(dict(action="inventory"))["items"] if r.get("candidate")]
+                self.assertEqual(staged["missing_platforms"], ["windows"])
         offer, = self.offers()
         self.assertEqual(offer["platforms"], self.platforms)
         self.assertEqual(offer["dependents"], ["kit"])
