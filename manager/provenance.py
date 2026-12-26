@@ -11,20 +11,12 @@ from manager.state import now
 
 COMMIT = re.compile("[0-9a-f]{40}")
 ARTIFACT = re.compile(r"(?:sha256:)?[0-9a-f]{64}")
-FIELDS = {"digest", "repository", "commit", "version", "source_path", "package_sha256", "note"}
-
-
-def source_for_project(site, project):
-    matches = [
-        source
-        for source in site.get("sources", {}).values()
-        if isinstance(source, dict) and source.get("project") == project
-    ]
-    return matches[0] if len(matches) == 1 else None
+FIELDS = {"digest", "repository", "commit", "version", "source_path", "package_sha256",
+          "note", "release_id"}
 
 
 def validate(record):
-    """Accept one operator record; the digest is the identity everything else binds to."""
+    """Allow an explicit release ID to resolve two live versions of the same unit."""
     require(
         isinstance(record, dict)
         and {"digest", "repository"} <= record.keys()
@@ -34,6 +26,8 @@ def validate(record):
     digest = record["digest"]
     require(isinstance(digest, str) and ARTIFACT.fullmatch(digest), "invalid_artifact_digest")
     item = dict(digest=digest, repository=github.canonical(record["repository"]))
+    if "release_id" in record:
+        item["release_id"] = label(record["release_id"])
     commit = record.get("commit")
     if commit is not None:
         require(isinstance(commit, str) and COMMIT.fullmatch(commit), "invalid_github_revision")
@@ -103,8 +97,49 @@ def verify_github(item):
     require(isinstance(body, dict) and body.get("sha") == item["commit"], "github_revision_changed")
 
 
+def unit_digests(release):
+    """Follow the same service → built artifact mapping the runtime applies."""
+    spec = release.get("spec") or {}
+    built = release.get("artifacts") or {}
+    result = {}
+    if not isinstance(spec, dict) or not isinstance(built, dict):
+        return result
+
+    def add(unit, key, pin=None):
+        if not isinstance(key, str):
+            return
+        value = built.get(key)
+        if (isinstance(value, str) and ARTIFACT.fullmatch(value)
+                and (pin is None or value == pin)):
+            result[unit] = value
+
+    if "compose" in spec:
+        compose = spec["compose"]
+        if not isinstance(compose, dict) or not isinstance(compose.get("steps"), list):
+            return result
+        for step in compose["steps"]:
+            if isinstance(step, dict) and "service" in step:
+                add(step["service"], step["service"], step.get("image"))
+    else:
+        doc = spec.get("document") or {}
+        if (not isinstance(doc, dict) or not isinstance(doc.get("units"), dict)
+                or not isinstance(doc.get("artifacts"), dict)):
+            return result
+        for name, unit in doc["units"].items():
+            if not isinstance(unit, dict):
+                continue
+            key = unit.get("artifact")
+            artifact = doc["artifacts"].get(key) if isinstance(key, str) else None
+            if not isinstance(artifact, dict):
+                continue
+            pin = (artifact.get("version") if unit.get("provider") == "oic"
+                   and artifact.get("source") == "offline" else None)
+            add(name, key, pin)
+    return result
+
+
 def current_artifacts(db, project):
-    """Immutable artifacts of the project's running releases, keyed by digest."""
+    """Return every matching live release. Never pick one by iteration order."""
     known = {}
     for dep in db.all("deployment").values():
         if (
@@ -113,15 +148,12 @@ def current_artifacts(db, project):
             or not dep.get("release_id")
         ):
             continue
-        release = db.get("release", dep["release_id"])
-        for value in (release.get("artifacts") or {}).values():
-            if isinstance(value, str) and ARTIFACT.fullmatch(value):
-                known.setdefault(value, dep["release_id"])
-        document = (release.get("spec") or {}).get("document") or {}
-        for artifact in (document.get("artifacts") or {}).values():
-            value = artifact.get("version") if isinstance(artifact, dict) else None
-            if isinstance(value, str) and ARTIFACT.fullmatch(value):
-                known.setdefault(value, dep["release_id"])
+        rid = dep["release_id"]
+        release = db.get("release", rid)
+        require(release.get("project") == project and release.get("release_id") == rid
+                and release.get("source") and not release.get("pruned"), "bad_release")
+        for unit, value in unit_digests(release).items():
+            known.setdefault((unit, value), {})[rid] = release["source"]
     return known
 
 
@@ -135,34 +167,41 @@ def annotate(db, project, records, *, verify=False):
     require(isinstance(records, dict) and records, "invalid_provenance")
     require(not db.pending(), "pending_operations")
     site = db.base_site()
-    source = source_for_project(site, project)
-    require(source, "unknown_source")
     known = current_artifacts(db, project)
     require(known, "not_running")
-    bound = source.get("provenance")
-    require(bound is None or isinstance(bound, dict), "invalid_provenance")
-    bound = source.setdefault("provenance", {})
+    index = site.setdefault("provenance", {})
+    require(isinstance(index, dict), "invalid_provenance")
     annotated = []
+    changed = False
     for unit, raw in records.items():
         label(unit)
         item = validate(raw)
-        require(item["digest"] in known, "artifact_not_current", unit=unit)
-        if verify and "commit" in item:
-            verify_github(item)
-        identity = dict(item, unit=unit, release_id=known[item["digest"]])
-        prior = bound.get(item["digest"])
-        if prior is not None:
-            same_unit = prior.get("unit") == unit and prior.get("release_id") == identity["release_id"]
-            stable_fields = ("digest", "repository", "version", "source_path", "package_sha256")
-            same_base = same_unit and all(prior.get(k) == item.get(k) for k in stable_fields)
-            commit_upgrade = same_base and bool(item.get("commit")) and (
-                prior.get("commit") is None or prior.get("commit") == item["commit"]
-            )
-            require(commit_upgrade, "provenance_conflict")
-        record = dict(identity, recorded_at=now())
-        bound[item["digest"]] = record
+        options = known.get((unit, item["digest"]), {})
+        rid = item.get("release_id")
+        require(options and (not rid or rid in options), "artifact_not_current", unit=unit)
+        require(rid or len(options) == 1, "ambiguous_release", unit=unit,
+                candidates=sorted(options))
+        rid = rid or next(iter(options))
+        bound = index.setdefault(rid, {})
+        require(isinstance(bound, dict), "invalid_provenance")
+        prior = bound.get(unit, {})
+        identity = dict(item, unit=unit, project=project, source=options[rid], release_id=rid)
+        require(isinstance(prior, dict) and all(
+            k == "note" or k not in prior or prior[k] == v for k, v in identity.items()
+        ), "provenance_conflict")
+        # A sparse resubmission must never erase a known field or its verification.
+        record = {**prior, **identity}
+        if verify:
+            require("commit" in record, "commit_required")
+            verify_github(record)
+            record["github_verified"] = True
+        if record != prior:
+            record["recorded_at"] = now()
+            bound[unit] = record
+            changed = True
         annotated.append(record)
-    tmp = db.path / new("config")
-    tmp.write_text(compact(site), encoding="utf8")
-    tmp.replace(db.path / "site.json")
+    if changed:
+        tmp = db.path / new("config")
+        tmp.write_text(compact(site), encoding="utf8")
+        tmp.replace(db.path / "site.json")
     return dict(project=project, annotated=annotated)

@@ -1,0 +1,4 @@
+# Only the isolated test client needs read-only verification credentials.
+services:
+  edge:
+    volumes: [state:/state:ro]

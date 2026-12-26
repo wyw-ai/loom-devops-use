@@ -25,6 +25,8 @@ class FakeDB:
 def compose_release():
     return dict(
         project=PROJECT,
+        source=PROJECT,
+        release_id="rel-1",
         artifacts={"ois": OIS, "ra": RA},
         spec=dict(
             compose=dict(steps=[dict(service="ois", image=OIS), dict(service="ra", image=RA)])
@@ -47,21 +49,11 @@ class ComposeUnits(unittest.TestCase):
         self.assertEqual(versions["ois"]["provenance_status"], "unverified")
 
     def test_registered_source_is_bound_to_the_exact_digest(self):
-        site = {
-            "sources": {
-                PROJECT: {
-                    "project": PROJECT,
-                    "provenance": {
-                        OIS: dict(
-                            digest=OIS,
-                            repository="https://github.com/wyw-ai/loom-remote-agent",
-                            commit="a" * 40,
-                            version="606d175",
-                        )
-                    },
-                }
-            }
-        }
+        site = dict(provenance={"rel-1": dict(ois=dict(
+            project=PROJECT, source=PROJECT, release_id="rel-1", unit="ois", digest=OIS,
+            repository="https://github.com/wyw-ai/loom-remote-agent",
+            commit="a" * 40, version="606d175",
+        ))})
         _, versions = deployment_units(
             FakeDB(compose_release()), site, dict(project=PROJECT, release_id="rel-1")
         )
@@ -74,23 +66,12 @@ class ComposeUnits(unittest.TestCase):
         self.assertEqual(versions["ra"]["provenance_status"], "unverified")
 
     def test_repository_without_commit_is_partial_and_mismatch_is_unverified(self):
-        site = {
-            "sources": {
-                PROJECT: {
-                    "project": PROJECT,
-                    "provenance": {
-                        OIS: dict(
-                            digest=OIS, repository="https://github.com/yetone/magpie"
-                        ),
-                        RA: dict(
-                            digest="sha256:" + "f" * 64,
-                            repository="https://github.com/x/y",
-                            commit="b" * 40,
-                        ),
-                    },
-                }
-            }
-        }
+        entry = dict(project=PROJECT, source=PROJECT, release_id="rel-1")
+        site = dict(provenance={"rel-1": dict(
+            ois=dict(entry, unit="ois", digest=OIS, repository="https://github.com/yetone/magpie"),
+            ra=dict(entry, unit="ra", digest="sha256:" + "f" * 64,
+                    repository="https://github.com/x/y", commit="b" * 40),
+        )})
         _, versions = deployment_units(
             FakeDB(compose_release()), site, dict(project=PROJECT, release_id="rel-1")
         )
@@ -113,6 +94,9 @@ class OIAppUnits(unittest.TestCase):
         bundle_release.write_text(json.dumps({"version": 1, "bundle": {"version": "2.0.0"}}))
         self.release = {
             "project": APPS,
+            "source": "oiapps",
+            "release_id": "rel-1",
+            "artifacts": {"app": APP, "bundle": BUNDLE},
             "spec": {
                 "sequence": ["app", "bundle"],
                 "document": {
@@ -174,18 +158,10 @@ class OIAppUnits(unittest.TestCase):
         )
 
     def test_registered_source_is_bound_to_the_package_digest(self):
-        self.site["sources"] = {
-            "oiapps": {
-                "project": APPS,
-                "provenance": {
-                    APP: dict(
-                        digest=APP,
-                        repository="https://github.com/wyw-ai/loom-oi",
-                        commit="c" * 40,
-                    )
-                },
-            }
-        }
+        self.site["provenance"] = {"rel-1": dict(app=dict(
+            project=APPS, source="oiapps", release_id="rel-1", unit="app", digest=APP,
+            repository="https://github.com/wyw-ai/loom-oi", commit="c" * 40,
+        ))}
         _, versions = self.units()
         self.assertEqual(versions["app"]["provenance_status"], "verified")
         self.assertEqual(versions["app"]["commit"], "c" * 40)

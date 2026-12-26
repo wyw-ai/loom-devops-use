@@ -1,0 +1,330 @@
+"""Build change choices from the same authorized facts for the console and OI.
+
+References are selectors, never capabilities. Re-derive them under the site lock
+for preview. Only a preview can create a durable, actor-bound submission plan.
+"""
+from collections import defaultdict
+
+from manager import ingress, intake, resources
+from manager.plan import deployment_ref
+from manager.api import deployment_choices
+from manager.catalog import SERVICES
+from sdk.contract import digest, fields, label, require
+from sdk.generate import AREAS, INTENTS
+
+RUNTIME = ("start", "stop", "restart", "scale")
+ADVANCED = {
+    "ingress": ("set_ingress", ["domain|add|update|remove"]),
+    "policy": ("set_policy", ["changes"]),
+    "backup": ("backup", ["data"]),
+    "restore": ("restore", ["data", "backup_id", "destination"]),
+    "prune": ("prune", []),
+    "undeploy": ("undeploy", []),
+}
+DEFAULT = {"register", "switch_source", "launch", "update", "rollback"}
+
+
+def scoped(args, row):
+    return all(args[k] == row.get(k) for k in ("application", "environment", "deployment") if k in args)
+
+
+class Catalog:
+    def __init__(self, db, site, grant):
+        for action in ("discover", "status", "preflight"):
+            grant.check(action, {})
+        self.db, self.site, self.grant = db, site, grant
+        self.apps = {k: v for k, v in db.all("project").items()
+                     if not v.get("removed") and grant.has("projects", k)}
+        all_deps = db.all("deployment")
+        self.deps = {k: d for k, d in all_deps.items()
+                     if d["state"] != "removed" and grant.sees(d)}
+        self.choices = deployment_choices(site, grant, self.apps, all_deps)
+        self.sources = {s["source"]: s for s in self.choices["sources"]}
+        self.by_app = defaultdict(list)
+        for src in self.sources.values():
+            if src["registered"] or src["project"] not in self.apps:
+                self.by_app[src["project"]].append(src)
+        self.releases = defaultdict(dict)
+        self.consumers = defaultdict(list)
+        for dep in self.deps.values():
+            if dep.get("release_id"):
+                self.consumers[dep["release_id"]].append(dict(
+                    name=dep["name"], environment=dep["environment"], deployment=dep["deployment"]))
+        self._indexed = False
+        self.site_hash = digest([str(getattr(db, "site_id", "")), grant.actor, site])
+
+    def index_releases(self):
+        if self._indexed or not self.grant.has("actions", "history"):
+            return
+        self._indexed = True
+        for rid, rel in self.db.release_index(self.apps).items():
+            src = self.site["sources"].get(rel.get("source"))
+            if (rel.get("pruned") or not src or not self.grant.sees(rel)
+                    or not self.grant.has("sources", rel["source"])
+                    or src.get("project") != rel["project"]
+                    or src["revisions"].get(rel["revision"], {}).get("digest") != rel["digest"]
+                    or rel["revision"] not in src["revisions"]
+                    or rel["revision"] in src.get("retired", [])
+                    or rel.get("actor") not in (None, self.grant.actor)
+                    and not self.grant.has("audit", "others")):
+                continue
+            self.releases[rel["project"]][rid] = rel
+
+    def choice(self, kind, action, args, row, *, register=None, required=None):
+        title = INTENTS[kind]
+        info = dict(row, title="修改当前来源的清单" if row.get("same_source") else title, intent=kind)
+        if register:
+            info.update(registration=True, title="登记并首次上线")
+        if required:
+            info["required"] = required
+        needed = [action, "get_operation"]
+        if action == "publish":
+            needed.extend(["build", "deploy"])
+        if register:
+            needed.append("save_project")
+        if (not all(self.grant.has("actions", a) for a in needed)
+                or kind in RUNTIME and not self.grant.has("intents", kind)):
+            info["readonly"] = True
+        dep = self.deps.get(info.get("deployment"), {})
+        state = [dep.get(k) for k in ("revision", "ingress_revision", "policy_revision", "state")]
+        app = self.apps.get(info["application"])
+        # First segment narrows preview to one application/placement before joining releases.
+        key = self.key(info)
+        stamp = digest([self.site_hash, app, state, action, args, info, register])
+        info["ref"] = f"{kind}-{key}-{stamp[:20]}"
+        return info, action, args, register
+
+    @staticmethod
+    def key(row):
+        return digest([row.get(k) for k in ("application", "environment", "name")])[:12]
+
+    def registrations(self, wanted, args, key):
+        if args.get("deployment") or args.get("environment"):
+            return
+        for sid, src in self.sources.items():
+            app = src["project"]
+            record = self.apps.get(app)
+            item = dict(application=app, source=sid)
+            if not scoped(args, item) or key and self.key(item) != key:
+                continue
+            if src.get("official"):
+                item["official"] = src["official"]
+            conf = self.site["sources"][sid]
+            if src["registered"]:
+                if "build" in wanted and "current" in src:
+                    yield self.choice("build", "build", dict(project=app, revision=src["current"]),
+                                      dict(item, revision=src["current"], revisions=src["revisions"]))
+                if "remove" in wanted:
+                    yield self.choice("remove", "remove_project",
+                                      dict(project=app, expected_revision=record["revision"]), item)
+            kind = "switch_source" if record else "register"
+            if kind not in wanted or conf.get("github") or "current" not in src:
+                continue
+            if record and (self.site["sources"].get(record["source"], {}).get("github")
+                           or not self.grant.has("sources", record["source"])):
+                continue
+            if src["registered"] and "intent" not in args and key is None:
+                continue
+            data = dict(project=app, source=sid, mode="update" if record else "create")
+            item["manifest"] = record["manifest"] if record else conf.get("manifest", "deploy/deployment.yaml")
+            if conf.get("format") == "compose":
+                item["manifest"] = "rollout.json"
+            if src["registered"]:
+                item["same_source"] = True
+            if record:
+                data["expected_revision"] = record["revision"]
+                item["previous_source"] = record["source"]
+            else:
+                data["manifest"] = item["manifest"]
+            yield self.choice(kind, "save_project", data, item)
+
+    def places(self, wanted):
+        if wanted & {"launch", "reuse"}:
+            for slot in self.choices["slots"]:
+                yield dict(application=slot["project"], environment=slot["environment"],
+                           name=slot["name"]), None
+        if wanted - {"launch", "register", "switch_source", "build", "remove"}:
+            for ref, dep in self.deps.items():
+                item = dict(application=dep["project"], environment=dep["environment"],
+                            name=dep["name"], deployment=ref, state=dep["state"],
+                            current_release=dep.get("release_id"), current_version=dep.get("version"))
+                domains = [r["domain"] for r in dep.get("ingress", []) if not r.get("deny")]
+                if domains:
+                    item["domains"] = domains
+                yield item, dep
+
+    def proposals(self, args, key=None):
+        intent = args.get("intent")
+        wanted = {intent} if intent else DEFAULT
+        if intent == "connect":
+            fields(args, "", "query environment intent limit cursor area")
+            choices = intake.choices(self.db, self.site, self.grant) or {}
+            for env in choices.get("environments", []):
+                if not scoped(args, env) or key and self.key(env) != key:
+                    continue
+                ref = "connect-{}-{}".format(self.key(env), digest([self.site_hash, env])[:20])
+                row = dict(env, intent=intent, ref=ref, title=INTENTS[intent],
+                           required=["repository", "domain"], optional=["application", "port"])
+                yield row, "publish_github", dict(environment=env["environment"]), None
+            return
+        if wanted & {"register", "switch_source", "remove", "build"}:
+            yield from self.registrations(wanted, args, key)
+        for row, dep in self.places(wanted):
+            if not scoped(args, row) or key and self.key(row) != key:
+                continue
+            app, env = row["application"], row["environment"]
+            base = (dict(deployment=dep["deployment"]) if dep else
+                    dict(project=app, environment=env, name=row["name"]))
+            if dep and intent in ADVANCED:
+                if ingress.infrastructure(self.site, dep) and intent != "ingress":
+                    continue
+                action, required = ADVANCED[intent]
+                if intent == "ingress":
+                    base.update(expected_revision=dep.get("ingress_revision", 0))
+                if intent == "policy":
+                    base.update(expected_revision=dep.get("policy_revision", 0))
+                if intent in ("backup", "restore"):
+                    slot = (self.site["environments"].get(env, {}).get("slots", {})
+                            .get(dep["name"], {}))
+                    row["data_keys"] = [k for k in slot.get("data", {}) if self.grant.has("data", k)]
+                    if not row["data_keys"]:
+                        continue
+                yield self.choice(intent, action, base, row, required=required)
+                continue
+            if dep and ingress.infrastructure(self.site, dep):
+                continue
+            if dep and intent in RUNTIME:
+                yield self.choice(intent, "change_runtime", dict(base, intent=intent), row,
+                                  required=["replicas"] if intent == "scale" else [])
+                continue
+            if dep and "rollback" in wanted:
+                self.index_releases()
+                prior = dep.get("previous")
+                for rid, rel in self.releases[app].items():
+                    if (rid not in dep.get("versions", {}) or rid == dep["release_id"]
+                            or not intent and rid != prior):
+                        continue
+                    yield self.choice("rollback", "rollback", dict(base, release_id=rid),
+                                      dict(row, release_id=rid, source=rel["source"],
+                                           revision=rel["revision"], previous=rid == prior))
+            for src in self.by_app[app]:
+                sid = src["source"]
+                item = dict(row, source=sid)
+                if src.get("official"):
+                    item["official"] = src["official"]
+                if intent == "reuse" and src["registered"]:
+                    self.index_releases()
+                    for rid, rel in self.releases[app].items():
+                        if rel["source"] != sid or rid == row.get("current_release"):
+                            continue
+                        yield self.choice(intent, "deploy", dict(base, release_id=rid),
+                                          dict(item, release_id=rid, revision=rel["revision"],
+                                               used_by=self.consumers[rid]))
+                kind = "update" if dep else "launch"
+                if kind not in wanted or "current" not in src:
+                    continue
+                conf = self.site["sources"][sid]
+                create = None
+                if not src["registered"]:
+                    if dep or conf.get("github") or conf.get("format") == "compose":
+                        continue
+                    create = dict(mode="create", project=app, source=sid,
+                                  manifest=conf.get("manifest", "deploy/deployment.yaml"))
+                    item["manifest"] = create["manifest"]
+                if conf.get("approve_digest"):
+                    item["requires_digest_approval"] = True
+                yield self.choice(kind, "publish", dict(base, revision=src["current"]),
+                                  dict(item, revision=src["current"], revisions=src["revisions"]),
+                                  register=create)
+
+    def supply_options(self, environment, avoid, missing):
+        """Separate consent is required for a new infrastructure deployment."""
+        if not self.grant.has("modes", "shared"):
+            return []
+        env = self.site["environments"][environment]
+        alternatives = []
+        for item, *_ in self.proposals(dict(intent="launch", environment=environment)):
+            if item.get("readonly") or item["name"] == avoid:
+                continue
+            dep = deployment_ref(environment, item["name"])
+            slot = env["slots"][item["name"]]
+            for name, conf in slot.get("provides", {}).items():
+                ref = resources.resource_ref(self.db, environment, dep, name)
+                if (self.grant.has("allocations", ref) and self.grant.has("resources", ref)
+                        and set(missing).issubset(conf["capabilities"]) and conf["capacity"] > 0):
+                    alternatives.append(dict(item, capabilities=conf["capabilities"],
+                                             capacity=conf["capacity"]))
+                    break
+        return alternatives
+
+    def options(self, args):
+        fields(args, "", "query application environment deployment intent limit cursor area")
+        for k in ("application", "environment", "deployment", "cursor"):
+            if k in args:
+                label(args[k])
+        if "intent" in args:
+            require(isinstance(args["intent"], str) and args["intent"] in INTENTS)
+        if "area" in args:
+            area = args["area"]
+            require(isinstance(area, str) and area in AREAS, "unknown_area")
+            if "intent" not in args:
+                return dict(area=area, intents={k: INTENTS[k] for k in AREAS[area]},
+                            next="options", hint="按目标选择 intent，再查当前可用候选。")
+            require(args["intent"] in AREAS[area], "invalid_intent")
+        q = args.get("query", "")
+        require(isinstance(q, str) and len(q) <= 255)
+        q = q.strip().casefold()
+        size = args.get("limit", 10)
+        require(type(size) is int and 1 <= size <= 50)
+        def matches(row):
+            terms = [row.get(k) for k in ("application", "name", "source", "deployment",
+                                          "environment", "release_id", "official")]
+            terms.extend(row.get("domains", []))
+            terms.append(SERVICES.get(row.get("official"), {}).get("title"))
+            return any(q in v.casefold() for v in terms if v)
+        # Page a lazy join. Reuse can otherwise construct every release ×
+        # position pair, even if the first ten results answer the query.
+        offset = 0
+        def cursor(n):
+            if args.get("intent") in (None, "rollback", "reuse"):
+                self.index_releases()
+            scope = [self.site_hash, {k: v for k, v in args.items() if k != "cursor"},
+                     self.apps, list(self.deps), self.deps, self.choices,
+                     [(k, list(v)) for k, v in self.releases.items() if v]]
+            return f"{n}." + digest([n, scope])
+        if "cursor" in args:
+            n = args["cursor"].partition(".")[0]
+            require(n.isdecimal() and args["cursor"] == cursor(int(n)), "stale_cursor")
+            offset = int(n)
+        start = offset
+        rows = []
+        result = dict(items=rows)
+        for row, *_ in self.proposals(args):
+            if q and not matches(row):
+                continue
+            if offset:
+                offset -= 1
+                continue
+            if len(rows) == size:
+                result["cursor"] = cursor(start + size)
+                break
+            rows.append(row)
+        if "cursor" not in args and "cursor" not in result:
+            result["total"] = len(rows)
+        if not rows:
+            result.update(state="no_match", hint="未找到匹配的获准对象。先核对应用、来源或环境名。"
+                          "新仓库须单独接入，只有登记请求时请管理员批准来源。")
+            if args.get("intent") == "register":
+                result.update(next="stop", hint="没有可登记的获准来源。请管理员先核对或批准来源。"
+                              "仅登记不需要上线，不能改走 GitHub 发布。")
+        elif len(rows) > 1 or "cursor" in result or "cursor" in args:
+            result["hint"] = "根据意图、环境、名称和版本选择。有下一页时继续核对，目标仍不唯一时请用户确认。"
+        return result
+
+    def select(self, ref):
+        parts = label(ref).split("-")
+        require(len(parts) == 3 and parts[0] in INTENTS, "stale_option")
+        for item in self.proposals({"intent": parts[0]}, parts[1]):
+            if item[0]["ref"] == ref:
+                return item
+        require(False, "stale_option")

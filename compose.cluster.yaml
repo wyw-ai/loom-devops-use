@@ -1,0 +1,119 @@
+# docker compose -f compose.cluster.yaml -p loom-cluster up -d --build --wait
+x-host: &host
+  image: ${DEVOPS_HOST_IMAGE:-loom-devops-cluster:local}
+  pull_policy: never
+  environment: &site
+    LOOM_CLUSTER_NODES: a,b
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=64m
+    - /run/loom-releases:rw,noexec,nosuid,size=256m,uid=10001,gid=10001,mode=0700
+x-service: &service
+  <<: *host
+  restart: unless-stopped
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  stop_grace_period: 90s
+  depends_on:
+    init: {condition: service_completed_successfully}
+  networks: [internal]
+x-manager: &manager
+  <<: *service
+  healthcheck:
+    test: ["CMD", "python", "-I", "-B", "/opt/loom/host/main.py", "status"]
+    interval: 3s
+    timeout: 5s
+    retries: 38
+x-executor: &executor
+  <<: *service
+  command: ["executor"]
+  depends_on:
+    init: {condition: service_completed_successfully}
+    redis: {condition: service_healthy}
+
+services:
+  seed:
+    <<: *host
+    build:
+      context: .
+      dockerfile: Dockerfile.cluster
+      args:
+        PYTHON_IMAGE: ${DEVOPS_PYTHON_IMAGE:-python:3.14-slim-bookworm}
+        DEVOPS_GO_IMAGE: ${DEVOPS_GO_IMAGE:-golang:1.26-bookworm}
+        DEVOPS_BUS_SHA256: ${DEVOPS_BUS_SHA256:-}
+    command: ["seed"]
+    user: "0:0"
+    network_mode: none
+    volumes: [state:/state, bootstrap:/keys, node-a:/node-a, node-b:/node-b]
+  db:
+    image: ${DEVOPS_PG_IMAGE:-postgres:17-bookworm}
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD_FILE: /docker-entrypoint-initdb.d/admin.txt
+      POSTGRES_DB: loom_devops
+    depends_on:
+      seed: {condition: service_completed_successfully}
+    volumes:
+      - database:/var/lib/postgresql/data
+      - bootstrap:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "loom_devops"]
+      interval: 2s
+      timeout: 3s
+      retries: 35
+    networks: [internal]
+  redis:
+    image: ${DEVOPS_REDIS_IMAGE:-redis:7-alpine}
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+    networks: [internal]
+  init:
+    <<: *host
+    command: ["initialize"]
+    volumes: [state:/state]
+    depends_on:
+      db: {condition: service_healthy}
+    networks: [internal]
+  devops-a:
+    <<: *manager
+    environment: {<<: *site, LOOM_NODE: a}
+    volumes: [state:/state, node-a:/node]
+  devops-b:
+    <<: *manager
+    environment: {<<: *site, LOOM_NODE: b}
+    volumes: [state:/state, node-b:/node]
+  executor-a:
+    <<: *executor
+    environment: {<<: *site, LOOM_NODE: a, LOOM_BUS_REDIS: "redis://redis:6379/0"}
+    volumes: [state:/state, node-a:/node]
+  executor-b:
+    <<: *executor
+    environment: {<<: *site, LOOM_NODE: b, LOOM_BUS_REDIS: "redis://redis:6379/0"}
+    volumes: [state:/state, node-b:/node]
+  edge:
+    <<: *service
+    entrypoint: ["python", "-I", "-B", "/opt/loom/host/edge.py"]
+    command: []
+    environment:
+      LOOM_UPSTREAMS: devops-a:8850,devops-b:8850
+    networks: [default, internal]
+    ports: ["127.0.0.1:${DEVOPS_PORT:-8850}:8850"]
+    healthcheck:
+      test: ["CMD", "python", "-I", "-B", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8850/health',timeout=3).read()"]
+      interval: 3s
+      retries: 38
+networks:
+  internal: {internal: true}
+volumes:
+  state:
+  bootstrap:
+  database:
+  redisdata:
+  node-a:
+  node-b:

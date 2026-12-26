@@ -141,7 +141,7 @@ class WindowsMeasurement(unittest.TestCase):
     def test_independent_inspection_and_local_action_match(self):
         sha = "a" * 64
         registry = dict(name="lab", instance_id="test", endpoint=travel_device.REGISTRY,
-                        service="registry", publisher="team", package="rhythm-use",
+                        instance_ref=travel_device.REGISTRY_REF, publisher="team", package="rhythm-use",
                         kind="app", version="2.0.0", size_bytes=1234)
         plan = dict(check_id="b" * 32, fingerprint="f" * 64, request="music/r2",
                     device="travel-win", platform="windows", arch="amd64", registry=registry,

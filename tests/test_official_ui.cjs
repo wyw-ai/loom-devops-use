@@ -101,7 +101,7 @@ async function run(page, scenario) {
   const {calls, errors} = await mockSite(page, scenario, choice);
   const card = id => page.locator('#taskBody [data-service="' + id + '"]');
   const open = async () => {
-    await page.locator('#tasks').getByText('发现服务', {exact: true}).click();
+    await page.locator('#tasks').getByText('发现应用', {exact: true}).click();
     await page.locator('#picker').waitFor();
     await card(service).waitFor();
   };
@@ -141,7 +141,7 @@ async function run(page, scenario) {
     await confirm.waitFor();
     await fits('#editor .scroll');
     const purpose = await page.locator('#purpose').innerText();
-    assert.equal(purpose.includes('登记项目'), service !== 'chat');
+    assert.equal(purpose.includes('登记应用'), service !== 'chat');
     if (note) {
       assert.match(purpose, note);
       assert.match(purpose, /通过 OIS 验证.*不新增公网端口或域名/);
@@ -208,7 +208,7 @@ async function run(page, scenario) {
   } else if (scenario === 'existing') {
     await noLaunch('ois');
     await noLaunch('ra');
-    await card('ra').getByRole('button', {name: '查看服务'}).click();
+    await card('ra').getByRole('button', {name: '查看部署'}).click();
     await page.locator('#details').getByText('运行中', {exact: true}).waitFor();
     assert.equal(await page.locator('#summary').innerText(), ra.name);
     assert.deepEqual(calls, []);

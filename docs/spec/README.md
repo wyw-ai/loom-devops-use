@@ -4,21 +4,29 @@
 
 | 要解决的问题 | 阅读位置 |
 | --- | --- |
-| Agent 要查、发布或恢复时，该调用什么、需要什么权限 | [五组动作 与 21 个目标 Action](reference/actions.md) |
+| 怎样部署 DevOps 自己、更新期间如何继续接收请求 | [Compose 启动与自更新](../self-host.md) · [活动版本与执行权](architecture/distributed.md#local) |
+| 多台管理器怎样交接，跨主机如何防止重复执行 | [双副本与执行权](architecture/distributed.md#cluster) · [跨主机目标](architecture/distributed.md#topology) · [故障验收](architecture/distributed.md#tests) |
+| 第一次拿到仓库，如何让 Agent 独立启动并证明能发布 | [本机启动](../running.md#local-start) · [引导边界](architecture/deployment.md#bootstrap) · [首次启动验收](goals/acceptance.md#bootstrap) |
+| Agent 要查、发布或恢复时，该调用什么、需要什么权限 | [面向任务的八个 Action 与内部授权](reference/actions.md) |
+| 空白会话能否完成部署、遇到歧义能否停下 | [八个原场景、资源装配与网页验收](goals/acceptance.md#cold) · [本机运行](../ra-evaluation.md) |
 | 给 Polaris-A 的服务指定一个域名，什么情况下算成功 | [公网交付与映射验收](goals/ingress.md) |
 | 多个根域名、多个 FRPS、直连、多副本怎样组合，由谁分配流量 | [入口拓扑与路由规则](architecture/ingress.md) |
 | 怎样声明端点、加域名、覆盖泛域名或切换线路 | [服务入口契约](reference/ingress.md) |
 | 应用如何声明运行环境、解析依赖、绑定现有设备 | [v1 部署清单与环境模板](reference/runtime.md) |
 | 如何验证部署后能玩、换会话还能继续、维护失败能恢复 | [Minecraft 全流程验收](goals/minecraft.md) |
 | 谁掌握部署状态，谁能动容器或应用实例 | [部署对象、拓扑与执行权](architecture/deployment.md) |
-| 项目如何自带维护办法，怎样升级独立的上游依赖 | [项目接入与维护](reference/projects.md) |
+| 应用如何自带维护办法，怎样升级独立的上游依赖 | [应用接入与维护](reference/projects.md) |
 | 首次安装、跨主机故障和回退怎么验 | [完成标准](goals/acceptance.md) |
 | 如何分发 Chat 多身份网关、隔离受信宿主权限 | [网关发布和接入](../official-services.md#chat-gateway) |
 | 要修改哪个模块 | [仓库布局](../../README.md#代码归属) |
 
 ## 设计目标
 
-1. 同一管理台能展示不同项目、多个环境以及独占、共享、外部依赖。操作者可以沿记录查到执行主体、制品、变更原因和恢复点。
+[应用和环境的两种视图](architecture/deployment.md#views)共享一份状态。[资源装配](reference/runtime.md#assembly)应让 Agent 只给出应用和目标环境就能获得确定方案。授权、容量、依赖健康、持久数据和影响范围有疑问时必须在动手前停下。
+
+**用户说出想改变什么，系统补齐可确定的事实。** 管理台从应用和环境进入。部署承接两者之间的长期运行关系，资源通过提供、分配和绑定进入应用。新会话应能在没有站点手册、示例 ID 或预置任务提示的情况下找到可执行方案，遇到多解只问影响结果的问题。见[八项冷启动验收](goals/acceptance.md#cold)和[发布边界](architecture/deployment.md)。
+
+1. 同一管理台能展示不同应用、多个环境以及独占、共享、外部依赖。操作者可以沿记录查到执行主体、制品、变更原因和恢复点。
 2. 发起者离线不影响主机完成已受理的安全步骤。已结束的发布有明确结果，发布后的故障单独记录。
 3. 应用可以独立发布和维护。源码、镜像、OIApp 包和运行环境各有版本，一个变化只影响确实依赖它的部署。
 4. 权限按部署与动作授予。接入 DevOps 不会自动取得宿主机、工作区、外部账号或其他应用的管理权。
@@ -28,4 +36,4 @@
 8. **指定域名即可交付服务。** 站点预先配置网络资源和授权。发布时根据目标环境、域名和项目端点解析访问路径，外网验收通过才报告公网可用。未申请入口的部署默认保持私有。
 9. **入口与版本可以独立变化。** 换域名、加别名、调整线路无需重建应用。副本滚动、重建、扩缩容无需改域名。操作者能从一个地址追到实际副本，也能从一条共享线路查到受影响的入口。
 
-SDK、管理器和 OIApp 提供 21 个 Action。站点通过[网络接入配置](../network-providers.md)限定管理范围。服务可独立部署，FRPS 离线期间显示待验证。已接入的资源与待验收的拓扑见[公网交付验收](goals/ingress.md)。
+管理台和 OIApp 共用同一套候选、预检、受理和追踪逻辑。管理器内部保留细粒度的执行授权。站点通过[网络接入配置](../network-providers.md)限定管理范围。服务可独立部署，FRPS 离线期间显示待验证。已接入的资源与待验收的拓扑见[公网交付验收](goals/ingress.md)。

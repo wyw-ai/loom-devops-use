@@ -1,12 +1,11 @@
 """One submission path for the CLI, the management UI and OI."""
 
-import re
 from pathlib import Path
 
-from manager import routing, ingress
+from manager import routing, ingress, resources
 from manager.catalog import annotate, link_choices
-from manager.plan import active, deployment_ref, preview, recheck
-from manager.provenance import source_for_project
+from manager.plan import active, deployment_ref, preview, recheck, recommended_source, source_identity
+from manager.provenance import unit_digests
 from manager.state import Grant, now, page, public
 from sdk.contract import CHANGES, ACTION_GROUP, Refusal, check, digest, label, new, require
 from sdk.manifest import read_document
@@ -194,6 +193,8 @@ def discover(db, site, grant, args):
                 "environment",
                 "name",
                 "health",
+                "version",
+                "release_id",
                 "state",
                 "revision",
                 "capabilities",
@@ -326,13 +327,25 @@ def query(db, site, grant, action, args):
         dep = db.get("deployment", args["deployment"])
         grant.check(action, dep)
         info = db.get("project", dep["project"])
-        source = site["sources"][info["source"]]
         require(args.get("component", "project") == "project", "unknown_component")
+        require(grant.has("sources", info["source"]), "source_denied")
+        running = db.get("release", dep["release_id"])
+        require(running["project"] == dep["project"]
+                and running.get("release_id") == dep["release_id"], "bad_release")
+        require(grant.has("sources", running["source"]), "source_denied")
+        current = source_identity(running)
+        candidate = recommended_source(site, info)
         return dict(
-            current=dep["version"],
-            candidate=source["current"],
-            source=info["source"],
-            change=dep["version"] != source["current"],
+            current_release_id=dep["release_id"],
+            current=current["revision"],
+            current_source=current["source"],
+            current_manifest=current["manifest"],
+            current_digest=current["digest"],
+            candidate=candidate["revision"],
+            source=candidate["source"],
+            candidate_manifest=candidate["manifest"],
+            candidate_digest=candidate["digest"],
+            change=current != candidate,
         )
     target = args["target"]
     kind, key = next(iter(target.items()))
@@ -363,6 +376,7 @@ def query(db, site, grant, action, args):
         require(env, "not_found")
         return dict(
             environment=key,
+            resources=resources.catalog(db, env, key, active(db), grant),
             **(
                 {"network": routing.catalog(site, key, grant)}
                 if env.get("ingress")
@@ -412,7 +426,7 @@ def query(db, site, grant, action, args):
             k
             for k, v in active(db).items()
             if grant.sees(v)
-            and any(d.get("ref") == key for d in v["bindings"].values())
+            and any(key in (d.get("ref"), d.get("provider")) for d in v["bindings"].values())
         ]
         answer["stale"] = now() - answer["observed_at"] > 60000
     answer["pending"] = [
@@ -421,14 +435,16 @@ def query(db, site, grant, action, args):
     return answer
 
 
-_ARTIFACT = re.compile(r"(?:sha256:)?[0-9a-f]{64}")
-
-
-def _provenance(site, project, digest):
-    """Return the registered source of one immutable artifact and how far it is verified."""
-    source = source_for_project(site, project)
-    record = source.get("provenance", {}).get(digest) if isinstance(source, dict) else None
-    if not isinstance(record, dict) or record.get("digest") != digest:
+def _provenance(site, release, unit, digest):
+    """Look up an exact release and unit, independent of the default source."""
+    rid = release.get("release_id")
+    index = site.get("provenance")
+    by_unit = index.get(rid) if isinstance(index, dict) else None
+    record = by_unit.get(unit) if isinstance(by_unit, dict) else None
+    if (not isinstance(record, dict) or record.get("digest") != digest
+            or record.get("unit") != unit or record.get("release_id") != rid
+            or record.get("source") != release.get("source")
+            or record.get("project") != release.get("project")):
         return {}, "unverified"
     if record.get("repository") and record.get("commit"):
         return record, "verified"
@@ -436,11 +452,13 @@ def _provenance(site, project, digest):
 
 
 def _unit(
-    site, project, kind, digest, *, package=None, version=None, members=None,
+    site, release, unit, kind, digest, *, package=None, version=None, members=None,
     host=None, channel=None,
 ):
-    record, status = _provenance(site, project, digest)
+    record, status = _provenance(site, release, unit, digest)
     item = dict(kind=kind, digest=digest, provenance_status=status)
+    if status == "verified":
+        item["github_verified"] = record.get("github_verified") is True
     if package:
         item["package"] = package
     if host and channel:
@@ -463,23 +481,23 @@ def deployment_units(db, site, deployment):
     if not isinstance(release, dict) or not isinstance(release.get("spec"), dict):
         return [], {}
     spec = release["spec"]
-    project = release.get("project") or deployment.get("project")
+    if (release.get("release_id", deployment.get("release_id")) != deployment.get("release_id")
+            or release.get("project") != deployment.get("project", release.get("project"))):
+        return [], {}
+    identities = unit_digests(release)
     compose = spec.get("compose")
     if isinstance(compose, dict):
         steps = compose.get("steps")
         if not isinstance(steps, list):
             return [], {}
-        artifacts = release.get("artifacts")
-        artifacts = artifacts if isinstance(artifacts, dict) else {}
         services, versions = [], {}
         for step in steps:
             if not isinstance(step, dict) or "service" not in step:
                 continue
             name = step["service"]
             services.append(name)
-            digest = artifacts.get(name, step.get("image"))
-            if isinstance(digest, str) and _ARTIFACT.fullmatch(digest):
-                versions[name] = _unit(site, project, "compose", digest)
+            if name in identities:
+                versions[name] = _unit(site, release, name, "compose", identities[name])
         return services, versions
     document = spec.get("document")
     if not isinstance(document, dict):
@@ -510,8 +528,8 @@ def deployment_units(db, site, deployment):
         if not isinstance(artifact, dict) or not isinstance(conf, dict):
             continue
         services.append(name)
-        digest = artifact.get("version")
-        if not (isinstance(digest, str) and _ARTIFACT.fullmatch(digest)):
+        digest = identities.get(name)
+        if not digest:
             continue
         version = None
         releases = conf.get("releases")
@@ -533,7 +551,8 @@ def deployment_units(db, site, deployment):
         local = conf.get("local") if isinstance(conf.get("local"), dict) else {}
         versions[name] = _unit(
             site,
-            project,
+            release,
+            name,
             "bundle" if bundle else "oiapp",
             digest,
             package=package,
@@ -550,6 +569,10 @@ def compose_services(db, deployment):
 
 
 def call(db, actor, action, args, request=None):
+    if isinstance(action, str) and (action.startswith("interaction.") or action in
+                                    {"options", "preview", "apply", "inspect"}):
+        from manager.interaction import interact
+        return interact(db, actor, action.removeprefix("interaction."), args, request)
     check(action, args)
     with db.atomic():
         site = db.site()

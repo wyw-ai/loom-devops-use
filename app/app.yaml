@@ -13,27 +13,26 @@
     ]
   },
   "actions": {
-    "discover": {
-      "description": "查找有权使用的项目、环境和部署，可按域名、节点或线路反查。需要版本和可选服务名时，单独传 include_choices=true",
+    "options": {
+      "description": "部署、发布、上线、登记来源、切换、构建、更新、重启、回滚先用此工具。按应用或来源、服务名、域名搜候选。环境指站点内的环境，不是 Host。新部署选 launch，复用成品选 reuse，结果含各版本的使用方 used_by，无需逐个查详情。唯一匹配时以返回的 ref 调 preview，多解先确认。仅登记来源没有匹配项时停止，告知需要管理员批准。不要猜位置或 ID。",
       "input_schema": {
         "type": "object",
         "required": [],
         "properties": {
-          "kind": {
+          "application": {
             "type": "string",
-            "minLength": 1
-          },
-          "query": {
-            "type": "string",
-            "minLength": 1
-          },
-          "project": {
-            "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "应用名"
           },
           "environment": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "环境名"
+          },
+          "deployment": {
+            "type": "string",
+            "minLength": 1,
+            "description": "部署引用"
           },
           "limit": {
             "type": "integer",
@@ -42,64 +41,167 @@
           },
           "cursor": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "上页的 cursor"
           },
-          "include_choices": {
-            "type": "boolean"
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "status": {
-      "description": "按 target 查看端点、环境网络或部署状态，只有 routes 中通过验证的 URL 才能报告公网已通",
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "target"
-        ],
-        "properties": {
-          "target": {
-            "type": "object"
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "history": {
-      "description": "按 target 查看操作、制品、备份或故障",
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "target"
-        ],
-        "properties": {
-          "target": {
-            "type": "object"
-          },
-          "kind": {
+          "query": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "一个名称或关键词，可单独传"
           },
+          "area": {
+            "type": "string",
+            "minLength": 1,
+            "description": "不确定意图时仅传类别，查该类可用任务。资源供给见 inspect(environment)。",
+            "enum": [
+              "application",
+              "version",
+              "runtime",
+              "resource",
+              "network",
+              "maintenance"
+            ]
+          },
+          "intent": {
+            "type": "string",
+            "minLength": 1,
+            "description": "登记 register，换源 switch_source，公开 GitHub 首发 connect，新部署 launch，更新 update，复用 reuse，回滚 rollback，停机 stop，下线 undeploy。其他任务可按 area 查。"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "preview": {
+      "description": "预览变更，使用 options 的 ref。通常只传 ref，省略即沿用原清单。blocked 时按提示处理。用户要求实际执行且 ready、approval=approved 时才用 apply(plan_ref, confirm=true) 提交一次，仅预览则停止。",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "ref"
+        ],
+        "properties": {
           "ref": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "候选引用，非部署 ID"
           },
-          "limit": {
+          "domain": {
+            "type": "string",
+            "minLength": 1,
+            "description": "需要新增的域名"
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1,
+            "description": "仅 connect，公开 GitHub HTTPS 仓库 URL"
+          },
+          "application": {
+            "type": "string",
+            "minLength": 1,
+            "description": "仅 connect，可选应用名"
+          },
+          "port": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 50
+            "maximum": 65535
           },
-          "cursor": {
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "description": "仅改选其他源码版本才填"
+          },
+          "manifest": {
+            "type": "string",
+            "minLength": 1,
+            "description": "仅登记或明确要求更改路径时填写"
+          },
+          "bindings": {
+            "type": "object",
+            "description": "仅按预检依赖提示指定"
+          },
+          "replicas": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "ingress": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "minItems": 1,
+            "maxItems": 64
+          },
+          "add": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "minItems": 1,
+            "maxItems": 64
+          },
+          "update": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "minItems": 1,
+            "maxItems": 64
+          },
+          "remove": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "minItems": 1,
+            "maxItems": 64
+          },
+          "data": {
+            "type": "string",
+            "minLength": 1,
+            "description": "数据键"
+          },
+          "backup_id": {
             "type": "string",
             "minLength": 1
+          },
+          "destination": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "new",
+              "replace"
+            ]
+          },
+          "changes": {
+            "type": "object",
+            "description": "维护策略变更"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "apply": {
+      "description": "执行已获准的部署或变更。确认用户要求执行且预览已批准，同时传原 plan_ref 和 confirm=true，只提交一次。排队或执行中用 get_operation 查询至终态，禁止重复发布。",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "plan_ref",
+          "confirm"
+        ],
+        "properties": {
+          "plan_ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confirm": {
+            "type": "boolean",
+            "const": true
           }
         },
         "additionalProperties": false
       }
     },
     "get_operation": {
-      "description": "按 operation_id 或 plan_ref 查原操作，断线后先查再决定",
+      "description": "查询发布进度、结果。提供 operation_id 或 plan_ref 之一。仅 succeeded 且 deployed 不为 false 才算完成，公网还要检查 routes。",
       "input_schema": {
         "type": "object",
         "required": [],
@@ -116,25 +218,80 @@
         "additionalProperties": false
       }
     },
-    "diagnose": {
-      "description": "按部署或操作查看检查点、耗时与错误",
+    "inspect": {
+      "description": "查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索或从三个引用中指定一个。查部署更新可传 updates=true。要部署或更改请先用 options。",
       "input_schema": {
         "type": "object",
         "required": [],
         "properties": {
+          "application": {
+            "type": "string",
+            "minLength": 1,
+            "description": "应用名"
+          },
+          "environment": {
+            "type": "string",
+            "minLength": 1,
+            "description": "环境名"
+          },
           "deployment": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "部署引用"
           },
-          "operation_id": {
+          "query": {
             "type": "string",
             "minLength": 1
           },
-          "view": {
-            "type": "string",
-            "minLength": 1
+          "updates": {
+            "type": "boolean"
           },
-          "since": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "description": "上页的 cursor"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "history": {
+      "description": "按应用、部署、环境三选一查看有权访问的历史操作、版本、备份或事件。",
+      "input_schema": {
+        "type": "object",
+        "required": [],
+        "properties": {
+          "application": {
+            "type": "string",
+            "minLength": 1,
+            "description": "应用名"
+          },
+          "environment": {
+            "type": "string",
+            "minLength": 1,
+            "description": "环境名"
+          },
+          "deployment": {
+            "type": "string",
+            "minLength": 1,
+            "description": "部署引用"
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "operation",
+              "release",
+              "backup",
+              "incident"
+            ]
+          },
+          "ref": {
             "type": "string",
             "minLength": 1
           },
@@ -145,54 +302,56 @@
           },
           "cursor": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "上页的 cursor"
           }
         },
         "additionalProperties": false
       }
     },
-    "preflight": {
-      "description": "用 action 和对应 input 预览变更，只有 ready 提供可提交的 plan_ref",
+    "diagnose": {
+      "description": "按操作或部署查询失败原因、耗时和获准的日志。",
       "input_schema": {
         "type": "object",
-        "required": [
-          "action",
-          "input"
-        ],
+        "required": [],
         "properties": {
-          "action": {
+          "operation_id": {
             "type": "string",
             "minLength": 1
           },
-          "input": {
-            "type": "object"
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "check_updates": {
-      "description": "查看候选版本，不安装",
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "deployment"
-        ],
-        "properties": {
           "deployment": {
             "type": "string",
             "minLength": 1
           },
-          "component": {
+          "since": {
             "type": "string",
             "minLength": 1
+          },
+          "view": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "summary",
+              "logs",
+              "metrics"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "description": "上页的 cursor"
           }
         },
         "additionalProperties": false
       }
     },
     "healthcheck": {
-      "description": "核验在运行的副本，返回操作号",
+      "description": "执行部署的健康探针。仅查看已有状态用 inspect。",
       "input_schema": {
         "type": "object",
         "required": [
@@ -206,279 +365,6 @@
           "incident": {
             "type": "string",
             "minLength": 1
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "save_project": {
-      "description": "登记或更新已授权来源。先调 preflight，action=save_project，input 必填 mode project source，其他字段 manifest expected_revision。核准后仅提交 plan_ref 和 confirm=true。",
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "plan_ref",
-          "confirm"
-        ],
-        "properties": {
-          "plan_ref": {
-            "type": "string",
-            "minLength": 1
-          },
-          "confirm": {
-            "type": "boolean",
-            "const": true
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "remove_project": {
-      "description": "按修订移除闲置项目登记。先调 preflight，action=remove_project，input 必填 project expected_revision。核准后仅提交 plan_ref 和 confirm=true。",
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "plan_ref",
-          "confirm"
-        ],
-        "properties": {
-          "plan_ref": {
-            "type": "string",
-            "minLength": 1
-          },
-          "confirm": {
-            "type": "boolean",
-            "const": true
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "build": {
-      "description": "构建不可变候选版本。先调 preflight，action=build，input 必填 project revision。核准后仅提交 plan_ref 和 confirm=true。",
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "plan_ref",
-          "confirm"
-        ],
-        "properties": {
-          "plan_ref": {
-            "type": "string",
-            "minLength": 1
-          },
-          "confirm": {
-            "type": "boolean",
-            "const": true
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "publish": {
-      "description": "构建并发布。部署目标选 deployment 或 project+environment+name。需要公网时可附 ingress 域名列表。可选 ingress:[{\"domain\":\"music.example.com\"}]，按站点策略开放服务。先调 preflight，action=publish，input 必填 revision，其他字段 deployment project environment name bindings ingress。核准后仅提交 plan_ref 和 confirm=true。",
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "plan_ref",
-          "confirm"
-        ],
-        "properties": {
-          "plan_ref": {
-            "type": "string",
-            "minLength": 1
-          },
-          "confirm": {
-            "type": "boolean",
-            "const": true
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "deploy": {
-      "description": "安装已有版本。部署目标选 deployment 或 project+environment+name。可附 ingress 域名列表。可选 ingress:[{\"domain\":\"music.example.com\"}]，按站点策略开放服务。先调 preflight，action=deploy，input 必填 release_id，其他字段 deployment project environment name bindings ingress。核准后仅提交 plan_ref 和 confirm=true。",
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "plan_ref",
-          "confirm"
-        ],
-        "properties": {
-          "plan_ref": {
-            "type": "string",
-            "minLength": 1
-          },
-          "confirm": {
-            "type": "boolean",
-            "const": true
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "rollback": {
-      "description": "退回本部署已验证版本，保留数据。先调 preflight，action=rollback，input 必填 deployment release_id。核准后仅提交 plan_ref 和 confirm=true。",
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "plan_ref",
-          "confirm"
-        ],
-        "properties": {
-          "plan_ref": {
-            "type": "string",
-            "minLength": 1
-          },
-          "confirm": {
-            "type": "boolean",
-            "const": true
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "change_runtime": {
-      "description": "选择 start、stop、restart 或 scale，扩容须给 replicas。先调 preflight，action=change_runtime，input 必填 deployment intent，其他字段 replicas。核准后仅提交 plan_ref 和 confirm=true。",
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "plan_ref",
-          "confirm"
-        ],
-        "properties": {
-          "plan_ref": {
-            "type": "string",
-            "minLength": 1
-          },
-          "confirm": {
-            "type": "boolean",
-            "const": true
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "set_ingress": {
-      "description": "仅改服务入口。给已部署端点加域名用 add:[{\"domain\":\"music.example.com\"}]。update/remove 按 ingress_id 并提供 status 的 ingress_revision 作为 expected_revision。先调 preflight，action=set_ingress，input 必填 deployment，其他字段 expected_revision add update remove。核准后仅提交 plan_ref 和 confirm=true。",
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "plan_ref",
-          "confirm"
-        ],
-        "properties": {
-          "plan_ref": {
-            "type": "string",
-            "minLength": 1
-          },
-          "confirm": {
-            "type": "boolean",
-            "const": true
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "undeploy": {
-      "description": "下线并保留持久数据。先调 preflight，action=undeploy，input 必填 deployment。核准后仅提交 plan_ref 和 confirm=true。",
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "plan_ref",
-          "confirm"
-        ],
-        "properties": {
-          "plan_ref": {
-            "type": "string",
-            "minLength": 1
-          },
-          "confirm": {
-            "type": "boolean",
-            "const": true
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "set_policy": {
-      "description": "按策略修订更新维护约束。先调 preflight，action=set_policy，input 必填 deployment expected_revision changes。核准后仅提交 plan_ref 和 confirm=true。",
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "plan_ref",
-          "confirm"
-        ],
-        "properties": {
-          "plan_ref": {
-            "type": "string",
-            "minLength": 1
-          },
-          "confirm": {
-            "type": "boolean",
-            "const": true
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "backup": {
-      "description": "对停写数据生成经核验的恢复点。先调 preflight，action=backup，input 必填 deployment data。核准后仅提交 plan_ref 和 confirm=true。",
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "plan_ref",
-          "confirm"
-        ],
-        "properties": {
-          "plan_ref": {
-            "type": "string",
-            "minLength": 1
-          },
-          "confirm": {
-            "type": "boolean",
-            "const": true
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "restore": {
-      "description": "恢复到隔离副本，覆盖原数据另需停写和批准。先调 preflight，action=restore，input 必填 deployment data backup_id destination。核准后仅提交 plan_ref 和 confirm=true。",
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "plan_ref",
-          "confirm"
-        ],
-        "properties": {
-          "plan_ref": {
-            "type": "string",
-            "minLength": 1
-          },
-          "confirm": {
-            "type": "boolean",
-            "const": true
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    "prune": {
-      "description": "仅清理预检列出的不再引用的制品。先调 preflight，action=prune，input 必填 deployment。核准后仅提交 plan_ref 和 confirm=true。",
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "plan_ref",
-          "confirm"
-        ],
-        "properties": {
-          "plan_ref": {
-            "type": "string",
-            "minLength": 1
-          },
-          "confirm": {
-            "type": "boolean",
-            "const": true
           }
         },
         "additionalProperties": false

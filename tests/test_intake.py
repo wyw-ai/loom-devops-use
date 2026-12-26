@@ -59,6 +59,26 @@ class Intake(unittest.TestCase):
     def catalog(self):
         return self.fixture.ask("discover", dict(include_choices=True))["choices"]["onboarding"]
 
+    def test_public_onboarding_uses_common_preview_and_apply(self):
+        ask = self.fixture.ask
+        options = ask("options", dict(intent="connect", environment="team"))
+        item, = options["items"]
+        self.assertEqual(item["required"], ["repository", "domain"])
+        args = dict(ref=item["ref"], repository=self.item["repository"], domain=self.item["domain"])
+        draft = ask("preview", args)
+        self.assertEqual(draft["application"], "my-site")
+        self.assertEqual(draft["next"], "apply")
+        self.assertFalse(self.db.get("project", "my-site", False))
+        submit = dict(plan_ref=draft["plan_ref"], confirm=True)
+        op = ask("apply", submit)
+        drain(self.db)
+        final = ask("apply", submit)
+        self.assertEqual(op["operation_id"], final["operation_id"])
+        self.assertEqual(final["status"], "succeeded")
+        self.fetch.assert_called_once()
+        with self.assertRaises(Refusal):
+            ask("preview", args)
+
     def test_two_replicas_pinned_commit_repeat_and_reopen(self):
         self.assertEqual(self.catalog()["environments"][0]["used"], 0)
         old = self.db.site()
@@ -91,6 +111,15 @@ class Intake(unittest.TestCase):
         self.assertEqual(self.db.get("deployment", p["deployment"])["version"], "1" * 40)
         self.fixture.change("undeploy", deployment=p["deployment"])
         self.assertEqual(self.catalog()["environments"][0]["used"], 0)
+
+    def test_existing_environment_inherits_host_executor(self):
+        intake.configure(self.db, "operator", self.env)
+        self.assertNotIn("executor", self.db.site()["environments"]["staging"])
+        self.site["environments"]["team"]["executor"] = "b"
+        self.fixture.trial.write()
+        with closing(self.db.reopen()) as db:
+            self.assertEqual(db.site()["environments"]["staging"]["executor"], "b")
+            self.assertNotIn("staging", db.base_site()["environments"])
 
     def test_new_environment_capacity_and_admission(self):
         env = intake.configure(self.db, "operator", self.env)

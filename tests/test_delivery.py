@@ -9,6 +9,7 @@ from zipfile import ZipFile
 
 from bundle import maintenance_delta
 from release import build
+from sdk.generate import TOOLS
 from providers.oic import approved
 from sdk.contract import Refusal
 
@@ -65,8 +66,7 @@ class Delivery(unittest.TestCase):
                 self.assertEqual(
                     set(z.namelist()), {"app.yaml", "worker.py"}
                 )
-                self.assertEqual(len(json.loads(z.read("app.yaml"))["actions"]), 21)
-                self.assertEqual(len(json.loads(z.read("app.yaml"))["actions"]), 21)
+                self.assertEqual(json.loads(z.read("app.yaml"))["actions"], TOOLS)
                 z.extractall(base / "app")
             # The OIApp remains usable with only the Python standard library.
             ready = subprocess.check_output(
@@ -76,7 +76,7 @@ class Delivery(unittest.TestCase):
                 env={k: v for k, v in os.environ.items() if k != "LOOM_DEVOPS_DATABASE_URL"},
                 timeout=10,
             )
-            self.assertEqual(len(json.loads(ready)["handlers"]), 21)
+            self.assertEqual(set(json.loads(ready)["handlers"]), set(TOOLS))
 
     def test_offline_epoch(self):
         old = {

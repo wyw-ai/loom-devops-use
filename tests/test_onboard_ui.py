@@ -39,3 +39,6 @@ class OnboardUI(unittest.TestCase):
 
     def test_create_and_edit_environment(self):
         self.run_browser("environment")
+
+    def test_application_offers_across_environments(self):
+        self.run_browser("offers")

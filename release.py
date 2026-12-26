@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZipInfo
 
-from sdk.contract import CALLS
+from sdk.generate import TOOLS
 
 ROOT = Path(__file__).resolve().parent
 
@@ -32,15 +32,23 @@ def archive(paths, out, prefix=""):
 
 def build(output):
     actions = json.loads((ROOT / "app/app.yaml").read_text(encoding="utf-8"))["actions"]
-    if set(actions) != set(CALLS):
+    if actions != TOOLS:
         raise ValueError(
             "Run python -B -m sdk.generate and review the resulting contract"
         )
     names = [
         "devops.py",
+        "start.py",
+        "manager/local_site.py",
+        "manager/local_pg.py",
+        "manager/pg_binary.py",
+        "manager/example_app.py",
         "bundle.py",
         "requirements.txt",
         "manager/api.py",
+        "manager/interaction.py",
+        "manager/options.py",
+        "sdk/generate.py",
         "manager/intake.py",
         "manager/catalog.py",
         "manager/provenance.py",
@@ -59,7 +67,12 @@ def build(output):
         "providers/checks.py",
         "manager/import_sqlite.py",
         "manager/state.py",
+        "manager/cluster.py",
+        "manager/fabric.py",
+        "executor/remote.py",
         "manager/plan.py",
+        "manager/resources.py",
+        "providers/allocations.py",
         "manager/maintenance.py",
         "manager/iteration.py",
         "manager/supervision.py",

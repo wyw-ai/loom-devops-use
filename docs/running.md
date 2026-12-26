@@ -1,8 +1,37 @@
 # 安装和运行
 
+常驻部署使用 [Docker Compose 首装与管理器自更新](self-host.md)。下文本机启动入口适合无需 Docker 的试用与开发。
+
 站点管理器使用 Python 3.10 及以上、psycopg 3 和 PostgreSQL（已验证 17.12）。采用 YAML 文本的清单额外需要 PyYAML 6。容器任务需要已授权的 Docker 和 Compose v2。部署源、执行目录、管理口令、用户数据与安装包分别保管。
 
 [站点网络接入](network-providers.md)说明域名、反向代理、负载均衡和离线 FRPS 如何配合。未配置入口时仍可独立发布。参见 [Polaris-B 公网验收记录](polaris-b-verification.md)。
+
+<a id="local-start"></a>
+
+## 从仓库或管理器发行包启动
+
+用普通用户在仓库根目录或解压后的 `manager.zip` 目录执行 `python start.py`，也可以直接执行 `python start.py demo` 验证发布。Linux 与 macOS 可用 python3。首次使用自动创建站点专用虚拟环境，从 Python 包索引获取二进制依赖。需要 Python 3.10+、venv 和可用的 pip，示例清单不需要 PyYAML。
+
+默认状态目录为 `~/.loom-devops-local`。使用独立的仓库外空目录，例子中先在 PowerShell 执行 `$env:LOOM_DEVOPS_HOME='E:\loom\devops-local'` 即可把依赖、缓存和站点数据放在 E 盘。也可以每次指定相同的 `--home DIR`。不要在站点活动期间移动或删除目录。示例适配器记录了程序与 Python 的绝对路径，移动仓库或虚拟环境后需更新站点配置。
+
+| 目的 | 命令与结果 |
+| --- | --- |
+| 检查环境 | `python start.py doctor` 查看 Python、依赖和初始化状态，不安装、不启动。 |
+| 启动 | `python start.py` 只准备本机环境与获准的 hello 来源。默认优先监听 127.0.0.1 的 8850 端口，繁忙则自动选端口。显式 `--port N` 被占用会拒绝，`--port 0` 自动分配。 |
+| 验证真实发布 | `python start.py demo` 选择 hello，预览并确认首次发布，经执行器构建和切换制品，再核对部署状态与独立 HTTP 响应。已运行则复用，不重置到初版。 |
+| 查现场 | `python start.py status` 读取实际地址和就绪状态。运行中重复启动不重建站点。停止后再次启动时端口可能变化。 |
+| 查看契约 | `python start.py schema` 列出八个 Action 的用途。追加动作名可获取输入结构，例如 `python start.py schema options`。 |
+| 执行动作 | `python start.py call inspect` 查看目录。用 `python start.py call options '{"intent":"launch"}'` 选择候选。含复杂字符时以 `-` 代替最后一个参数，通过标准输入传 JSON。 |
+| 停止 | `python start.py down` 等待本机执行器退出，关闭示例和托管库。保留站点、凭据、发布记录、数据与下载缓存。 |
+
+首次下载和初始化可能超过一分钟。可在另一终端对同一目录运行 `python start.py status`，返回 `starting` 时查看 `phase`，等待原命令结束。stdout 返回 JSON，`next_argv` 给出带站点路径的下一步参数。只有管理器、管理库和执行线程可用且能以站点授权读取目录才返回 `ready`。网页打开 `url`，由当前用户在本机取 `login_file` 中的凭据登录。CLI 和 OI 使用独立于网页的 Agent 授权。接入同机 OIC 时使用返回的 `oi.port` 与 `oi.grant_file`，按[实例授权](spec/architecture/deployment.md#services)配置调用方。不会自动登记 OIS、修改 RA、接管现有服务或开放公网。首次试用无需手填令牌或站点 ID。失败时先看 `code` 和 `hint`。已有数据缺失或身份不一致时保留现场，核对备份。
+
+### 管理库与离线启动
+
+- 程序按 `LOOM_PG_BIN`、PATH 中的 pg_ctl 或 pg_config、站点缓存依次查找 PostgreSQL 14+。只复用程序文件，新建独立的回环管理库。首次缺少程序时自动从 Maven Central 获取 Zonky PostgreSQL 17.12.0，在解包前和使用前分别验证固定摘要。自动下载覆盖 Windows x64、Linux glibc 和 macOS 的 x64 与 arm64。其他平台请提供已安装的 PostgreSQL 或指定外部库。
+- 热启动使用 `python start.py --offline`。首次即需离线时，在同平台和 Python 版本用 `python -m pip download --only-binary=:all: -r requirements.txt -d wheels` 准备离线包，设置 `LOOM_DEVOPS_WHEELS` 指向该目录，`LOOM_PG_BIN` 指向可用的 PostgreSQL bin 目录。
+- 已有专用管理库时，设置机密环境变量 `LOOM_DEVOPS_DATABASE_URL` 并在**建站时**指定 `--external`。每次重启仍需提供该库连接。新站点写入独立站点身份，停机不会停止外部数据库。默认本机模式忽略该变量。
+- 新站点加 `--empty` 可跳过示例。正式接入时按下文的站点规则登记来源、环境、执行位置以及对应授权。受管 PostgreSQL 只存管理状态，不供业务应用分配。已有管理员站点继续使用 `devops.py --state`，不把原有目录交给快速启动程序。
 
 ## 浏览器登录
 
@@ -12,7 +41,7 @@
 
 ## 取包
 
-在构建机运行 `python -B release.py dist/v1`，得到 `manager.zip`、`loom-devops.zip` 和 `SHA256SUMS`。先从信任的交付通道核验摘要。管理器解压到自己的程序目录，单独的 OIC 取得第二个包。应用包只带三份文件，不带站点配置、密钥、Docker 接口或执行器。无需 Agent 也能管理站点。
+在构建机运行 `python -B release.py dist/v1`，得到 `manager.zip`、`loom-devops.zip` 和 `SHA256SUMS`。先从信任的交付通道核验摘要。管理器解压到自己的程序目录，单独的 OIC 取得第二个包。应用包只带两份文件，不带站点配置、密钥、Docker 接口或执行器。无需 Agent 也能管理站点。
 
 ## 准备管理库
 
@@ -81,16 +110,21 @@ python3 -B devops.py --state /srv/ops/state call discover '{}'
 }
 ```
 
-先预检后确认。预检结果显示目标、影响、依赖和计划号。下例用 Linux 站点本机执行，每次须填入刚核对的计划号。
+## 从一个应用开始
+
+`site` 是应用，`demo` 是提供代码的来源，`local` 是环境，`www` 是部署位置。站点文件中的 `project` 存放应用键。人和 Agent 不需要再提供项目分组、主机目录或自创 ID。
+
+下例使用 Linux 站点本机 CLI。核对唯一的可选位置、来源和版本，把服务器返回的引用原样带到下一步。若应用尚未登记、来源获准、调用者具有登记和发布权限，首次上线可在提交时一起登记。
 
 ```sh
 ops() { python3 -B devops.py --state /srv/ops/state call "$@"; }
-ops preflight '{"action":"save_project","input":{"mode":"create","project":"site","source":"demo"}}'
-ops save_project '{"plan_ref":"REPLACE_A","confirm":true}' --wait
-ops preflight '{"action":"publish","input":{"project":"site","revision":"r1","environment":"local","name":"www"}}'
-ops publish '{"plan_ref":"REPLACE_B","confirm":true}' --wait
-ops get_operation '{"plan_ref":"REPLACE_B"}'
+ops options '{"application":"site","environment":"local","intent":"launch"}'
+ops preview '{"ref":"REPLACE_WITH_CHOICE"}'
+ops apply '{"plan_ref":"REPLACE_WITH_APPROVED_PLAN","confirm":true}' --wait
+ops get_operation '{"plan_ref":"REPLACE_WITH_APPROVED_PLAN"}'
 ```
+
+预览处于 `ready` 且 `approval=approved`，并且用户要求实际执行时才提交。状态为 `succeeded` 但 `deployed=false` 表示只构建出制品，批准后通过 `options(intent=reuse)` 指定同一成品与位置继续。公网在线还需验证路由和外部探针。
 
 同一个计划只能生成一次操作。断线先查 `get_operation`。值为 `unknown` 时需要核对真实设备和目标版本，禁止直接重放有副作用的变更。旧版可恢复且站点指纹未变化时，维护者可在独占执行权下运行 `python3 -B devops.py --state /srv/ops/state recover OPERATION_ID` 尝试恢复已受影响的副本。失败时暂停。普通单容器替换可能短暂停机。Kit 的组合部署使用独立的入口、多个命名副本和每个副本自己的健康地址。
 
@@ -132,11 +166,21 @@ Bundle 升级先核对 dry-run 的成员包和全部待停实例。站点必须�
 python3 -B devops.py --state /srv/ops/state provenance <project> records.json --verify-github
 ```
 
-`records.json` 以单元名为键，每项含 `digest`、`repository`（GitHub HTTPS 仓库 URL）、可选 `commit`（40 位提交）、`version`、`source_path`、`package_sha256`（OIC 自身包摘要，用于与运行实例交叉核对）与 `note`（部署补丁、平台内置制品等必要说明）。命令要求无 pending 操作，且每个 `digest` 必须属于该项目当前运行中的 release；`--verify-github` 还会通过公开 GitHub API 核对提交号，任何不一致都拒绝写入。同一摘要只能登记一次相同内容，重新登记不同内容会报 `provenance_conflict`。
+`records.json` 以单元名为键，每项含 `digest`、`repository`（GitHub HTTPS 仓库 URL）、可选 `commit`（40 位提交）、`version`、`source_path`、`package_sha256`（OIC 自身包摘要，用于与运行实例交叉核对）与 `note`（部署补丁、平台内置制品等必要说明）。命令要求没有待处理操作，每个摘要必须匹配当前部署版本的对应单元。同一单元和摘要存在多个在用版本时，记录内必须填写 `release_id`。登记按 `site.provenance[release_id][unit]` 保存，允许幂等补齐信息，矛盾的来源或提交会报 `provenance_conflict`。旧格式记录需按版本重新登记。指定 `--verify-github` 时必须提供可核对的提交，`github_verified` 只证明仓库中存在该提交。制品构建过程还需独立证明。
 
 OIApp 单元另带 `host`/`channel`，用于区分同一包名在不同 OIC 上的实例；Bundle 标 `kind=bundle` 并附 `members`，不当作单个 OIApp。清单缺少版本时留空，绝不把摘要填进 `version`。详情页按当前服务过滤 `unit_versions`；同一仓库内的多个 OIApp 仍各有一条独立记录，不要在单服务详情里混合展示其他单元。
 
 状态含义：`verified` 为仓库与提交均已绑定该摘要；`partial` 为只有仓库（例如仅由镜像标签证明来源的第三方镜像），界面显示“无源码提交”；`unverified` 为尚未登记，界面显示“未溯源”。无法核实的归属不要猜测，先补齐仓库迭代记录再登记。
+
+## OI 实例与管理器的授权
+
+[八个任务入口](spec/reference/actions.md)替换原 OI 动作集。升级时同步更换管理器、OIApp、OIS 的实例授权和 OIC 上的调用者白名单。外层动作名和站点内部权限分开维护，见[实例授权](spec/architecture/deployment.md#services)。例如允许查候选至少需要 OI 的 `options` 和站点的 `discover/status/preflight`。仅有读取和预检权时不能执行。通过 OI 只读查询使用 `inspect` 与 `history`，仍按站点授权范围返回。
+
+旧隔离记录只有标签时，不能确定制品身份。维护器返回 `invalid_quarantine`，暂停该部署的自动处理。管理员需在切换前核对故障版本并按来源、修订、摘要、清单与制品版本记录重建隔离项。
+
+### 资源装配
+
+[登记 PostgreSQL 或受信任的分配器](data-services.md#把数据库部署用于自动分配)后，管理台和 OIApp 根据同一份清单预览分配与复用。先在环境详情确认提供方和使用者，再从应用详情启动或更新。管理器备份须同时覆盖分配记录、受保护的凭据文件、业务库和站点配置。停机、下线与数据清理是独立决策。装配不授予业务代码管理员权限。
 
 ## 组合、维护与限制
 
@@ -147,7 +191,9 @@ OIApp 单元另带 `host`/`channel`，用于区分同一包名在不同 OIC 上�
 - [One 集群工具](https://github.com/wyw-ai/loom-oi-server-kit/tree/main/deploy/one-cluster) 负责引导、锁定、入口和业务验收。初次接管检查 6 个实际副本和发布清单。普通滚动只切换声明内的服务。对单写实例的替换另走 Kit 停写、加密备份、重启、健康复核和 `import_maintenance`。该交接注销跨检查点的普通回滚，旧数据要走离线恢复。
 - 同站点使用 PostgreSQL 执行锁和本机目录锁，数据库断开时本地锁仍保护正在运行的操作。跨主机接管需另行核对现场。源与站点配置必须由维护者保护。原生程序、专用沙盒、外部备份和构建可由受信任的站点适配器实现。依赖匹配和配额检查已实现，通用桌面供应、跨机租约和所有上游自动升级尚未验收。
 - `set_policy` 配合 slot 中的 `monitor` 执行周期检查。监测身份单独授权，连续失败达到阈值、策略允许且有健康前版时才能自动回退。窗口为 UTC 小时。维护作业同样保留受理与执行记录。只允许清理预检列出且已失去引用的受管制品。
-- 将 `LOOM_DEVOPS_DATABASE_URL` 指向一次性测试库，临时目录清理后测试记录仍留在库中。用 `python -B -m unittest discover -s tests` 验证计划、审批、恢复、依赖、包和交接边界。用 `python -B tests/oi_e2e.py` 验证单实例的五组动作授权，`LOOM_OI_BIN` 指向 OIS/OIC 二进制目录。Linux 的 `tests/rolling_linux.py` 在独立的 Compose 项目模拟第二副本故障。包联测仅在无外网、非特权、一次性 Linux 容器运行。不要对在线站点执行故障注入。
+- 将 `LOOM_DEVOPS_DATABASE_URL` 指向一次性测试库，临时目录清理后测试记录仍留在库中。用 `python -B -m unittest discover -s tests` 验证计划、审批、恢复、依赖、包和交接边界。用 `python -B tests/oi_e2e.py` 验证单实例的公开授权和提交，`LOOM_OI_BIN` 指向 OIS/OIC 二进制目录。Linux 的 `tests/rolling_linux.py` 在独立的 Compose 项目模拟第二副本故障。包联测仅在无外网、非特权、一次性 Linux 容器运行。不要对在线站点执行故障注入。
+
+- [本机 RA 空白会话验收](ra-evaluation.md)覆盖八种业务意图、DeepSeek Flash 与网页一句话发布。
 
 ### 验收 One 开发的两个应用版本
 
