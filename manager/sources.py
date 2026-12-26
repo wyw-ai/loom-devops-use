@@ -6,11 +6,23 @@ import socket
 from sdk.contract import Refusal, digest, label, require
 from manager.state import Grant
 
-PUBLIC = ("kind", "label", "location", "artifact", "ref", "repository", "mode", "hint")
+PUBLIC = ("kind", "label", "location", "artifact", "ref", "repository", "mode", "hint",
+          "build_provider", "workflow", "branch")
 ORIGIN = ("kind", "label", "location", "artifact", "ref", "repository", "commit", "tree",
-          "sha256", "verified", "run_id", "dependencies", "platform")
+          "sha256", "verified", "run_id", "dependencies", "platform", "build_provider",
+          "workflow", "branch", "private")
 MISSING = "请管理员登记仓库、工作区或制品源，再从应用详情更换来源。既有 Release 仍可按授权复用。"
 MANUAL = "仅登记了本地快照。请由发布方导入新制品或绑定可检查的持续来源。"
+SERVICE_ERRORS = {
+    "github_build_pending": "github_build_pending",
+    "github_configuration": "github_service_configuration",
+    "github_service_authorization_required": "github_service_authorization_required",
+    "github_login_required": "github_service_authorization_required",
+    "github_login_expired": "github_service_authorization_required",
+    "github_access_denied": "github_service_access_denied",
+    "github_not_authorized": "github_service_access_denied",
+    "github_not_found": "github_service_source_unavailable",
+}
 
 
 def select(row, fields):
@@ -28,11 +40,29 @@ def describe(source):
         return dict(kind="unbound", label="来源地址无效", mode="unbound",hint=MISSING)
     view.setdefault("label", view.get("repository") or view.get("location") or "已登记制品")
     view.setdefault("mode", "manual" if config["kind"]=="manual" else "auto")
+    if config["kind"]=="github":
+        current = source.get("revisions", {}).get(source.get("current"), {})
+        private = (current.get("origin") or {}).get("private") is True
+        if private or config.get("build_provider") == "github_actions":
+            view["authorization"] = "personal"
+            view.setdefault("hint", "检查上游时使用当前操作者的个人 GitHub 授权。无需自建 GitHub App。")
+        else:
+            view["authorization"] = "personal_or_public"
+            view.setdefault("hint", "公开源码无需登录。私有仓库请在已绑定的 RA 或管理台连接自己的 GitHub 账号。")
     if config["kind"]=="github_release":
-        inbox = config.get("inbox") and config.get("transport")!="github_release"
-        view["delivery"]="ci_receipt" if inbox else "github_release"
-        if inbox:
-            view.setdefault("hint","只检查本站已签收的 CI 构建。未签收的提交不会进入候选。")
+        if "github_service" in config:
+            view["delivery"] = "github_use"
+            view["authorization"] = "github_app"
+            provider = view.setdefault("build_provider", "devops")
+            view.setdefault("hint", "无人值守更新使用 GitHub App 安装授权，通过 github-use 检查 GitHub Actions 构建产物。"
+                            if provider == "github_actions" else
+                            "无人值守更新使用 GitHub App 安装授权，通过 github-use 读取源码，由 DevOps 构建。")
+        else:
+            inbox = config.get("inbox") and config.get("transport")!="github_release"
+            view["delivery"]="ci_receipt" if inbox else "github_release"
+            if inbox:
+                view["authorization"] = "ci_receipt"
+                view.setdefault("hint","只检查本站已签收的 CI 构建。未签收的提交不会进入候选。")
     if config["kind"]=="image":
         view.setdefault("hint","仅检查站点已核准的固定镜像。更新前请核准镜像摘要与候选版本。")
     if view["mode"]=="manual":
@@ -111,20 +141,25 @@ def request_sync(path, source, expected):
         conn.sendall(json.dumps(dict(source=label(source),expected=expected)).encode()+b"\n")
         with conn.makefile("rb") as f:
             response=json.loads(f.readline(1024))
-    require(response.get("ok") is True, "source_unavailable")
+    require(isinstance(response, dict), "source_unavailable")
+    code = response.get("code")
+    require(response.get("ok") is True, code if isinstance(code, str) and code in SERVICE_ERRORS
+            else "source_unavailable")
     return response["revision"]
 
 
 def github_refresh(db, actor, key, model, policy):
     from manager import intake
-    spec=policy["upstream"]
+    from sdk.manifest import snapshot
     with db.atomic():
         site=db.base_site()
         entry=intake._catalog(db)["projects"][model["project"]]
         pool=site["github"][entry["host"]]
         require(intake._enabled(Grant(site,actor),entry["host"]), "denied")
-    target=dict(repository=spec["repository"],project=model["project"])
-    with intake._snapshot(db,target,entry["port"],pool,digest(site)) as (latest,data,version):
+        require(db.site()["sources"][key] == policy and db.get("project", model["project"]) == model,
+                "stale_plan")
+    target=dict(repository=entry["repository"],project=model["project"],**intake.settings(entry))
+    with intake._snapshot(db,actor,target,entry["port"],pool,digest(site)) as (latest,data,version):
         require(not db.pending() and data["projects"][model["project"]]==entry
                 and db.get("project",model["project"])==model, "stale_plan")
         grant=Grant(latest,actor)
@@ -133,13 +168,12 @@ def github_refresh(db, actor, key, model, policy):
                 and model["manifest"]==version["manifest"], "source_changed")
         info=data["projects"][model["project"]]
         require(key==info["source"],"stale_plan")
-        row=dict(path=str(db.path/"github"/version["digest"]),digest=version["digest"])
-        rev=version["commit"]
-        require(info["revisions"].get(rev,row)==row,"source_changed")
-        info["revisions"][rev]=row
-        info["commit"]=rev
+        # A cache hit must still match the newly fetched tree before this check
+        # can advertise a verified candidate or call a running version current.
+        require(snapshot(db.path / "github" / version["digest"]) == version["digest"], "source_changed")
+        intake._pin(db, info, version)
         db.put("catalog","github",data)
-        return rev
+        return version["revision"]
 
 
 def refresh(db,actor,args):
@@ -167,7 +201,13 @@ def refresh(db,actor,args):
             require(path, "source_unavailable")
             rev=request_sync(path,key,digest(src))
         return (key,rev)
-    except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError):
+    except Refusal as e:
+        if src.get("github") and e.code.startswith(("github_", "invalid_github_")):
+            return e.code
+        if src["upstream"]["kind"] == "github_release" and "github_service" in src["upstream"]:
+            return SERVICE_ERRORS.get(e.code, False)
+        return False
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 
 
@@ -175,6 +215,11 @@ def checked(result, observed):
     if observed is not None and observed != (result["source"],result["candidate"]):
         result.update(update_state="unavailable",change=False,
                       hint="未能核实最新版本。候选仅为已登记的快照，请检查上游交付、在途操作和来源授权后重试。")
+        if isinstance(observed, str):
+            from manager.interaction import HINT
+            result["code"] = observed
+            if observed in HINT:
+                result["hint"] = HINT[observed] + "候选仅为已登记的快照。"
     return result
 
 

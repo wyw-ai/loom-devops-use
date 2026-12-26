@@ -4,6 +4,8 @@
 
 ## 从 OIS 接入
 
+**只看到 Shell 时先确认谁有运行权限。** OIS 决定调用者可以使用哪个应用。Shell 命令在目标机上仍以该进程原有的操作系统身份运行。若它不能管理指定部署，不要扩大通用 Shell 权限。可请目标机管理员在已有 OIC 上接入下述受限 DevOps 宿主，只开放需要的操作，再让 RA 刷新能力目录。GitHub 授权只解决代码和制品读取。
+
 在 RA 的连接配置中填写 OIS 地址，按该 OIS 的授权流程选择已发布的 DevOps 实例。凭据只交给连接配置。先看已有实例，再看设备管理方是否已经委托指定发布者和目标设备的安装权限。普通消费授权不能代替软件安装或宿主操作权限。如果只有其他应用，不要批准无关实例，不要借用工作区或 SSH。由设备所有者发布已有实例，或完成以下一次性准备。
 
 1. 从经确认的发布渠道核实具体提交和三个摘要。CI 的 `bootstrap.json` 指向设备 Bundle，`devops-host-linux-amd64.zip` 交付独立的 Linux 宿主，`dist/manager.zip` 是可滚动更新的管理器。检查 `bootstrap-SHA256SUMS` 和归档内 `host-release.json`。同源校验文件只能检出损坏，受托清单的钉扎摘要应由独立可信渠道给出。
@@ -90,7 +92,7 @@ ois --config "$OIS_CONFIG" extend-grant "$GRANT_ID" --input @scope.json --revisi
 - 旧版接管在只读 target 上补充下例的 project、container、ports、home、bindings。核准额外挂载后再逐项写 mounts。actor 未获自管目标范围时返回 self_grant_required。若确实允许该主体管理管理器自身，管理员可在 target 显式设置 register_self_for 为同一 actor，接管获批后仅补入自身项目、来源、环境和部署范围。原主体仍须具备相应操作与审批权限。
 - 空系统用独立 target，包含 mode、project、empty_project、port、pg_image、redis_image、agent_grant_file。该授权文件提前由本机管理员准备。PG 和 Redis 镜像必须已在本地并按实际镜像 ID 指定。禁止沿用旧状态路径。
 - 上述两种变更均要求授权使用本地 Linux amd64 Docker。首次初始化还需 Compose。预览返回 build_required 时，可用 `python -I -B host/prepare.py "$REQUEST" --build "$FINGERPRINT"` 构建固定的 Dockerfile.cluster，核对输出的镜像 ID 后写入 target.runtime_image，再次预览。构建要求基础镜像与依赖源或缓存可用。已有独立核准的本地镜像时可直接指定其 sha256 ID。构建不启动容器集群。
-- 管理器 ZIP、版本和来源自动来自核准的交付。默认上游为该仓库 main 的 GitHub Release，亦可指定同仓库、同分支、同制品的受信 CI inbox。接管前再次核实实际制品。分支已前进且内容改变时需要重新准备对应交付。handoff 中的缺项必须在业务操作前补齐，准备完成不代表已完成接管。
+- 管理器 ZIP、版本和来源来自核准的交付。私有仓库先用 [github-use 获取安装包并绑定独立更新来源](update-sources.md#github-use)。把示例来源写在管理员请求的 `target.upstream` 中，设置安装身份后默认由 DevOps 构建。未指定安装身份的宿主可使用公开 GitHub Release，或指定同仓库、同分支、同制品的受信 CI inbox。接管前再次核实实际制品。分支已前进且内容改变时需要重新准备对应交付。handoff 中的缺项必须在业务操作前补齐，准备和交接分别验收。
 
 ### 手动策略及授权边界
 

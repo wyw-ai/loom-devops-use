@@ -98,6 +98,10 @@ def invoke(config, frame):
     ]
     system = host_request(name, frame["input"])
     if system and not (config.get("host_port") and grant.get("host_grant_file")):
+        if name == "inspect" and frame["input"].get("view") == "inventory":
+            return dict(state="blocked", code="host_not_connected", next="inspect",
+                        hint="宿主清单未连接。应用查重可用 inspect(query=GitHub 仓库地址或应用名)，省略 view，"
+                             "再用 inspect(application=应用标识) 核对 update_source.repository。结果仅限已授权范围。")
         return dict(state="blocked", code="host_not_connected", next="stop",
                     hint="请设备管理员连接 DevOps 宿主并授权系统操作。未配置宿主不代表没有部署。")
     path = Path(grant["host_grant_file" if system else "grant_file"])
@@ -120,7 +124,8 @@ def invoke(config, frame):
     )
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}), LocalOnly)
     try:
-        with client.open(request, timeout=120 if name == "preview" else 25) as r:
+        snapshot = name == "preview" or name == "inspect" and body["input"].get("updates") is True
+        with client.open(request, timeout=120 if snapshot else 25) as r:
             return distribution_result(json.load(r))
     except urllib.error.HTTPError as e:
         detail = json.load(e)

@@ -107,12 +107,59 @@ class SourceUpdates(TestCase):
     def test_delivery_describes_the_transport_without_exposing_the_inbox(self):
         source = self.inspect()["update_source"]
         self.assertEqual(source["delivery"], "ci_receipt")
+        self.assertEqual(source["authorization"], "ci_receipt")
         self.assertNotIn(str(self.home), str(source))
         cfg = self.s["upstream"]
         cfg["transport"] = "github_release"
         self.assertEqual(sources.describe(self.s)["delivery"], "github_release")
         del cfg["transport"], cfg["inbox"]
         self.assertEqual(sources.describe(self.s)["delivery"], "github_release")
+
+    def test_service_build_describes_delivery_without_the_service_reference(self):
+        cfg = self.s["upstream"]
+        cfg["github_service"] = "private-service-binding"
+        source = sources.describe(self.s)
+        self.assertEqual((source["delivery"], source["build_provider"]), ("github_use", "devops"))
+        self.assertEqual(source["authorization"], "github_app")
+        self.assertIn("DevOps", source["hint"])
+        self.assertNotIn(cfg["github_service"], str(source))
+        self.assertNotIn(str(self.home), str(source))
+        cfg["build_provider"] = "github_actions"
+        source = sources.describe(self.s)
+        self.assertEqual((source["delivery"], source["build_provider"]), ("github_use", "github_actions"))
+        self.assertIn("GitHub Actions", source["hint"])
+        self.assertNotIn(cfg["github_service"], str(source))
+
+    def test_service_refusals_only_offer_administrator_paths_and_redact_unknown_errors(self):
+        self.bridge.stop()
+        self.s["upstream"]["github_service"] = "private-service-binding"
+        self.t.write()
+        with patch.object(sources.socket, "AF_UNIX", 1, create=True), patch.object(sources.socket, "socket") as factory:
+            reader = factory.return_value.__enter__.return_value.makefile.return_value.__enter__.return_value
+            for upstream, public in (
+                    ("github_service_authorization_required", "github_service_authorization_required"),
+                    ("github_login_required", "github_service_authorization_required"),
+                    ("github_access_denied", "github_service_access_denied"),
+                    ("github_configuration", "github_service_configuration"),
+                    ("github_not_found", "github_service_source_unavailable"),
+                    ("github_build_pending", "github_build_pending"),
+                    ("private-service-binding", None), (["invalid"], None)):
+                with self.subTest(upstream=upstream):
+                    reader.readline.return_value = json.dumps(dict(ok=False, code=upstream)).encode()
+                    result = self.inspect()
+                    self.assertNotIn("private-service-binding", str(result))
+                    self.assertEqual(result["update_state"], "unavailable")
+                    self.assertFalse(result["change"])
+                    self.assertEqual(result.get("code"), public)
+                    if public == "github_build_pending":
+                        self.assertIn("后台构建中", result["hint"])
+                        self.assertIn("当前运行版本未变更", result["hint"])
+                    self.assertNotIn("个人登录", result["hint"])
+                    if public in ("github_service_authorization_required", "github_service_access_denied"):
+                        self.assertIn("apps/github-use/REGISTER.md", result["hint"])
+                        self.assertIn("CI 签收", result["hint"])
+                    else:
+                        self.assertNotIn("安装向导", result["hint"])
 
     def test_rerun_same_build_keeps_the_revision_and_rejects_old_receipts(self):
         first = self.inspect()

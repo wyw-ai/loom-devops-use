@@ -17,7 +17,34 @@ EDITABLE = {
     "backup": "data",
     "restore": "data backup_id destination",
 }
+APP_SETUP = ("请联系仓库或组织管理员开启 github-use 的 GitHub App 安装向导"
+             "（https://github.com/wyw-ai/loom-oi-apps/blob/main/apps/github-use/REGISTER.md），"
+             "仅选择所需仓库，再由站点管理员绑定。支持 CI 交付的服务也可请管理员接入主干 CI 签收"
+             "（loom-devops-use 的 docs/update-sources.md#server-ci）。请勿提供个人凭据。")
+PERSONAL_LOGIN = ("请本人在已绑定的 RA 或管理台连接 GitHub，无需自建 GitHub App。若无登录入口，"
+                  "请站点管理员为当前身份启用 github-use 个人授权。勿向 Agent 提供令牌或设备码。")
 HINT = {
+    "github_build_pending": "已接收，后台构建中。请稍后再次检查更新，当前运行版本未变更。",
+    "github_login_required": PERSONAL_LOGIN,
+    "github_login_expired": PERSONAL_LOGIN,
+    "github_configuration": "请站点管理员检查当前身份的 github-use 个人授权配置，勿向 Agent 提供凭据。",
+    "github_access_denied": "请核对个人 GitHub 账号对仓库和工作流产物的读取权限。需要时联系仓库管理员授权。",
+    "github_not_authorized": "请核对个人 GitHub 账号的仓库权限。" + PERSONAL_LOGIN,
+    "github_service_authorization_required": "无人值守更新缺少 GitHub App 安装授权。" + APP_SETUP,
+    "github_service_access_denied": "请核对无人值守更新的 GitHub App 安装范围及仓库读取权限。" + APP_SETUP,
+    "github_service_configuration": "请站点管理员检查无人值守更新使用的 github-use 绑定与 GitHub App 配置。",
+    "github_service_source_unavailable": "未找到更新来源。请管理员核对仓库、分支、产物及 GitHub App 安装范围。",
+    "github_unavailable": "请核对仓库地址、分支，稍后重试。私有仓库请本人在已绑定的 RA 或管理台连接 GitHub。",
+    "github_not_found": "请核对仓库与分支。私有仓库请本人在已绑定的 RA 或管理台连接 GitHub，并核对读取权限。",
+    "github_no_matching_run": "该提交还没有成功的工作流运行。请核对分支与工作流，构建成功后再试。",
+    "github_artifact_not_found": "请核对对应提交的成功工作流是否上传了同名产物，产物是否已过期。",
+    "github_workflow_not_found": "未找到工作流。请核对仓库内的工作流文件名，例如 build.yml。",
+    "github_artifact_unavailable": "无法下载产物，请核对工作流、产物名、有效期和 GitHub 读取权限。",
+    "github_rate_limited": "GitHub 请求次数已达上限，请稍后重试。",
+    "github_edit_required": "已有应用请用 options(intent=app_edit,application=应用名) 修改构建设置。",
+    "invalid_github_branch": "请填写分支名，留空时省略 branch 使用默认分支。",
+    "invalid_build_options": "使用 github_actions 时须填写 workflow 文件名和 artifact 产物名。devops 请省略这两项。",
+    "invalid_build_provider": "build_provider 只能选 devops 或 github_actions。",
     "chat_listener_migration_required": "原实例占用固定端口。请与管理员约定首次交接窗口，勿自动停止正在服务的实例。",
     "registry_migration_required": "请先核验并迁移原文件索引到 PostgreSQL，不能直接启动空库。",
     "rolling_unsupported": "该运行时不支持所选滚动策略，请查看候选的 runtime 和 defaults。",
@@ -267,19 +294,24 @@ def interact(db, actor, action, args, request=None):
     if action == "preview" and (label(args["ref"]).startswith("connect-") or
                                 args["ref"].split("-")[-1].startswith("git")):
         if args["ref"].startswith("connect-"):
-            fields(args, "ref repository", "domain application port")
+            fields(args, "ref repository", "domain application port " + " ".join(intake.BUILD_FIELDS))
         else:
             fields(args, "ref", "domain")
         with db.atomic():
             site = db.site()
             grant = Grant(site, actor)
-            _, verb, target, _ = Catalog(db, site, grant).select(args["ref"])
+            item, verb, target, _ = Catalog(db, site, grant).select(args["ref"])
             require(verb == "publish_github", "stale_option")
         draft = {k: v for k, v in args.items() if k != "ref"}
         draft.update(target)
         if "application" in draft:
             draft["project"] = label(draft.pop("application"))
-        result = public_names(intake.preview(db, actor, draft))
+        try:
+            result = public_names(intake.preview(db, actor, draft, expected_revision=item.get("revision")))
+        except Refusal as error:
+            if error.code not in HINT:
+                raise
+            return dict(state="blocked", code=error.code, hint=HINT[error.code])
         if "plan_ref" in result and result.get("state", "ready") == "ready":
             result.setdefault("state", "ready")
             result.setdefault("approval", "approved")

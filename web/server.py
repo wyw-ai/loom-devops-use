@@ -108,7 +108,11 @@ class Handler(BaseHTTPRequestHandler):
                             db, site, self.headers, req["action"], req["input"])
                         return self.send_result(200, result, cookie=cookie)
                     actor = sessions.authenticate(db, site, self.headers)
-                    if req["action"] == "edge_installer":
+                    if req["action"] in ("github.status", "github.login", "github.logout", "github.poll"):
+                        from providers.github_access import account
+                        require(self.headers.get("X-Loom-Console") and not self.headers.get("Authorization"), "denied")
+                        result = account(actor, req["action"].split(".")[1], req["input"])
+                    elif req["action"] == "edge_installer":
                         result = edge_control.installer(db, db.site(), actor, req["input"])
                     elif req["action"] == "replica_terminal":
                         result = units.details(db, actor, req["input"], terminal=True)

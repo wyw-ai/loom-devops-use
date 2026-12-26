@@ -28,8 +28,15 @@ def check_upstream(source):
             and source.get("artifact") == "manager.zip" and source.get("ref") == "main"
             and re.fullmatch(r"https://github.com/[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+",
                              source.get("repository", ""))
-            and set(source) <= {"kind", "manager", "repository", "artifact", "ref", "inbox", "pin"},
+            and set(source) <= {"kind", "manager", "repository", "artifact", "ref", "inbox", "pin",
+                                "github_service", "build_provider"},
             "manager_source_required")
+    if "github_service" in source or "build_provider" in source:
+        require("inbox" not in source and "github_service" in source
+                and source.get("build_provider","devops") in ("devops", "github_actions")
+                and source["repository"] == "https://github.com/wyw-ai/loom-devops-use",
+                "manager_source_required")
+        label(source["github_service"])
     if "inbox" in source:
         require("," not in source["inbox"], "invalid_path")
         feeds.checked_dir(source["inbox"])

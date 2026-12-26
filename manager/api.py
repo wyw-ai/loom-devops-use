@@ -184,6 +184,7 @@ def discover(db, site, grant, args):
     rows = []
     tables = {}
     q = args.get("query", "").casefold()
+    repository = q.strip().rstrip("/").removesuffix(".git")
     entry_by_dep = {}
     if site.get("edge_control") and grant.has("actions", "status"):
         from manager import edge_control
@@ -251,8 +252,16 @@ def discover(db, site, grant, args):
                 hosts.update(r["domain"] for r in entries if r["domain"])
                 item.update(domains=sorted(hosts), entry_count=len(entries),
                             edges=sorted(set(item.get("edges", [])) | {e for r in entries for e in r["edges"]}))
+            # Only match repository URLs the caller can see on application details.
+            by_repository = False
+            if (kind == "project" and repository.startswith("https://github.com/") and
+                    grant.has("actions", "status") and data.get("source") and
+                    grant.has("sources", data["source"])):
+                source = site["sources"].get(data["source"], {})
+                by_repository = repository == (origins.describe(source).get("repository") or "").casefold()
             if (
                 not q
+                or by_repository
                 or q in str(item).casefold()
                 or any(ingress.matches(h, q.rstrip(".")) for h in hosts)
             ):

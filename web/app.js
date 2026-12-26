@@ -126,11 +126,31 @@ Object.assign(errorText,{
   invalid_capacity:'部署容量应为正整数，不得低于已用量或超过基础环境的上限。',
   admissions_paused:'此环境已暂停 GitHub 部署与更新，请换个环境或联系管理员。',
   project_conflict:'应用名已被其他来源使用，请在可选设置中指定不同的应用名。',
-  invalid_github_url:'请粘贴公开仓库的 HTTPS 地址，例如 https://github.com/owner/repo，勿附带凭据、分支或路径。',
+  invalid_github_url:'请粘贴仓库的 HTTPS 地址，例如 https://github.com/owner/repo，勿附带凭据、分支或路径。',
+  invalid_build_provider:'请选择 DevOps 构建或 GitHub Actions。',
+  invalid_build_options:'使用 GitHub Actions 时请填写工作流文件名和确切的产物名。',
+  invalid_github_branch:'请检查分支名，例如 main 或 release/v1。使用默认分支时可留空。',
+  github_edit_required:'请先到应用详情的「编辑构建设置」修改构建方式或分支。',
+  github_login_required:'请连接自己的 GitHub 账号，无需自建 GitHub App。若无登录入口，请站点管理员启用个人授权。',
+  github_login_expired:'个人授权已过期，请重新连接自己的 GitHub 账号。',
+  github_configuration:'请站点管理员检查当前身份的 github-use 个人授权配置。',
+  github_build_pending:'已接收，后台构建中。请稍后再次检查更新，当前运行版本未变更。',
+  github_not_authorized:'请核对个人 GitHub 账号的仓库权限，重新连接后再试。',
+  github_service_authorization_required:'无人值守更新缺少 GitHub App 安装授权。请联系仓库管理员按安装向导授权，或请站点管理员接入主干 CI 签收。',
+  github_service_access_denied:'请联系仓库管理员核对 GitHub App 的安装范围和读取权限，由站点管理员确认绑定。',
+  github_service_configuration:'请站点管理员检查无人值守更新使用的 github-use 绑定与 GitHub App 配置。',
+  github_service_source_unavailable:'请管理员核对仓库、分支、产物及 GitHub App 安装范围。',
+  github_access_denied:'当前 GitHub 账号没有读取权限，请核对仓库和工作流的访问授权。',
+  github_not_found:'请检查仓库地址、分支，以及个人 GitHub 账号的读取权限。',
+  github_no_matching_run:'该提交还没有成功的工作流运行。请核对分支和工作流，构建成功后再试。',
+  github_artifact_not_found:'未找到该提交的工作流产物，请核对产物名称和有效期。',
+  github_workflow_not_found:'未找到工作流，请填写仓库内的工作流文件名，例如 build.yml。',
+  github_artifact_unavailable:'无法下载工作流产物，请核对产物名称、有效期和读取权限。',
+  github_rate_limited:'GitHub 请求次数已达上限，请稍后重试。',
   bad_reference:'请检查应用名或环境名。仓库名不适用时，请在可选设置中指定应用名。',
   invalid_github_revision:'未能确认仓库的提交号，请稍后重新预览。',
-  github_unavailable:'暂时无法读取 GitHub 仓库，请检查地址和仓库公开状态，稍后再试。',
-  unsupported_github_project:'请确认仓库根目录有 index.html 或站点支持的 Dockerfile。',
+  github_unavailable:'暂时无法读取 GitHub 仓库，请检查地址、分支和个人授权后重试。',
+  unsupported_github_project:'请确认源码或工作流产物的根目录有 index.html 或站点支持的 Dockerfile。',
   github_dockerfile_disabled:'此环境不允许构建这个 Dockerfile，请检查仓库授权或切换环境。',
   unsupported_dockerfile:'此 Dockerfile 使用了站点不支持的构建选项，请检查构建文件。',
   invalid_static_image:'站点未设置有效的静态站点镜像，请联系管理员。',
@@ -228,7 +248,7 @@ async function call(action,input,credential){
   if(!loginRef&&!['browser_login','browser_resume'].includes(action))throw stale;
   const headers={'Content-Type':'application/json','X-Loom-Console':loginRef||'1'};
   if(credential)headers.Authorization='Bearer '+credential;
-  const timeout=['preview_github','interaction.preview'].includes(action)?120000:action==='check_updates'?60000:30000;
+  const timeout=['preview_github','interaction.preview','check_updates'].includes(action)?120000:30000;
   const id=epoch,controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
   let r,data;
   try{
@@ -359,7 +379,9 @@ const poolFor=name=>pools().find(p=>p.environment===name);
 const githubProject=name=>choices.onboarding?.projects?.find(p=>p.project===name);
 const basePools=()=>pools().filter(p=>p.base);
 const canConfigure=()=>choices.onboarding?.can_manage===true;
-const buildKind=kind=>kind==='static'?'静态站点':kind==='dockerfile'?'Dockerfile':kind;
+const buildKind=kind=>kind==='static'?'静态站点':kind==='dockerfile'?'Dockerfile':kind==='official'?'官方应用':kind;
+const buildProvider=value=>value==='github_actions'?'GitHub Actions':'DevOps 构建';
+const branchName=value=>!value||value==='HEAD'?'默认分支':value;
 const repoName=url=>url.replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/i,'');
 const capacityText=p=>'已用 '+p.used+' / '+p.capacity;
 const poolStatus=p=>p.offline?'离线':p.paused?'已暂停':p.used>=p.capacity||p.remaining===0?'容量已满':'可部署';
@@ -1209,6 +1231,7 @@ async function select(action='status',more=false){
     if(!$('record').childElementCount)$('record').textContent='暂无操作';
   }else if(action==='check_updates'){
     $('details').append(updateComparison(data,resource));
+    if(data.update_source?.delivery==='github_use')$('details').append(githubAccessGuide());
   }else{dirty=true;progress(data)}
 }
 for(const [id,a] of Object.entries({status:'status',history:'history',networkTab:'networkTab',nodesTab:'nodesTab',health:'healthcheck',updates:'check_updates',networkRefresh:'networkTab'})){
@@ -1307,7 +1330,7 @@ function invalidate(){
 const optionInfo={
   register:['登记应用','选择站点已授权的发布来源。登记后可部署或单独构建版本。'],
   switch_source:['更换来源','今后构建将使用新的来源，已有部署继续运行。'],
-  update:['更新部署','由源码构建新版本，沿用原有部署位置和域名。'],
+  update:['更新部署','使用所选版本，沿用原有部署位置和域名。'],
   launch:['新建部署','从可用位置中选择一项。留空域名时仅在内部运行。'],
   reuse:['复用已有版本','使用已构建的制品，不会重新构建源码。'],
   rollback:['回滚版本','选择此部署用过的版本。已有数据和域名保持不变。'],
@@ -1704,17 +1727,65 @@ function startIntake(focus){
   $('editor').querySelector('.scroll').scrollTop=0;
   focus.focus({preventScroll:true});
 }
+function githubAccount(){
+  const login=node('div','github-login','公开仓库可直接添加，私有仓库请连接 GitHub。');
+  login.setAttribute('aria-live','polite');
+  window.githubLogin?.(login);
+  return node('div','github-access',login,githubAccessGuide());
+}
+function githubBuildFields(after,source={}){
+  after.after(githubAccount(),$('githubBuildFields').content.cloneNode(true));
+  const f=namedFields();
+  f.build_provider.value=source.build_provider||'devops';
+  f.branch.value=source.branch==='HEAD'?'':source.branch||'';
+  f.workflow.value=source.workflow||'';
+  f.artifact.value=source.artifact||'';
+  function refresh(){
+    const actions=f.build_provider.value==='github_actions';
+    f.workflow.disabled=f.artifact.disabled=$('workflowFields').hidden=!actions;
+    $('buildHint').textContent=actions?
+      '需个人 GitHub 授权。仅读取该提交的成功构建，不会触发工作流。产物根目录需包含 index.html 或获准的 Dockerfile。':
+      'DevOps 会固定源码提交，发布时从源码构建。';
+  }
+  f.build_provider.onchange=refresh;
+  refresh();
+}
+function githubSettings(f,editing=false){
+  const branch=f.branch.value.trim(),build_provider=f.build_provider.value;
+  const draft={};
+  if(branch||editing)draft.branch=branch||'HEAD';
+  if(build_provider==='github_actions'||editing)draft.build_provider=build_provider;
+  if(build_provider==='github_actions'){
+    draft.workflow=f.workflow.value.trim();
+    draft.artifact=f.artifact.value.trim();
+    validate(f.workflow,/^[a-zA-Z0-9_.-]{1,100}\.ya?ml$/.test(draft.workflow),'请填写工作流文件名，例如 build.yml。');
+    validate(f.artifact,/^[a-zA-Z0-9_.-]{1,100}$/.test(draft.artifact)&&!['.','..'].includes(draft.artifact),
+      '请填写工作流产物名，可使用字母、数字、点、下划线和连字符。');
+  }
+  return draft;
+}
+function githubBuildDetails(source){
+  const proof=source.candidate_origin||source;
+  return {'构建方式':buildProvider(proof.build_provider),'分支':branchName(proof.branch),
+    '仓库可见性':proof.private?'私有仓库，本站获准的操作者可复用此快照':undefined,
+    '工作流':proof.workflow,'产物':proof.artifact,'构建记录':proof.run_id&&'#'+proof.run_id,
+    '应用类型':buildKind(source.kind),'服务端口':source.port};
+}
 function githubEditor(project,service){
   const f=intakeForm('githubFields','publish_github',service?'从 GitHub 更新':'从 GitHub 部署',
-    project?.project||'公开仓库',service?'读取默认分支的新提交。填写其他域名会增加一个访问地址，保留已有地址。':
-      '读取公开仓库默认分支的最新提交。核对版本和域名后再上线。');
+    project?.project||'添加仓库',service?'按应用的构建设置检查更新。新填的域名会新增一个地址，保留已有入口。':
+      project?'使用已登记的固定版本。需要变更分支或构建方式时，请先在应用详情中编辑构建设置。':
+      '公开仓库可直接添加，私有仓库请先连接自己的 GitHub 账号。核对版本后再上线。');
   if(project){
     f.repository.value=project.repository;
     f.project.value=project.project;
-    f.repository.readOnly=f.project.readOnly=true;
-    if(project.kind==='dockerfile')f.port.value=project.port;
-  }
-  const available=pools().filter(p=>!project?.host||p.host===project.host);
+    f.repository.readOnly=f.project.readOnly=f.port.readOnly=true;
+    f.repository.dataset.pinned=service?'no':'yes';
+    $('githubOptions').hidden=true;
+    f.repository.parentNode.after(...(service?[githubAccount()]:[]),
+      pairs({...githubBuildDetails(project),'已登记提交':project.commit}));
+  }else githubBuildFields(f.repository.parentNode);
+  const available=pools().filter(p=>!project?.host||(project.hosts||[project.host]).includes(p.host));
   const current=service?.environment||(inEnvironment()?env:null);
   const selected=available.find(p=>p.environment===current)||(!service&&available.length===1?available[0]:null);
   const list=available.map(p=>[p.environment,[p.environment,p.purpose,poolStatus(p)].filter(Boolean).join(' · ')]);
@@ -1796,7 +1867,9 @@ function githubDraft(f){
   const repository=f.repository.value.trim(),domain=f.domain.value.trim().toLowerCase();
   validate(f.repository,/^https:\/\/github\.com\/[a-z0-9][a-z0-9-]*\/[a-z0-9._-]+\/?$/i.test(repository),errorText.invalid_github_url);
   validate(f.domain,!domain||domain.includes('.')&&domain.split('.').every(part=>/^[a-z0-9][a-z0-9-]{0,62}$/.test(part)&&!part.endsWith('-')),errorText.invalid_domain);
-  const draft={repository,environment:f.environment.value,...(domain?{domain}:{})};
+  const draft={environment:f.environment.value,...(domain?{domain}:{})};
+  if(f.repository.dataset.pinned!=='yes')draft.repository=repository;
+  if(f.build_provider)Object.assign(draft,githubSettings(f));
   if(f.project.value.trim()){checkName(f.project);draft.project=f.project.value.trim()}
   validate(f.port,f.port.checkValidity(),errorText.invalid_port);
   if(f.port.value)draft.port=f.port.valueAsNumber;
@@ -1814,7 +1887,7 @@ function intakeReview(action,input,pre){
     if(pre.kind==='dockerfile')body.append(node('p','guidance','仅部署信任的源码与基础镜像，构建期间 RUN 无网络，运行时使用独立内网。'));
     body.append(pairs({'运行环境':pre.environment,'部署':pre.name||pre.deployment,'访问域名':pre.domain,
       '仓库':pre.repository,'提交':node('code','',pre.commit),'应用':pre.project,
-      '构建方式':buildKind(pre.kind),'服务端口':pre.port,'计划有效至':pre.expires_at&&formatTime(pre.expires_at)}),
+      ...githubBuildDetails(pre),'计划有效至':pre.expires_at&&formatTime(pre.expires_at)}),
       node('p','',pre.domain?(extra?'将保留原有地址。':'')+'此域名将对外公开，请在公网验证通过后分享。':'不新增公网地址，已有入口保持不变。'),
       node('details','raw',node('summary','','查看完整部署计划'),raw(pre)));
   }else body.append(pairs({'环境':input.environment,'基础环境':input.base,'用途':input.purpose||'未填写','部署容量':input.capacity,
@@ -1850,6 +1923,8 @@ function showPlan(pre,a,input){
     '保留内容':pre.retained?.map(v=>keep[v]||v),'待清理制品':a==='prune'?pre.candidates?.join('、'):undefined,'待绑定资源':pre.dependency,
     '所需能力':pre.missing?.join('、'),'原因':errorText[pre.code]||(!pre.line&&(!ready||!scope.gateway)&&pre.hint)||pre.code,'计划有效期':pre.expires_in_seconds&&pre.expires_in_seconds+' 秒'}));
   planRoutes(pre,body);
+  if(a!=='interaction.apply'&&pre.candidate_origin?.kind==='github')
+    body.append(valueBox('候选版本出处',originView(pre.candidate_origin)));
   if(pre.assembly?.length){
     const rows=node('div','allocations');
     for(const item of pre.assembly){

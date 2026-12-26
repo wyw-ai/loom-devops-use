@@ -21,11 +21,12 @@ const deployed = {
   domains: [domain], ingress_status: 'pending', ingress: [{domain, path: '/'}],
 };
 
-async function mockSite(page) {
+async function mockSite(page,scenario) {
   const calls = [], errors = [];
   const inputs = action => calls.filter(c => c.action === action).map(c => c.input);
   const environments = new Map([[base.environment, base]]);
   let published = false, registered = false, user;
+  let settings={build_provider:'devops',branch:'HEAD'};
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', async route => {
     const request = route.request();
@@ -45,6 +46,9 @@ async function mockSite(page) {
       ? {authenticated:true,ref:'tab-'+user,expires_at:Date.now()+600000}
       : {authenticated:false});
     if (!user) return reply({error: 'denied'}, 403);
+    if (action === 'github.status') return reply({authenticated:false,methods:scenario==='github'?[]:['device']});
+    if (action === 'github.login') return reply({pending:true,user_code:'EXAMPLE-CODE',interval:5});
+    if (action === 'github.poll') return reply({authenticated:true,login:'example-owner'});
     if (action === 'options') return reply({items:[],hint:'暂无可用的部署位置'});
     if (action === 'discover') {
       const items = Array.from(environments.keys(), environment => ({kind: 'environment', environment}));
@@ -52,17 +56,24 @@ async function mockSite(page) {
       if (published) items.push(deployed);
       const choices = {sources: [], slots: []};
       if (user !== 'legacy') choices.onboarding = {
-        environments: [...environments.values()], projects: published || registered ? [{...repo, host: base.host}] : [],
+        environments: [...environments.values()], projects: published || registered ? [{...repo,...settings,host:base.host}] : [],
         can_manage: user === 'manager',
       };
       return reply({items, choices});
     }
     if (action === 'interaction.options' && input.intent === 'github_register')
       return reply({items:[{ref:'register-github'}]});
-    if (action === 'interaction.preview') return reply({...repo,plan_ref:'approved-register',approval:'approved',state:'ready'});
+    if (action === 'interaction.options' && input.intent === 'app_edit')
+      return reply({items:[{ref:'edit-github',application:repo.project,repository:repo.repository,...settings}]});
+    if (action === 'interaction.preview') return reply({...repo,...input.changes,plan_ref:'approved-register',
+      ...(input.changes.build_provider==='github_actions'?
+        {candidate_origin:{kind:'github',...input.changes,commit:repo.commit,private:true,run_id:'42'}}:{}),
+      approval:'approved',state:'ready'});
     if (action === 'interaction.apply') {
       registered=true;
-      return reply({status:'succeeded',action:'github_register',project:repo.project});
+      const edit=inputs('interaction.preview').at(-1);
+      if(edit.ref==='edit-github')settings=edit.changes;
+      return reply({status:'succeeded',action:edit.ref==='edit-github'?'app_edit':'github_register',application:repo.project});
     }
     if (action === 'status') {
       if(input.target.project===repo.project)return reply(repo);
@@ -73,7 +84,7 @@ async function mockSite(page) {
     if (action === 'preview_github') {
       if (input.domain === 'taken.example.com') return reply({error: 'domain_conflict'}, 409);
       return reply({
-        ...repo, ...service, domain: input.domain, updating: published,
+        ...repo, ...service,...settings,...input, domain: input.domain, updating: published,
         entry_routes: input.domain?[{protocol:'https',port:443,domain:input.domain,path:'/',edges:['east'],policy:'round_robin'}]:[],
         plan_ref: 'plan-' + inputs(action).length, expires_in_seconds: 300, expires_at: Date.now() + 300000,
       });
@@ -99,7 +110,7 @@ async function mockSite(page) {
 
 async function run(page, scenario) {
   page.setDefaultTimeout(5000);
-  const {inputs, errors} = await mockSite(page);
+  const {inputs, errors} = await mockSite(page,scenario);
   const el = id => page.locator('#' + id);
   const field = name => el('fields').locator('[name="' + name + '"]');
   async function login(actor) {
@@ -141,6 +152,21 @@ async function run(page, scenario) {
   if (scenario === 'register') {
     await el('taskBody').getByText('GitHub 仓库',{exact:true}).click();
     await field('repository').fill(repo.repository);
+    assert.equal(await field('build_provider').inputValue(),'devops');
+    assert.ok(await field('workflow').isHidden());
+    const guide=el('fields').locator('.github-guide');
+    await guide.locator('summary').click();
+    assert.match(await guide.innerText(),/无需自建 GitHub App/);
+    assert.match(await guide.innerText(),/仓库或组织管理员/);
+    assert.match(await guide.innerText(),/请勿向 Agent 提供令牌或设备码/);
+    await guide.locator('summary').click();
+    await el('fields').getByText('连接 GitHub',{exact:true}).click();
+    await el('fields').getByText(/在 GitHub 输入设备码 EXAMPLE-CODE/).waitFor();
+    assert.equal(await el('fields').getByText('前往 GitHub 授权').getAttribute('href'),'https://github.com/login/device');
+    await el('fields').getByText('个人 GitHub · example-owner',{exact:true}).waitFor({timeout:12000});
+    assert.doesNotMatch(await el('fields').innerHTML(),/EXAMPLE-CODE/);
+    assert.deepEqual(inputs('github.poll'),[{}]);
+    assert.deepEqual(inputs('github.login'),[{method:'device'}]);
     await review();
     await el('confirm').click();
     await el('title').getByText(repo.project,{exact:true}).waitFor();
@@ -151,16 +177,47 @@ async function run(page, scenario) {
     assert.ok(!await field('repository').isEditable());
     assert.equal(await field('domain').inputValue(),'');
     await review();
-    assert.deepEqual(inputs('preview_github'),[{repository:repo.repository,project:repo.project,environment:base.environment}]);
+    assert.deepEqual(inputs('preview_github'),[{project:repo.project,environment:base.environment}]);
     assert.match(await el('planView').innerText(),/不新增公网地址/);
     await close('editor');
     await el('back').click();
     await el('list').locator('.app-name').filter({hasText:repo.project}).click();
     await el('overview').getByText(repo.repository).waitFor();
+    const edit=el('overview').getByText('编辑构建设置',{exact:true});
+    await edit.click();
+    await field('build_provider').selectOption('github_actions');
+    await field('branch').fill('release/site');
+    await field('workflow').fill('../invalid.yml');
+    await el('preview').click();
+    await el('message').filter({hasText:'工作流文件名'}).waitFor();
+    assert.ok(await el('confirm').isDisabled());
+    await field('workflow').fill('build.yml');
+    await field('artifact').fill('web-dist');
+    const plan=await review();
+    assert.match(plan,/GitHub Actions/);
+    for(const label of ['release/site','build.yml','web-dist','私有仓库','#42'])assert.ok(plan.includes(label));
+    assert.deepEqual(inputs('interaction.preview').at(-1),{ref:'edit-github',changes:{
+      build_provider:'github_actions',branch:'release/site',workflow:'build.yml',artifact:'web-dist'}});
+    await el('confirm').click();
+    await el('overview').getByText('web-dist',{exact:true}).waitFor();
+    await edit.click();
+    assert.equal(await field('build_provider').inputValue(),'github_actions');
+    assert.equal(await field('workflow').inputValue(),'build.yml');
+    await field('build_provider').selectOption('devops');
+    await field('branch').fill('');
+    assert.ok(await field('workflow').isHidden());
+    await review();
+    assert.deepEqual(inputs('interaction.preview').at(-1).changes,{build_provider:'devops',branch:'HEAD'});
+    await close('editor');
     await logout();
   } else if (scenario === 'github') {
     await el('taskBody').getByText('从 GitHub 登记并发布').click();
     await field('repository').waitFor();
+    await el('fields').getByText(/请站点管理员为当前身份启用/).waitFor();
+    assert.equal(await el('fields').getByText('连接 GitHub',{exact:true}).count(),0);
+    await el('fields').locator('.github-guide summary').click();
+    assert.ok(await el('editor').locator('.scroll').evaluate(e=>e.scrollWidth<=e.clientWidth));
+    await el('fields').locator('.github-guide summary').click();
     assert.ok(await el('advanced').isHidden());
     await field('repository').fill('https://example.com/example/hello');
     await field('domain').fill(domain);
@@ -183,6 +240,10 @@ async function run(page, scenario) {
     await el('githubOptions').locator('summary').click();
     await field('project').fill(repo.project);
     await field('port').fill(String(repo.port));
+    await field('build_provider').selectOption('github_actions');
+    await field('workflow').fill('build.yml');
+    await field('artifact').fill('site');
+    assert.ok(await el('editor').locator('.scroll').evaluate(e=>e.scrollWidth<=e.clientWidth));
     assert.ok(await el('confirm').isDisabled());
     const plan = await review();
     assert.ok(plan.includes(domain) && plan.includes(repo.commit.slice(0, 7)), plan);
@@ -194,7 +255,8 @@ async function run(page, scenario) {
     const draft = {repository: repo.repository, environment: base.environment};
     assert.deepEqual(inputs('preview_github'), [
       {...draft, domain: 'taken.example.com'}, {...draft, domain: 'first.example.com'},
-      {...draft, domain, project: repo.project, port: repo.port},
+      {...draft, domain, project: repo.project, port: repo.port,build_provider:'github_actions',
+        workflow:'build.yml',artifact:'site'},
     ]);
     assert.deepEqual(inputs('publish_github'), []);
     await el('confirm').click();

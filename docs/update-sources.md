@@ -2,6 +2,31 @@
 
 管理员先核对应用、运行 Release、已授权来源和回滚所需的旧快照。仅需查看或更新时，直接用[八个 Action 中的来源检查流程](spec/reference/actions.md#updates)。检查只刷新候选，CI 不直接上线。
 
+<a id="github-use"></a>
+
+## 给现有部署配置独立更新权限
+
+登记普通仓库时，公开源码可以匿名取件。私有仓库由操作者在 RA 或管理台连接 GitHub。为该操作者在 `LOOM_GITHUB_BINDINGS_FILE` 的 `actors` 映射中绑定同一 github-use 主体。由 RA 管理身份时 DevOps 只拿该主体的 `fetch_key_file`。只有需要管理台发起设备登录时，才给独立个人账号配置可交互密钥和 `interactive: true`。共享管理员身份不得共用私人登录。退出会停止用该身份获取新的私有快照。已经固定的版本由部署权限控制。
+
+**只需一次性准备安装包**时，在受信的工作站上设置上述文件路径，再执行 `python -B -m host.github_kit --actor 操作者标识 --out 新目录`。可用 `--commit` 指定期望的 main 提交。命令仅取回并核对清单、宿主包和设备 Bundle，返回两份摘要。独立安装身份可改用 `--service site-release`。只交付已确认的包和摘要，保留 [宿主预检和接管](host-management.md) 的明确授权、恢复演练与健康门槛。安装包不会带走工作站授权。
+
+**需要在个人退出后维护私有部署**时，由仓库管理员在受信主机使用 [github-use 授权向导](https://github.com/wyw-ai/loom-oi-apps/blob/main/apps/github-use/REGISTER.md)。仅更新 DevOps 时选择 `loom-devops-use` 一个仓库即可。若由宿主编译 RA 或 OIS，再为相应仓库和 `loom-core` 授予内容读取权限。需要读取原生 Actions 工作流产物时才开启 Actions 读取。已有受信 CI 签收通道可继续使用。
+
+在独立宿主运行受信的 github-use 服务，将导入进程的 `LOOM_GITHUB_BINDINGS_FILE` 指向向导保存的 `bindings.json`。安装使用组织认可的私有目录，管理器、模型、工作区和构建容器均不持有 App 私钥。下例是管理员配置的 `upstream`，不能由 Agent 提交。
+
+```json
+{
+  "kind": "github_release", "manager": true,
+  "repository": "https://github.com/wyw-ai/loom-devops-use",
+  "artifact": "manager.zip", "ref": "main",
+  "github_service": "site-release", "build_provider": "devops"
+}
+```
+
+独立宿主先解析提交，再从同一提交取件。设置 `github_service` 时默认由 DevOps 构建。管理器按受限文件清单生成确定性包，宿主不执行仓库里的脚本。RA 和 OIS 使用固定的 Core 提交、已有发布模板与离线工具链，管理员应提供预装依赖缓存且锁定镜像摘要的 `LOOM_RA_BUILDER_IMAGE` 或 `LOOM_OIS_BUILDER_IMAGE`。受信隔离环境下 OIS 还可以使用绝对路径 `LOOM_TRUSTED_OIS_GO` 和 `LOOM_GO_MODULE_CACHE`。其他官方目标继续走各自已配置的制品来源。
+
+选择 `github_actions` 时，官方宿主取同提交的 Release 和来源证明。普通应用用[指定工作流与工件](spec/reference/projects.md#github)。后台任务返回 `github_build_pending` 时稍后再检查，使用同一来源键，重复检查复用在途工作。构建完成仅登记候选。缺失授权、配方、依赖、证明或上游版本变化时不能切换到个人账号或旧版本。执行升级仍需预览、确认与健康复核。
+
 <a id="server-ci"></a>
 
 ## 接入主干 CI
@@ -17,7 +42,7 @@
 | `wyw-ai/loom-oi` | Registry 服务 `registry-server.zip` | OIApp 服务整包 |
 | `wyw-ai/loom-chat` | Chat 主服务 `chat-server.zip` | OIApp 服务整包 |
 
-本仓的[构建工作流](../.github/workflows/server-build.yml)在同一次运行中依次交付三个制品，另将管理器发布为公开 GitHub Release。构建成功、站点签收、公开 Release 和部署上线分别核实。服务端制品与[供设备安装的 OIApp 和 Bundle](registry.md#setup)分开管理。
+本仓的[构建工作流](../.github/workflows/server-build.yml)在同一次运行中依次交付三个制品，另将管理器发布为 GitHub Release。可见性取决于仓库权限。构建成功、站点签收、Release 可读和部署上线分别核实。服务端制品与[供设备安装的 OIApp 和 Bundle](registry.md#setup)分开管理。
 
 ### 配置站点签收
 

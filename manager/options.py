@@ -178,6 +178,7 @@ class Catalog:
                 yield item, dep
 
     def github_locations(self, wanted, args, key):
+        from manager.sources import origin
         if not self.site.get("github") or not wanted.intersection({"launch", "reuse"}):
             return
         catalog = intake.choices(self.db, self.site, self.grant) or {}
@@ -195,7 +196,7 @@ class Catalog:
                 if not scoped(args, row) or key and self.key(row) != key:
                     continue
                 target = dict(project=app, environment=loc)
-                versions = [(None, source["commit"])] if "launch" in wanted else []
+                versions = [(None, source["revision"])] if "launch" in wanted else []
                 if "reuse" in wanted:
                     self.index_releases()
                     versions.extend((rid, rel["revision"]) for rid, rel in self.releases[app].items()
@@ -203,6 +204,9 @@ class Catalog:
                 for rid, version in versions:
                     kind = "reuse" if rid else "launch"
                     data = dict(row, revision=version, intent=kind, title=INTENTS[kind], optional=["domain"])
+                    config = self.site["sources"][row["source"]]
+                    proof = origin(config, version, config["revisions"][version]["digest"])
+                    data.update(intake.settings(proof or {}), candidate_origin=proof)
                     if rid:
                         data.update(release_id=rid, used_by=self.consumers[rid])
                     stamp = digest([self.site_hash, env, data, self.apps[app]])[:20]
@@ -220,7 +224,8 @@ class Catalog:
                     continue
                 ref = "connect-{}-{}".format(self.key(env), digest([self.site_hash, env])[:20])
                 row = dict(env, intent=intent, ref=ref, title=INTENTS[intent],
-                           required=["repository"], optional=["domain", "application", "port"])
+                           required=["repository"], optional=["domain", "application", "port", *intake.BUILD_FIELDS],
+                           build_providers=["devops", "github_actions"], hint=intake.BUILD_HINT)
                 yield row, "publish_github", dict(environment=env["environment"]), None
             return
         if wanted & {"register", "switch_source", "remove", "build"}:
@@ -376,9 +381,14 @@ class Catalog:
         if "cursor" not in args and "cursor" not in result:
             result["total"] = len(rows)
         if not rows:
-            result.update(state="no_match", hint="未找到匹配的获准对象。先核对应用、来源或环境名。"
-                          "新仓库须单独接入，只有登记请求时请管理员批准来源。")
-            if args.get("intent") == "register":
+            result.update(state="no_match", hint="未找到匹配的获准对象。请核对应用、来源或环境名。")
+            if (args.get("intent") in (None, "register") and "deployment" not in args
+                    and next(surface.candidates(self.db, self.site, self.grant, "github_register"), None) is not None):
+                result.update(next="options", hint=(
+                    "这里查询的是已登记来源。手上有 GitHub 仓库地址时，用 options(intent='github_register') "
+                    "取得独立登记候选，再用 preview(ref, changes={repository: 仓库地址})，无需选环境。"
+                    "登记不会上线。若要直接首发才选 connect。"))
+            elif args.get("intent") == "register":
                 result.update(next="stop", hint="没有可登记的获准来源。请管理员先核对或批准来源。"
                               "仅登记不需要上线，不能改走 GitHub 发布。")
         elif len(rows) > 1 or "cursor" in result or "cursor" in args:

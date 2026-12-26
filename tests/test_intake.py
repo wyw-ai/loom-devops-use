@@ -31,10 +31,14 @@ class Intake(unittest.TestCase):
                         expected_revision=0, purpose="验证")
         self.commit = "1" * 40
 
-        def github(repo, path):
+        def github(repo, path, *, build_provider, branch, provenance, actor, **options):
             self.assertFalse(self.db.in_transaction)
             path.mkdir()
-            (path / "index.html").write_text(self.commit)
+            body = self.commit
+            if build_provider == "github_actions":
+                provenance.update(private=True, run_id="42", sha256="a" * 64)
+                body += options["artifact"]
+            (path / "index.html").write_text(body)
             return self.commit
 
         self.fetch = t.mock("providers.github.fetch", side_effect=github)
@@ -59,6 +63,15 @@ class Intake(unittest.TestCase):
     def catalog(self):
         return self.fixture.ask("discover", dict(include_choices=True))["choices"]["onboarding"]
 
+    def test_new_repository_hint_only_when_authorized(self):
+        query = dict(intent="register", application="missing")
+        answer = self.fixture.ask("options", query)
+        self.assertIn("github_register", answer["hint"])
+        self.grant["github_hosts"] = []
+        self.fixture.trial.write()
+        answer = self.fixture.ask("options", query)
+        self.assertNotIn("github_register", answer["hint"])
+
     def test_public_onboarding_uses_common_preview_and_apply(self):
         ask = self.fixture.ask
         options = ask("options", dict(intent="connect", environment="team"))
@@ -77,8 +90,226 @@ class Intake(unittest.TestCase):
         self.assertEqual(op["operation_id"], final["operation_id"])
         self.assertEqual(final["status"], "succeeded")
         self.fetch.assert_called_once()
+        source = ask("inspect", dict(application="my-site"))["update_source"]
+        self.assertEqual(source["authorization"], "personal_or_public")
         with self.assertRaises(Refusal):
             ask("preview", args)
+
+    def test_actions_registration_and_refresh_follow_caller_and_pin_origin(self):
+        ask = self.fixture.ask
+        config = dict(build_provider="github_actions", branch="release/site",
+                      workflow="build.yml", artifact="web-dist")
+        self.site["grants"]["teammate"] = dict(self.grant)
+        self.fixture.trial.write()
+        option, = ask("options", dict(intent="github_register"))["items"]
+        self.assertEqual(option["build_providers"], ["devops", "github_actions"])
+        self.assertTrue(set(config).issubset(option["optional"]))
+        p = ask("preview", dict(ref=option["ref"], changes=dict(
+            repository=self.item["repository"], **config)))
+        self.assertEqual(self.fetch.call_args.kwargs["actor"], "operator")
+        self.assertEqual(p["candidate_origin"]["run_id"], "42")
+        self.assertTrue(p["candidate_origin"]["private"])
+        self.assertEqual(p["commit"], self.commit)
+        self.assertNotEqual(p["revision"], p["commit"])
+        ask("apply", dict(plan_ref=p["plan_ref"], confirm=True))
+        app = dict(application="my-site")
+        self.assertEqual(self.fetch.call_count, 1)
+        self.assertEqual(ask("inspect", app)["update_source"]["authorization"], "personal")
+        for row in (self.catalog()["projects"][0], ask("inspect", app)["update_source"]):
+            self.assertEqual({k: row[k] for k in config}, config)
+            self.assertEqual(row["revision"], p["revision"])
+        launch, = ask("options", dict(app, intent="launch"))["items"]
+        self.assertEqual(launch["candidate_origin"], p["candidate_origin"])
+        self.commit = "2" * 40
+        plan = ask("preview", dict(ref=launch["ref"]))
+        self.assertEqual(plan["revision"], p["revision"])
+        self.execute(plan)
+        self.assertEqual(self.fetch.call_count, 1)
+        check = dict(deployment=plan["deployment"], updates=True)
+        comparison = ask("inspect", check, actor="teammate")
+        self.assertEqual(comparison["update_state"], "available")
+        self.assertEqual(comparison["origin"], p["candidate_origin"])
+        self.assertEqual(comparison["candidate_origin"]["commit"], self.commit)
+        self.assertEqual(self.fetch.call_args.kwargs["actor"], "teammate")
+        self.assertEqual({k: self.fetch.call_args.kwargs[k] for k in config}, config)
+        option, = ask("options", dict(deployment=plan["deployment"], intent="update"))["items"]
+        update = ask("preview", dict(ref=option["ref"], revision=comparison["candidate"]))
+        self.assertEqual(update["candidate_origin"], comparison["candidate_origin"])
+        self.fetch.side_effect = Refusal("github_access_denied")
+        ask("apply", dict(plan_ref=update["plan_ref"], confirm=True))
+        drain(self.db)
+        self.assertEqual(self.fetch.call_count, 2)
+        self.assertEqual(ask("inspect", dict(deployment=plan["deployment"]))["version"],
+                         comparison["candidate"])
+        unavailable = ask("inspect", check)
+        self.assertEqual(unavailable["update_state"], "unavailable")
+        self.assertEqual(unavailable["code"], "github_access_denied")
+        self.assertIn("个人 GitHub", unavailable["hint"])
+        self.assertNotIn("安装向导", unavailable["hint"])
+        self.assertFalse(unavailable["change"])
+        self.assertEqual(self.fetch.call_count, 3)
+        self.assertEqual(self.fetch.call_args.kwargs["actor"], "operator")
+
+    def test_directory_matches_canonical_repository_only_for_authorized_callers(self):
+        ask = self.fixture.ask
+        self.site["grants"]["readonly"].update(projects=["my-site"], sources=[])
+        self.site["grants"]["directory"] = dict(actions=["discover"], projects=["my-site"], sources=["*"])
+        self.fixture.trial.write()
+        option, = ask("options", dict(intent="github_register"))["items"]
+        self.assertIn("inspect(query=", option["hint"])
+        p = ask("preview", dict(ref=option["ref"], changes=dict(repository=self.item["repository"])))
+        ask("apply", dict(plan_ref=p["plan_ref"], confirm=True))
+        for url in (self.item["repository"], "https://github.com/test/my.site/"):
+            match, = ask("inspect", dict(query=url))["items"]
+            self.assertEqual(match["application"], "my-site")
+            self.assertNotIn("update_source", match)
+            for actor in ("readonly", "directory"):
+                self.assertEqual(ask("inspect", dict(query=url), actor=actor)["items"], [])
+                self.assertEqual(ask("inspect", dict(query="my-site"), actor=actor)["items"], [match])
+        self.assertEqual(ask("inspect", dict(query="https://github.com/test/my"))["items"], [])
+        self.fetch.assert_called_once()
+
+    def test_switch_provider_same_commit_keeps_history_and_blocks_stale_preview(self):
+        ask = self.fixture.ask
+        first = self.preview()
+        self.execute(first)
+        target = dict(deployment=first["deployment"])
+        app = dict(application="my-site")
+        edit, = ask("options", dict(app, intent="app_edit"))["items"]
+        self.assertEqual(edit["build_provider"], "devops")
+        settings = dict(build_provider="github_actions", workflow="site.yml", artifact="site")
+        stale = self.preview()
+        change = ask("preview", dict(ref=edit["ref"], changes=dict(settings, display_name="New")))
+        self.assertEqual(change["state"], "ready")
+        self.assertNotEqual(change["revision"], first["revision"])
+        self.assertEqual(change["commit"], first["commit"])
+        self.assertEqual(ask("inspect", app)["update_source"]["build_provider"], "devops")
+        before = self.fetch.call_count
+        apply = dict(plan_ref=change["plan_ref"], confirm=True)
+        op = ask("apply", apply)
+        self.assertEqual(ask("apply", apply), op)
+        self.assertEqual((op["action"], op["deployed"]), ("app_edit", False))
+        self.assertEqual(ask("inspect", app)["display_name"], "New")
+        self.assertEqual(ask("inspect", target)["origin"]["build_provider"], "devops")
+        with self.assertRaisesRegex(Refusal, "stale_plan"):
+            self.submit(stale)
+        self.assertEqual(ask("preview", dict(ref=edit["ref"], changes=settings))["code"], "stale_option")
+        self.assertEqual(self.fetch.call_count, before)
+        self.assertEqual(self.catalog()["projects"][0]["build_provider"], "github_actions")
+        update = self.preview()
+        self.assertEqual(update["build_provider"], "github_actions")
+        self.assertEqual(update["revision"], change["revision"])
+        self.execute(update)
+        self.assertEqual(ask("inspect", target)["origin"]["artifact"], "site")
+        edit, = ask("options", dict(app, intent="app_edit"))["items"]
+        back = ask("preview", dict(ref=edit["ref"], changes=dict(build_provider="devops")))
+        ask("apply", dict(plan_ref=back["plan_ref"], confirm=True))
+        source = ask("inspect", app)["update_source"]
+        self.assertEqual(source["build_provider"], "devops")
+        self.assertNotIn("workflow", source)
+        self.assertNotIn("artifact", source)
+        self.assertEqual(source["revision"], first["revision"])
+        self.assertEqual(ask("inspect", target)["origin"]["artifact"], "site")
+
+    def test_connect_and_edit_reject_invalid_options_before_remote_access(self):
+        ask = self.fixture.ask
+        connect, = ask("options", dict(intent="connect"))["items"]
+        draft = dict(ref=connect["ref"], repository=self.item["repository"])
+        settings = dict(build_provider="github_actions", workflow="build.yaml", artifact="site")
+        for invalid in (dict(branch="../main"), dict(branch="release//v1"),
+                        dict(build_provider="auto"), dict(workflow="foo.yml"),
+                        dict(build_provider="github_actions"), dict(settings, workflow="../ci.yml"),
+                        dict(settings, artifact="*")):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(ask("preview", dict(draft, **invalid))["state"], "blocked")
+        register, = ask("options", dict(intent="github_register"))["items"]
+        for field in ("actor", "github_service", "service", "token"):
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(Refusal, "invalid_fields"):
+                    ask("preview", dict(draft, **{field:"untrusted"}))
+                changes = dict(repository=draft["repository"], **{field:"untrusted"})
+                blocked = ask("preview", dict(ref=register["ref"], changes=changes))
+                self.assertEqual(blocked["code"], "invalid_fields")
+                self.assertNotIn("untrusted", str(blocked))
+        edit, = ask("options", dict(intent="app_edit", application="demo"))["items"]
+        self.assertNotIn("build_provider", edit["optional"])
+        self.assertEqual(ask("preview", dict(ref=edit["ref"], changes=settings))["state"], "blocked")
+        self.fetch.assert_not_called()
+        plan = ask("preview", dict(draft, **settings))
+        self.assertEqual(plan["workflow"], "build.yaml")
+        self.execute(plan)
+        self.fetch.assert_called_once()
+        option, = ask("options", dict(intent="app_edit", application="my-site"))["items"]
+        self.fetch.side_effect = Refusal("github_login_required")
+        denied = ask("preview", dict(ref=option["ref"], changes=dict(branch="private")))
+        self.assertEqual(denied["code"], "github_login_required")
+        self.assertIn("无需自建 GitHub App", denied["hint"])
+        self.assertIn("勿向 Agent", denied["hint"])
+        self.assertEqual(self.catalog()["projects"][0]["branch"], "HEAD")
+
+    def test_old_registration_refresh_does_not_imply_remote_proof_on_cache_failure(self):
+        ask = self.fixture.ask
+        p = self.preview()
+        self.execute(p)
+        check = dict(deployment=p["deployment"], updates=True)
+        with self.db.atomic():
+            data = intake._catalog(self.db)
+            entry = data["projects"]["my-site"]
+            for k in ("revision", "build_provider", "branch"):
+                del entry[k]
+            del entry["revisions"][p["commit"]]["origin"]
+            self.db.put("catalog", "github", data)
+        before = self.catalog()["projects"][0]
+        self.assertEqual((before["build_provider"], before["branch"]), ("devops", "HEAD"))
+        self.assertEqual(ask("inspect", check)["update_state"], "current")
+        self.assertEqual(self.fetch.call_args.kwargs["build_provider"], "devops")
+        for f in self.db.path.glob("github/*/index.html"):
+            f.write_text("changed")
+        result = ask("inspect", check)
+        self.assertEqual(result["candidate"], result["current"])
+        self.assertEqual(result["update_state"], "unavailable")
+        self.assertFalse(result["change"])
+        self.assertIn("已登记", result["hint"])
+
+    def test_repeated_actions_runs_preserve_the_published_evidence(self):
+        ask = self.fixture.ask
+        p = self.preview(build_provider="github_actions", workflow="site.yml", artifact="site")
+        op = self.execute(p)
+        check = dict(deployment=p["deployment"], updates=True)
+        repeat = self.preview()
+        self.assertEqual(repeat["revision"], p["revision"])
+        self.assertEqual(repeat["candidate_origin"], p["candidate_origin"])
+        self.assertEqual(ask("inspect", check)["update_state"], "current")
+        fetch = self.fetch.side_effect
+
+        def new_run(*args, **kwargs):
+            revision = fetch(*args, **kwargs)
+            kwargs["provenance"].update(run_id="43", sha256="b" * 64)
+            return revision
+
+        self.fetch.side_effect = new_run
+        refreshed = ask("inspect", check)
+        self.assertEqual(refreshed["update_state"], "available")
+        self.assertEqual(refreshed["origin"], p["candidate_origin"])
+        self.assertNotEqual(refreshed["candidate"], p["revision"])
+        self.assertEqual(refreshed["candidate_origin"]["run_id"], "43")
+        self.assertEqual(self.submit(p)["operation_id"], op["operation_id"])
+        with self.assertRaisesRegex(Refusal, "stale_plan"):
+            self.submit(repeat)
+        self.fetch.side_effect = Refusal("github_no_matching_run")
+        unavailable = ask("inspect", check)
+        self.assertEqual(unavailable["candidate"], refreshed["candidate"])
+        self.assertEqual(unavailable["update_state"], "unavailable")
+        self.assertFalse(unavailable["change"])
+        self.assertEqual(unavailable["code"], "github_no_matching_run")
+        intake.configure(self.db, "operator", self.env)
+        reuse, = ask("options", dict(intent="reuse", environment="staging", application="my-site"))["items"]
+        self.assertEqual(reuse["candidate_origin"], p["candidate_origin"])
+        plan = ask("preview", dict(ref=reuse["ref"]))
+        self.assertEqual(plan["revision"], p["revision"])
+        self.execute(plan)
+        self.assertEqual(self.catalog()["projects"][0]["revision"], refreshed["candidate"])
+        self.assertEqual(ask("inspect", dict(deployment=plan["deployment"]))["origin"], p["candidate_origin"])
 
     def test_two_replicas_pinned_commit_repeat_and_reopen(self):
         self.assertEqual(self.catalog()["environments"][0]["used"], 0)

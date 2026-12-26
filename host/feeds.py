@@ -4,6 +4,7 @@ Source locations, templates and publication authorities are operator configurati
 Importing a verified snapshot never changes the running deployment.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing
 import hashlib
 import json
@@ -14,6 +15,7 @@ import shutil
 import socket
 import socketserver
 import tempfile
+import time
 
 from host import catalog, main, package_feed, remote_feeds
 from manager.state import Store
@@ -67,7 +69,11 @@ def verified_asset(item, data):
 
 
 def artifact(cfg):
-    if (cfg["kind"]=="github_release" and not cfg.get("inbox")) or cfg.get("transport")=="github_release":
+    if "github_service" in cfg:
+        from host import github_source
+        require(cfg["kind"]=="github_release" and "inbox" not in cfg, "wrong_artifact")
+        item,data=github_source.artifact(cfg)
+    elif (cfg["kind"]=="github_release" and not cfg.get("inbox")) or cfg.get("transport")=="github_release":
         item,data=remote_feeds.artifact(cfg)
     elif cfg["kind"]=="github_release":
         folder=checked_dir(cfg["inbox"])
@@ -83,7 +89,11 @@ def artifact(cfg):
     verified_asset(item,data)
     origin=dict(identity(cfg),verified=True,**{k:item[k] for k in
                 ("commit","platform","run_id","dependencies","sha256") if k in item})
-    return "ci-"+item["commit"][:12]+"-"+item["sha256"][:10], origin, data, item.get("sequence")
+    prefix = "ci-"
+    if "github_service" in cfg:
+        origin["build_provider"] = cfg.get("build_provider", "devops")
+        prefix = "build-" if origin["build_provider"] == "devops" else "actions-"
+    return prefix+item["commit"][:12]+"-"+item["sha256"][:10], origin, data, item.get("sequence")
 
 
 def copy(root, source, *, replacement=None):
@@ -185,13 +195,58 @@ def sync(db,home,key,expected):
     return version
 
 
+def _build(site, home, key, expected):
+    # The worker owns its PG connection, and sync re-checks the config under lock
+    # before publishing. A restart loses only the in-flight read, never a release.
+    with closing(Store(site)) as db:
+        revision = sync(db, home, key, expected)
+        return revision, digest(db.base_site()["sources"][key])
+
+
+class Imports:
+    """One in-flight build per source, shared by both Managers on the host.
+
+    The UnixStreamServer dispatches requests serially. Only the executor does
+    slow work. A pending request is polled with the same check_updates action.
+    """
+    def __init__(self, pool, site, home):
+        self.pool, self.site, self.home = pool, site, home
+        self.jobs = {}
+
+    def check(self, db, key, expected, budget=0.25):
+        src = db.base_site()["sources"][label(key)]
+        require(digest(src) == expected, "source_changed")
+        if "github_service" not in src["upstream"]:
+            return sync(db, self.home, key, expected)
+        # Expire an uncollected result even if this is the first request to
+        # revisit its own key. A new check must not attest yesterday's HEAD.
+        for old, (_, task, stamp) in list(self.jobs.items()):
+            if task.done() and stamp and time.monotonic() - stamp[0] > 60:
+                self.jobs.pop(old)
+        if key not in self.jobs:
+            require(len(self.jobs) < 128, "busy")
+            job = self.pool.submit(_build, self.site, self.home, key, expected)
+            finished = []
+            job.add_done_callback(lambda _: finished.append(time.monotonic()))
+            self.jobs[key] = expected, job, finished
+        initial, job, _ = self.jobs[key]
+        done, _ = wait([job], timeout=budget)
+        require(done, "github_build_pending")
+        self.jobs.pop(key)
+        revision, final = job.result()
+        latest = db.base_site()["sources"][key]
+        require(expected in (initial, final) and digest(latest) == final
+                and latest["current"] == revision, "source_changed")
+        return revision
+
+
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         self.connection.settimeout(18)
         try:
             args=json.loads(self.rfile.readline(1024))
             with closing(Store(self.server.site)) as db:
-                rev=sync(db,self.server.home,args["source"],args["expected"])
+                rev=self.server.imports.check(db,args["source"],args["expected"])
             outcome=dict(ok=True,revision=rev)
         except Exception as error:
             outcome=dict(ok=False,code=error.code if isinstance(error,Refusal) else "source_unavailable")
@@ -210,7 +265,9 @@ def run():
         server.socket=socket.socket(fileno=3)
         server.site=checked_dir(args.site)
         server.home=checked_dir(args.home)
-        server.serve_forever()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            server.imports = Imports(pool, server.site, server.home)
+            server.serve_forever()
 
 
 if __name__=="__main__":

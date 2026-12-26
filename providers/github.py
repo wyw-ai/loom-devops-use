@@ -1,7 +1,9 @@
-"""Import a public GitHub snapshot without a checkout, credentials or host hooks."""
+"""Materialize a pinned snapshot or a verified successful Actions artifact."""
 
 from contextlib import closing
 import gzip
+import hashlib
+import io
 from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
 import re
@@ -11,6 +13,9 @@ import tarfile
 import tempfile
 import time
 import zlib
+import zipfile
+
+from providers import github_access
 
 from sdk.contract import Refusal, compact, label, require
 from sdk.manifest import manifest, snapshot
@@ -84,7 +89,7 @@ def _parts(name):
             and not part.endswith((".", " "))
             and not re.search(r'[\\:*?"<>|\x00-\x1f\x7f]', part)
             and not re.match(r"(?i)^(?:aux|prn|nul|con|com[1-9]|lpt[1-9])(?:\.|$)", part)
-            and part.casefold() not in (".git", MANIFEST, STATIC),
+            and part.casefold() not in (".git", STATIC),
             "invalid_github_path",
         )
     return parts
@@ -106,7 +111,8 @@ def _unpack(archive, root, revision, deadline):
         key = entry.name.casefold()
         if prefix is None:
             prefix = parts[0]
-        require(parts[0] == prefix and key not in seen and (len(parts) > 1 or entry.isdir()),
+        require(parts[0] == prefix and key not in seen and (len(parts) > 1 or entry.isdir())
+                and "/".join(parts[1:]).casefold() != MANIFEST,
                 "invalid_github_path")
         seen.add(key)
         target = root.joinpath(*parts[1:])
@@ -129,9 +135,94 @@ def _direct(path):
     return info
 
 
-def fetch(url, destination, *, revision=None):
+def validate_options(build_provider="devops", branch="HEAD", workflow=None, artifact=None):
+    require(build_provider in ("devops", "github_actions"), "invalid_build_provider")
+    require(isinstance(branch, str) and re.fullmatch("[A-Za-z0-9._/-]{1,160}", branch)
+            and ".." not in branch and all(part and not part.startswith((".", "-"))
+            and not part.endswith((".", ".lock")) for part in branch.split("/")), "invalid_github_branch")
+    if build_provider == "devops":
+        require(workflow is None and artifact is None, "invalid_build_options")
+    else:
+        require(isinstance(workflow, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}\.ya?ml", workflow)
+                and isinstance(artifact, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", artifact)
+                and artifact not in (".", ".."), "invalid_build_options")
+
+
+def unpack_zip(data, root, *, source, deadline, commit=None):
+    """No extractall. Reject links, reparse paths, duplicates and expansion bombs."""
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        if source and commit:
+            require(z.comment == commit.encode("ascii"), "github_revision_changed")
+        require(0 < len(z.filelist) <= MAX_ENTRIES and
+                sum(i.file_size for i in z.filelist) <= MAX_ARCHIVE, "github_source_too_large")
+        prefix, seen = None, set()
+        for e in z.infolist():
+            require(time.monotonic() < deadline, "github_timeout")
+            mode = e.external_attr >> 16
+            require(not e.flag_bits & 1 and e.filename == e.orig_filename
+                    and stat.S_IFMT(mode) in (0, stat.S_IFDIR if e.is_dir() else stat.S_IFREG)
+                    and e.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED),
+                    "invalid_github_entry")
+            parts = _parts(e.filename.removesuffix("/"))
+            if source:
+                prefix = prefix or parts[0]
+                require(prefix == parts.pop(0), "invalid_github_path")
+            key = "/".join(parts).casefold()
+            require(key not in seen and key != MANIFEST and (parts or e.is_dir()), "invalid_github_path")
+            seen.add(key)
+            target = root.joinpath(*parts)
+            if e.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(e) as stream, target.open("xb") as out:
+                    require(_copy(stream, out, e.file_size, deadline) == e.file_size,
+                            "github_incomplete_download")
+                target.chmod(0o755 if mode & 0o111 else 0o644)
+    require(any(root.iterdir()), "empty_github_source")
+
+
+def _broker_snapshot(bound, slug, root, revision, branch, workflow, artifact, proof, deadline):
+    info = github_access.metadata(bound, "resolve", dict(repository=slug, ref=revision or branch),
+                                  deadline=deadline)
+    commit = _commit(info.get("commit"))
+    require(not revision or revision == commit, "github_revision_changed")
+    args = dict(repository=slug, commit=commit)
+    if workflow:
+        args.update(workflow=workflow, artifact=artifact)
+    data, run = github_access.invoke(bound, "artifact" if workflow else "archive", args,
+                                     limit=MAX_ARCHIVE if workflow else MAX_DOWNLOAD, deadline=deadline)
+    if workflow:
+        require(isinstance(run, str) and re.fullmatch("[1-9][0-9]{0,20}", run), "github_run_required")
+        proof["run_id"] = run
+    proof.update(commit=commit, private=info.get("private") is not False,
+                 sha256=hashlib.sha256(data).hexdigest())
+    unpack_zip(data, root, source=not workflow, deadline=deadline, commit=commit)
+    return commit
+
+
+def fetch(url, destination, *, revision=None, actor=None, branch="HEAD", build_provider="devops",
+          workflow=None, artifact=None, provenance=None, service=None):
     """Publish a complete tree into an empty or absent site-owned directory."""
     slug = canonical(url).removeprefix("https://github.com/")
+    validate_options(build_provider, branch, workflow, artifact)
+    proof = {} if provenance is None else provenance
+    bound = github_access.binding(service or actor, service=bool(service))
+    if service:
+        require(bound and github_access.metadata(bound, "status", {}).get("mode") == "installation",
+                "github_service_authorization_required")
+    elif bound:
+        try:
+            status = github_access.metadata(bound, "status", {})
+            require(status.get("mode") != "installation", "github_access_denied")
+            if not status.get("authenticated"):
+                bound = None
+        except Refusal as exc:
+            if exc.code != "github_unavailable" or workflow:
+                raise
+            bound = None
+    if workflow:
+        require(bound, "github_login_required")
     if revision is not None:
         revision = _commit(revision)
     dst = Path(destination)
@@ -143,20 +234,25 @@ def fetch(url, destination, *, revision=None):
         with tempfile.TemporaryDirectory(dir=dst.parent) as tmp:
             root = Path(tmp) / "source"
             root.mkdir(mode=0o700)
-            with tempfile.TemporaryFile(dir=tmp) as data, tempfile.TemporaryFile(dir=tmp) as raw:
-                _download(slug, revision, data, deadline)
-                data.seek(0)
-                # Bound all inflated bytes, including tar metadata, before parsing.
-                with gzip.GzipFile(fileobj=data, mode="rb") as gzip_stream:
-                    _copy(gzip_stream, raw, MAX_ARCHIVE, deadline)
-                raw.seek(0)
-                with tarfile.open(fileobj=raw, mode="r:") as archive:
-                    sha = _unpack(archive, root, revision, deadline)
+            if bound:
+                sha = _broker_snapshot(bound, slug, root, revision, branch, workflow, artifact, proof, deadline)
+            else:
+                with tempfile.TemporaryFile(dir=tmp) as data, tempfile.TemporaryFile(dir=tmp) as raw:
+                    ref = revision or (None if branch == "HEAD" else "refs/heads/" + branch)
+                    _download(slug, ref, data, deadline)
+                    data.seek(0)
+                    with gzip.GzipFile(fileobj=data, mode="rb") as gzip_stream:
+                        _copy(gzip_stream, raw, MAX_ARCHIVE, deadline)
+                    raw.seek(0)
+                    with tarfile.open(fileobj=raw, mode="r:") as archive:
+                        sha = _unpack(archive, root, revision, deadline)
+                proof.update(commit=sha, private=False)
             if dst.exists():
                 dst.rmdir()
             root.rename(dst)
             return sha
-    except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error, OverflowError, RecursionError):
+    except (OSError, EOFError, ValueError, tarfile.TarError, zipfile.BadZipFile, zlib.error,
+            OverflowError, RecursionError, NotImplementedError):
         raise Refusal("invalid_github_archive") from None
 
 
@@ -218,7 +314,8 @@ def _static(root, image):
     )
 
 
-def prepare(root, project, *, port=None, static_image, allow_dockerfile=False):
+def prepare(root, project, *, port=None, static_image, allow_dockerfile=False,
+            repository=None, provenance=None):
     """Create the site's own single-unit manifest inside a fresh imported tree."""
     root = Path(root)
     label(project)
@@ -228,10 +325,16 @@ def prepare(root, project, *, port=None, static_image, allow_dockerfile=False):
         info = _direct(path)
         require(stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
                 "invalid_github_entry")
+    require(not (root / MANIFEST).exists(), "invalid_github_path")
     dockerfile = root / "Dockerfile"
+    health = "/"
     if dockerfile.is_file():
         require(allow_dockerfile is True, "github_dockerfile_disabled")
         kind, build = "dockerfile", "."
+        if (repository == "https://github.com/wyw-ai/loom-devops-use"
+                and (root / "host/main.py").is_file() and not (provenance or {}).get("run_id")):
+            kind, health = "official", "/health"
+            port = 8850 if port is None else port
         port = _docker_port(dockerfile, port)
     else:
         require((root / "index.html").is_file(), "unsupported_github_project")
@@ -242,16 +345,16 @@ def prepare(root, project, *, port=None, static_image, allow_dockerfile=False):
     # Site state is private (umask 0077). Set container-readable permissions only
     # inside the build context, preserving executable files for Docker projects.
     for path in (root / build).rglob("*"):
-        executable = kind == "dockerfile" and path.stat().st_mode & 0o111
+        executable = kind in ("dockerfile", "official") and path.stat().st_mode & 0o111
         path.chmod(0o755 if path.is_dir() or executable else 0o644)
     doc = dict(
         version=1, project=project,
         artifacts=dict(web=dict(kind="image", source="project", build=build)),
         units=dict(web=dict(provider="docker", artifact="web")),
-        endpoints=dict(web=dict(unit="web", protocol="http", port=port, health="/", default=True)),
+        endpoints=dict(web=dict(unit="web", protocol="http", port=port, health=health, default=True)),
         maintenance=dict(on_failure="rollback"),
     )
     with (root / MANIFEST).open("xb") as output:
         output.write(compact(doc).encode())
     manifest(root, MANIFEST, project)
-    return dict(kind=kind, port=port, health="/", manifest=MANIFEST, digest=snapshot(root))
+    return dict(kind=kind, port=port, health=health, manifest=MANIFEST, digest=snapshot(root))

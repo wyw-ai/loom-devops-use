@@ -14,7 +14,7 @@
 
 ## 接着用这个站点发布其他应用
 
-留在 DevOps 仓库，沿用启动时的用户与 `LOOM_DEVOPS_HOME`。CLI 自动完成本机认证。先用 `python start.py call options` 查找获准来源与位置，按需按应用名查询并翻页。已部署时用 `inspect` 查版本与健康。首次发布选择 `launch`。只有新公开仓库且站点提供合适的 `connect` 候选时，才按[契约](docs/spec/reference/actions.md)预检仓库与域名。
+留在 DevOps 仓库，沿用启动时的用户与 `LOOM_DEVOPS_HOME`。CLI 自动完成本机认证。先用 `python start.py call options` 查找获准来源与位置，按需按应用名查询并翻页。已部署时用 `inspect` 查版本与健康。已有来源首次发布选择 `launch`。新 GitHub 仓库只登记选 `github_register`，同时上线选 `connect`。按[契约](docs/spec/reference/actions.md#github)预检。默认由 DevOps 构建。私有仓库请操作者通过已绑定的 RA 或管理台连接 GitHub，勿索取或传递令牌。
 
 若没有匹配项，向站点管理员说明仓库、预期运行环境和所需的来源、运行位置或授权，请对方核准。未授权与未配置在调用侧可能表现相同。不要读取站点内部配置、凭据或改写授权来补齐候选。不要改用示例应用、绕过站点直接启动业务进程或将克隆成功当作发布。
 

@@ -27,8 +27,8 @@ INTENTS = {
     "zone_add": "登记根域名和默认解析", "record_set": "设置精确或泛域名解析",
     "line_bind": "关联公网节点与环境或切换回源线路", "route_set": "配置应用域名或 IP 路由",
     "route_remove": "移除应用入口", "replica": "摘流、恢复或重启副本",
-    "app_edit": "编辑应用基本信息", "github_register": "登记 GitHub 应用，暂不发布",
-    "connect": "从公开 GitHub 仓库首次上线",
+    "app_edit": "编辑应用信息或 GitHub 构建设置", "github_register": "登记 GitHub 应用，暂不发布",
+    "connect": "从 GitHub 仓库首次上线",
     "register": "登记来源，不上线", "switch_source": "变更默认来源，保留现有部署",
     "build": "仅构建", "launch": "在空位部署新实例", "update": "构建并更新已有部署",
     "reuse": "部署已有制品，不构建", "rollback": "回滚本部署的历史版本",
@@ -67,13 +67,19 @@ TOOLS = {
         "仅登记来源没有匹配项时停止，告知需要管理员批准。不要猜位置或 ID。", **OBJECT, **PAGING, **PACKAGE,
         query=string("应用、环境、来源、部署或域名的名称片段。要做的动作填 intent"),
         area=string("首次接管或初始化 DevOps 用 system。资源供给见 inspect(environment)。", *AREAS, "system"),
-        intent=string("已有 edge-use 用 gateway_attach，追加接管 gateway_adopt，归还 gateway_release，解除关联 gateway_detach。新建公网节点 edge_add，关联环境或切换线路 line_bind（WireGuard、FRP TCP、FRP WebSocket、直连），根域名 zone_add，解析 record_set，公网路由 route_set。GitHub 仅登记 github_register，授权来源登记 register，换源 switch_source，公开 GitHub 首发 connect，新部署 launch，更新 update，"
+        intent=string("已有 edge-use 用 gateway_attach，追加接管 gateway_adopt，归还 gateway_release，解除关联 gateway_detach。新建公网节点 edge_add，关联环境或切换线路 line_bind（WireGuard、FRP TCP、FRP WebSocket、直连），根域名 zone_add，解析 record_set，公网路由 route_set。GitHub 仅登记 github_register，修改构建方式 app_edit，授权来源登记 register，换源 switch_source，GitHub 首发 connect，新部署 launch，更新 update，"
                       "复用 reuse，回滚 rollback，扩容缩容 scale，单副本操作 replica，重启 restart，停机 stop，下线 undeploy。其他任务可按 area 查。")),
     "preview": action(
         "预览变更，使用 options 的 ref。通常只传 ref，省略即沿用原清单。blocked 时按提示处理。"
         "用户要求实际执行且 ready、approval=approved 时才用 apply(plan_ref, confirm=true) 提交一次，仅预览则停止。",
         "ref", ref=string("候选引用，非部署 ID"), domain=string("需要新增的域名"),
-        repository=string("connect，公开 GitHub HTTPS 仓库 URL"), application=string("仅 connect，可选应用名"),
+        repository=string("connect 用 GitHub HTTPS 仓库地址，私有仓库先登录自己的 github-use，勿传令牌"),
+        application=string("仅 connect，可选应用名"),
+        branch=string("connect 用分支名，默认 HEAD"),
+        build_provider=string("connect 默认 devops。github_actions 取固定提交已成功的工作流产物",
+                              "devops", "github_actions"),
+        workflow=string("connect 使用 github_actions 时必填工作流文件名，如 build.yml"),
+        artifact=string("connect 使用 github_actions 时必填准确产物名"),
         port=dict(type="integer", minimum=1, maximum=65535),
         revision=string("仅改选其他源码版本才填"), manifest=string("仅登记或明确要求更改路径时填写"),
         bindings=dict(type="object", description="仅按预检依赖提示指定"),
@@ -83,7 +89,7 @@ TOOLS = {
                      additionalProperties=False),
         replicas=dict(type="integer", minimum=1, description="scale 使用 preview(ref,replicas=目标总数)，不要传 changes"), ingress=LIST, add=LIST, update=LIST, remove=LIST,
         data=string("数据键"), backup_id=string(), destination=string("", "new", "replace"),
-        changes=dict(type="object", description="仅候选注明 parameter=changes 或维护策略时填写。gateway_attach 传 resources 数组，空数组只关联。gateway_adopt 和 gateway_release 只选候选列出的资源键，gateway_detach 传空对象。edge_add 关联环境、line_bind 建立或切换线路时，transport 按候选选择，省略则沿用已有方式或站点默认。")),
+        changes=dict(type="object", description="仅候选注明 parameter=changes 或维护策略时填写。github_register 与 GitHub 应用的 app_edit 在此填写 branch、build_provider、workflow、artifact，登记须给 repository。gateway_attach 传 resources 数组，空数组只关联。gateway_adopt 和 gateway_release 只选候选列出的资源键，gateway_detach 传空对象。edge_add 关联环境、line_bind 建立或切换线路时，transport 按候选选择，省略则沿用已有方式或站点默认。")),
     "apply": action(
         "执行已获准的部署或变更。确认用户要求执行且预览已批准，同时传原 plan_ref 和 confirm=true，只提交一次。"
         "排队或执行中用 get_operation 查询至终态，禁止重复发布。",
@@ -92,7 +98,8 @@ TOOLS = {
         "查询发布进度、结果。提供 operation_id 或 plan_ref 之一。仅 succeeded 且 deployed 不为 false 才算完成，"
         "公网还要检查 routes。", **REF),
     "inspect": action(
-        "首次接管、升级 DevOps 自身先查 view=system。view=inventory 查授权范围内的运行对象和来源。已受管用 self_deployment 查更新。"
+        "应用查重传 query=GitHub 仓库完整网址或应用名，省略 view。首次接管、升级 DevOps 自身先查 view=system。"
+        "view=inventory 仅查已连接宿主的运行对象和来源。已受管用 self_deployment 查更新。"
         "分发仓库和软件包用 view=distribution，可加 application 查已上架版本、候选及关联 Bundle。"
         "查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索。查单项时仅传 application、environment 或 deployment 之一，省略 view。更新前用 deployment 和 updates=true 核对真实来源与当前、候选版本。仅 available 通过 options(intent=update,deployment) 取新引用并用 candidate 作为 revision 预览。unavailable 或 diverged 时先核实。"
         "用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。", view=string("", "network", "replicas","distribution","system","inventory"), **PACKAGE, **OBJECT, query=string(), updates=dict(type="boolean"), **PAGING),

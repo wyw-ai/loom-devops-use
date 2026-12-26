@@ -175,7 +175,8 @@ const sourceTypes={github_release:'GitHub Release',git:'Git 仓库',github:'GitH
   workspace:'工作区',registry:'应用仓库',image:'容器镜像',manual:'手动登记',unbound:'未绑定更新源'};
 const updateLabels={available:'有可发布版本',current:'与推荐版本一致',unbound:'未绑定更新源',
   manual:'需手动更新',unavailable:'无法确认上游版本',diverged:'版本存在分歧'};
-const shortVersion=v=>/^(?:sha256:)?[0-9a-f]{32,}$/i.test(v)?v.replace(/^sha256:/,'').slice(0,12):v;
+const shortVersion=v=>/^[0-9a-f]{40}-[0-9a-f]{24}$/i.test(v)?v.slice(0,10)+' · '+v.slice(41,49):
+  /^(?:sha256:)?[0-9a-f]{32,}$/i.test(v)?v.replace(/^sha256:/,'').slice(0,12):v;
 function repositoryLink(repo,commit,full=false){
   if(!repo)return null;
   try{
@@ -193,7 +194,7 @@ function originView(o,compact=false){
   const name=o.label===o.repository?sourceTypes[o.kind]:o.label||sourceTypes[o.kind]||o.kind;
   const head=node('div','origin-identity',repo||name||'未记录版本出处');
   const version=o.commit||o.sha256||o.tree;
-  const datum=[o.ref,version&&shortVersion(version)].filter(Boolean).join(' · ');
+  const datum=[o.build_provider&&buildProvider(o.build_provider),o.ref,version&&shortVersion(version)].filter(Boolean).join(' · ');
   if(compact)return node('div','origin-compact',head,datum?node('small','',datum):null,
     o.verified===false?node('small','provenance-unknown','尚未核验'):null);
   const body=node('div','origin-record',stepsBar(head,o.verified===true?badge('出处已核验','ok'):badge('尚未核验','warn')));
@@ -201,7 +202,8 @@ function originView(o,compact=false){
   const url=repo&&new URL(repo.href);
   const build=run&&url?.hostname==='github.com'&&/^\d+$/.test(run)?
     link(o.repository.replace(/\/$/,'')+'/actions/runs/'+run,'#'+run):run;
-  body.append(pairs({'来源':repo&&name,'引用':o.ref,'提交':o.commit,'源码树':o.tree,'制品':o.artifact,
+  body.append(pairs({'来源':repo&&name,'引用':o.ref,'提交':o.commit,'源码树':o.tree,
+    '构建方式':o.build_provider&&buildProvider(o.build_provider),'工作流':o.workflow,'制品':o.artifact,
     '平台':o.platform,'SHA-256':o.sha256,'位置':o.location,'构建记录':build}));
   if(o.dependencies&&Object.keys(o.dependencies).length)
     body.append(node('details','extra',node('summary','','构建依赖'),pairs(o.dependencies)));
@@ -236,17 +238,22 @@ function updateAdvice(source){
 function sourceCard(ds,source){
   const panel=node('div','update-source');
   const lead=node('div','source-lead');
-  const type=source.delivery==='ci_receipt'?'CI 签收':sourceTypes[source.kind]||source.kind;
+  const service=source.authorization==='github_app'||source.delivery==='github_use';
+  const type=service?'无人值守 · GitHub App':source.delivery==='ci_receipt'?'CI 签收':sourceTypes[source.kind]||source.kind;
   const repo=repositoryLink(source.repository,null,true);
   const name=source.label===source.repository||source.label===source.location?type:source.label||type;
   lead.append(svg(source.kind==='image'?'box':'branch','ico directory-art'),
     node('div','grow',stepsBar(node('b','',name),name!==type&&type?badge(type):null,source.mode==='auto'&&can('check_updates')?badge('可检查上游','ok'):null),
       stepsBar(repo,source.ref?node('code','',source.ref):null,
+        source.build_provider?badge(buildProvider(source.build_provider)):null,
+        source.workflow?node('span','',source.workflow):null,
         source.artifact?node('span','',source.artifact):null,source.location?node('span','',source.location):null)));
   if(source.revision)lead.append(node('div','source-revision',node('small','','站点已登记'),node('b','',shortVersion(source.revision))));
   const note=node('div','source-instructions',node('p','source-guidance',updateAdvice(source)));
   panel.append(lead,note);
+  if(service||source.kind==='github'&&(!ds.length||!can('check_updates')))panel.append(githubAccessGuide());
   if(!ds.length||!can('check_updates'))return panel;
+  if(!service&&source.kind==='github')panel.append(githubAccount());
   const chosen=node('select');
   chosen.setAttribute('aria-label','选择检查更新的部署');
   const names=ds.map(d=>[d.deployment,[d.environment,d.name].filter(Boolean).join(' / ')]);
@@ -280,7 +287,8 @@ function sourceCard(ds,source){
 }
 function updateComparison(data,d){
   const state=data.update_state||'unavailable';
-  const title=updateLabels[state]||updateLabels.unavailable;
+  const pending=data.code==='github_build_pending';
+  const title=pending?'后台构建中':updateLabels[state]||updateLabels.unavailable;
   const summary=node('div','comparison');
   const header=stepsBar(badge(title,state==='current'?'ok':state==='available'?'':'warn'));
   summary.append(header);
@@ -292,7 +300,10 @@ function updateComparison(data,d){
   const current=data.current_release_id;
   const outdated=current&&d.release_id&&current!==d.release_id;
   if(outdated)summary.append(node('p','danger','部署已变化。请刷新页面后再发布。'));
-  if(data.hint&&!['available','current'].includes(state))summary.append(node('p','source-guidance',data.hint));
+  const serviceError=data.code?.startsWith('github_service_')&&errorText[data.code];
+  if(pending)summary.append(node('p','source-guidance',errorText[data.code]));
+  else if(serviceError)summary.append(node('p','source-guidance',serviceError+' 已登记版本仅供参考。'));
+  else if(data.hint&&!['available','current'].includes(state))summary.append(node('p','source-guidance',data.hint));
   else if(['unbound','manual'].includes(state))summary.append(node('p','source-guidance',updateAdvice(data.update_source||{mode:state})));
   const transition=(a,b)=>a&&a!==b?[a,b].join(' → '):b;
   const digest=v=>v?.replace(/^sha256:/,'').slice(0,12);
@@ -322,10 +333,13 @@ async function appOverview(app,ds,v){
   const metadata=await call('status',{target:{project:app.project}});
   if(v!==revision)return;
   const source=metadata.update_source||app.update_source||src?.update_source||
-    (github?{kind:'github',repository:github.repository,revision:github.commit}:
+    (github?{...github,kind:'github',ref:branchName(github.branch),revision:github.revision||github.commit}:
       {kind:'unbound',mode:'unbound',label:'未绑定更新源'});
-  const canSwitch=!github&&can('save_project');
+  const managedGithub=github||source.kind==='github'&&source.build_provider;
+  const canSwitch=!managedGithub&&can('save_project');
   const actions=stepsBar(button('查看 Release',()=>showPage('project',app.project,'release'),'text','box'));
+  if(managedGithub&&can('save_project'))actions.append(button('编辑构建设置',
+    ()=>networkEditor('app_edit',{project:app.project,buildSettings:true}),'text','filter'));
   if(canSwitch)actions.append(button('更换来源',()=>changeOptions('switch_source',{application:app.project}),'text','branch'));
   appendOverview(viewCard('更新来源',sourceCard(ds,source),actions));
   const cell=(label,value)=>node('div','',node('small','',label),node('div','',value));
@@ -333,7 +347,7 @@ async function appOverview(app,ds,v){
     cell('描述',metadata.description||app.description||'未填写'),metadata.endpoints?.length?cell('对外端点',metadata.endpoints.join('、')):null));
   if(github||metadata.manifest||metadata.source)
     body.append(node('details','extra',node('summary','','构建设置'),pairs({'站点来源标识':metadata.source,
-      '构建方式':github&&buildKind(github.kind),'清单':metadata.manifest})));
+      '应用类型':github&&buildKind(github.kind),'清单':metadata.manifest})));
   if(!ds.length&&can('remove_project'))body.append(stepsBar(button('移除应用',()=>{resource=app;target=targetOf(app);detail=metadata;editor('remove_project')},'text danger')));
 }
 function releaseDetails(release){

@@ -668,11 +668,19 @@ function fabricFields(intent,s,offer){
     return el;
   };
   let readExtra=()=>{};
-  if(intent==='app_edit'){
+  if(intent==='app_edit'&&s.buildSettings){
+    if(!offer.repository)throw Error('当前应用没有可编辑的 GitHub 来源，请刷新后重试。');
+    const source=node('label','','GitHub 仓库',repositoryLink(offer.repository,null,true));
+    fields.append(source);
+    githubBuildFields(source,offer);
+    readExtra=c=>Object.assign(c,githubSettings(namedFields(),true));
+  }else if(intent==='app_edit'){
     field('display_name','应用名称',s.display_name||s.project);
     field('description','描述',s.description,{rows:4,optional:true});
   }else if(intent==='github_register'){
-    field('repository','GitHub 仓库地址','',{type:'url',hint:'https://github.com/owner/repo'});
+    const repo=field('repository','GitHub 仓库地址','',{type:'url',hint:'https://github.com/owner/repo'});
+    githubBuildFields(repo.parentNode);
+    readExtra=c=>Object.assign(c,githubSettings(namedFields()));
     field('application','应用标识（可选）','',{hint:'默认取自仓库名',optional:true});
     field('port','容器服务端口（可选）','',{type:'number',optional:true});
   }else if(intent==='edge_add'||intent==='line_bind'){
@@ -774,7 +782,8 @@ async function networkEditor(intent,scope={}){
   const id=formVersion;
   if($('picker').open)$('picker').close();
   $('action').value='interaction.apply';
-  $('changeTitle').textContent=intent==='line_bind'&&scope.environment&&scope.edge?'调整线路':netActions[intent];
+  $('changeTitle').textContent=scope.buildSettings?'编辑构建设置':
+    intent==='line_bind'&&scope.environment&&scope.edge?'调整线路':netActions[intent];
   $('changeScope').textContent=[scope.project,scope.zone,scope.gateway,scope.edge,scope.environment,scope.deployment].filter(Boolean).join(' / ')||'本站';
   $('purpose').textContent='正在获取当前可用选项…';
   $('advanced').hidden=$('publishField').hidden=$('preview').disabled=true;
@@ -814,8 +823,9 @@ async function networkEditor(intent,scope={}){
       route_set:'优先沿用节点与环境间的线路。没有线路时将默认使用 '+
         (networkState?.default_transport?transportName(networkState.default_transport):'站点设定的连接方式')+'。如需其他方式，请先在「环境 → 公网与线路」中关联节点。',
       route_remove:'请核对即将解绑的访问地址。',
-      github_register:'从获准的仓库登记应用。稍后在应用详情中选择发布环境。',
-      app_edit:'调整显示名称和描述，应用标识、当前运行版本和访问入口保持不变。',
+      github_register:'登记时固定提交，稍后在应用详情中选择发布环境。',
+      app_edit:scope.buildSettings?'预览时读取并核对新快照。保存后用于后续发布，当前部署保持不变。':
+        '调整显示名称和描述，应用标识、当前运行版本和访问入口保持不变。',
       replica:'操作仅针对所选副本。'
     })[intent];
     const collect=fabricFields(intent,scope,offer);
@@ -838,7 +848,8 @@ async function previewNetwork(id){
     const titles={edge:'公网节点',address:'地址',control_port:'隧道端口',transport:'连接方式',environment:'环境',zone:'根域名',
       provider:'解析方式',edges:'关联节点',wildcard:'一级泛解析',name:'主机记录',route:'路由',domain:'域名',
       protocol:'协议',port:'端口',endpoint:'端点',path:'匹配路径',cert:'证书',policy:'负载均衡',
-      weights:'权重',display_name:'应用名称',description:'描述',repository:'仓库',application:'应用',intent:'操作',replica:'副本'};
+      weights:'权重',display_name:'应用名称',description:'描述',repository:'仓库',application:'应用',intent:'操作',replica:'副本',
+      build_provider:'构建方式',branch:'分支',workflow:'工作流',artifact:'产物'};
     const details={};
     for(const [k,v] of Object.entries(changes)){
       details[titles[k]||k]=k==='weights'?Object.entries(v).map(([id,w])=>id+' × '+w):
@@ -854,8 +865,10 @@ async function previewNetwork(id){
         intent==='gateway_detach'?'仅解除关联，无需归还配置':'仅关联，不接管配置';
       if(pre.effects?.traffic_changed!=null)details['业务流量']=pre.effects.traffic_changed?'流量将变化，请核对影响':'保持原样';
     }
-    if(intent==='github_register'){
-      details['提交']=pre.commit;details['构建方式']=buildKind(pre.kind);details['端口']=pre.port;
+    if(intent==='github_register'||scope.buildSettings){
+      delete details['端口'];
+      Object.assign(details,githubBuildDetails(pre.commit?pre:changes),
+        {'仓库':pre.repository||changes.repository||offer.repository,'提交':pre.commit,'服务端口':pre.port||changes.port});
     }
     const result=$('planView').querySelector('.plan');
     if(pre.line){
@@ -901,7 +914,7 @@ async function finishNetwork(accepted,p){
     if(v!==revision)return;
     install(index);
     if(['register','app_edit','github_register'].includes(intent))
-      await showPage('project',o.project||changes.application||scope.project);
+      await showPage('project',o.project||o.application||changes.application||scope.project);
     else if(intent==='edge_remove'||intent==='gateway_detach')await showPage('edge');
     else if(intent.startsWith('gateway_'))await showPage('edge',scope.gateway,'resources');
     else if(intent==='zone_remove')await showPage('zone');
@@ -912,7 +925,8 @@ async function finishNetwork(accepted,p){
     }else if(intent==='zone_add')await showPage('zone',changes.zone);
     else await showPage(view.page,view.key,view.section,true);
   }
-  notice(o.revision&&!intent.startsWith('gateway_')?'配置已保存。等待生效后，刷新查看状态。':netActions[intent]+'已完成。');
+  notice(scope.buildSettings?'构建设置已保存。当前部署保持不变。':
+    o.revision&&!intent.startsWith('gateway_')&&intent!=='github_register'?'配置已保存。等待生效后，刷新查看状态。':netActions[intent]+'已完成。');
 }
 
 function planRoutes(pre,body){

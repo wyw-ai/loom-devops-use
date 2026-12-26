@@ -30,6 +30,15 @@ class Bootstrap(TestCase):
 
     def test_offline_kit_keeps_device_worker_separate_and_rebuildable(self):
         a, b = self.dist("first"), self.dist("second")
+        from host import github_kit
+        from sdk.contract import Refusal
+        files = {k: (a/k).read_bytes() for k in (*github_kit.LIMITS, "bootstrap-SHA256SUMS")}
+        self.assertEqual(github_kit._verify(files, self.commit), "1.0.7")
+        with self.assertRaisesRegex(Refusal, "wrong_release"):
+            github_kit._verify(files, "b" * 40)
+        files[github_kit.HOST] += b"x"
+        with self.assertRaisesRegex(Refusal, "bad_delivery"):
+            github_kit._verify(files, self.commit)
         self.assertEqual((a/"bootstrap-SHA256SUMS").read_bytes(),(b/"bootstrap-SHA256SUMS").read_bytes())
         catalog = json.loads((a/"bootstrap.json").read_bytes())
         entry, = catalog["packages"]

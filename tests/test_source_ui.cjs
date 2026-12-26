@@ -17,7 +17,7 @@ async function test(page){
   const staging={...prod,environment:'preview',name:'canary',deployment:'second',release_id:'r-two',origin:undefined};
   const items=[app,prod,staging];
   const release={release_id:'r-one',project:'atlas',source:'site-1',revision:'v1.2.5',origin:old,created:1700000000000};
-  let state='available',stale=false,wrongPreview=false;
+  let state='available',stale=false,wrongPreview=false,code;
   page.setDefaultTimeout(6000);
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*',async r=>{
@@ -37,7 +37,7 @@ async function test(page){
       checks.push(input);
       const dep=input.deployment==='first'?prod:staging;
       return reply({current:dep.version,current_release_id:dep.release_id,current_source:'site-1',source:app.source,
-        origin:dep.origin,update_source:app.update_source,update_state:state,
+        origin:dep.origin,update_source:app.update_source,update_state:state,code,
         candidate:state==='available'?'v2.1.1':undefined,candidate_origin:state==='available'?newer:undefined});
     }
     if(action==='options'&&input.intent==='update'){
@@ -124,8 +124,31 @@ async function test(page){
   await $('overview').getByText(/请让站点管理员登记/).waitFor();
   assert.ok(await $('overview').getByText('更换来源',{exact:true}).isVisible());
   assert.equal(checks.length,6);
+  app.update_source={...source,delivery:'github_use',authorization:'github_app',build_provider:'devops'};
+  await $('reload').click();
+  await $('overview').getByText('无人值守 · GitHub App',{exact:true}).waitFor();
+  assert.equal(await $('overview').locator('.github-login').count(),0);
+  const guide=$('overview').locator('.github-guide');
+  await guide.locator('summary').click();
+  assert.equal(await guide.getByText(/GitHub App 安装向导/).getAttribute('href'),
+    'https://github.com/wyw-ai/loom-oi-apps/blob/main/apps/github-use/REGISTER.md');
+  assert.equal(await guide.getByText(/接入主干 CI 签收/).getAttribute('href'),
+    'https://github.com/wyw-ai/loom-devops-use/blob/main/docs/update-sources.md#server-ci');
+  await fits();
+  await select.selectOption('first');
+  state='unavailable';code='github_service_authorization_required';
+  await run.click();
+  await $('overview').getByText(/请联系仓库管理员按安装向导授权/).waitFor();
+  assert.equal(await $('overview').getByText(/预览发布到/).count(),0);
+  code='github_build_pending';
+  await run.click();
+  await $('overview').getByText('后台构建中',{exact:true}).waitFor();
+  await $('overview').getByText(/请稍后再次检查更新，当前运行版本未变更/).waitFor();
+  await fits();
+  state='available';code=undefined;
   app.update_source=source;
   await $('reload').click();
+  await $('overview').getByText('CI 签收',{exact:true}).waitFor();
   await $('overview').getByText(source.repository).waitFor();
   await select.selectOption('first');await run.click();
   await click(preview);

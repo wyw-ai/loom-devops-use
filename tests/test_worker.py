@@ -9,6 +9,20 @@ from app import worker
 
 
 class WorkerScope(unittest.TestCase):
+    def test_inventory_without_host_points_application_search_to_the_manager(self):
+        grant = dict(identity="trusted", instance_ref="example", actions=["inspect"])
+        frame = dict(context=dict(access_identity="trusted", instance_ref="example"),
+                     handler="inspect", input=dict(view="inventory"), call_id="test")
+        config = dict(allowed_callers=[grant])
+        with patch("app.worker.Path") as path:
+            missing = worker.invoke(config, frame)
+            self.assertEqual(missing["code"], "host_not_connected")
+            self.assertEqual(missing["next"], "inspect")
+            self.assertIn("inspect(query=", missing["hint"])
+            self.assertIn("省略 view", missing["hint"])
+            self.assertEqual(worker.invoke(config, dict(frame, input=dict(view="system")))["next"], "stop")
+            path.assert_not_called()
+
     def test_require_exact_instance_identity_and_action(self):
         ctx = dict(instance_ref="inst-lab", access_identity="consumer:inst-lab:READ")
         grant = dict(instance_ref="inst-lab", identity=ctx["access_identity"], actions=["inspect"],

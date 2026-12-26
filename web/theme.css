@@ -253,6 +253,17 @@ dd button{display:inline}
 .suggestion:hover{box-shadow:inset 0 0 0 1px var(--wire)}
 #githubOptions{border-top:1px solid var(--line);padding-top:16px}
 #githubOptions .pair label{margin-bottom:0}
+.github-login{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px;color:var(--second);overflow-wrap:anywhere}
+.github-login button{font-size:13px;color:var(--purple);padding:4px 8px;background:var(--lavender);border-radius:8px}
+#fields .github-access{margin:-6px 0 16px}
+.github-guide{margin-top:8px;font-size:13px;line-height:1.65;color:var(--second);overflow-wrap:anywhere}
+.github-guide summary{width:fit-content;cursor:pointer;color:var(--purple)}
+.github-guide p{margin:8px 0 0}
+.github-guide a{color:var(--purple)}
+.github-build{margin-bottom:18px}
+.github-build label{min-width:0}
+#buildHint{margin-top:-7px}
+@media(max-width:460px){.github-build .pair{grid-template-columns:1fr;gap:0}}
 #fields label:has(select[name=environment]){gap:6px}
 .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .scroll .raw{margin-top:22px;border-top:1px solid var(--line);padding-top:16px}

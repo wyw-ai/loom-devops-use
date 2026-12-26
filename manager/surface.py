@@ -1,7 +1,7 @@
 """Shared operator and agent intents for the application and network catalogs."""
 from copy import deepcopy
 
-from manager import edge_control as edge, links, units
+from manager import edge_control as edge, intake, links, units
 from manager.state import Grant, now, page
 from sdk.contract import Refusal, digest, fields, label, new, require
 from sdk.generate import INTENTS
@@ -19,7 +19,7 @@ FORM = {
     "route_set": ("port protocol", "route domain edge endpoint path policy weights cert"),
     "route_remove": ("route", ""),
     "app_edit": ("", "display_name description"),
-    "github_register": ("repository", "application port"),
+    "github_register": ("repository", "application port " + " ".join(intake.BUILD_FIELDS)),
     "replica": ("replica intent", ""),
 }
 TRANSPORT_HELP = {
@@ -42,7 +42,7 @@ HINT = {
     "route_set": "新建不用填 route。域名填 domain 完整名称，裸 IP 仅填 edge 节点名。protocol 用小写 http/https/websocket/tcp/udp，port 是对外端口。policy 可用 round_robin、least_conn 或 weighted 配 weights。https 需要 cert。",
     "route_remove": "只删除选定路由，保留应用、解析和线路。",
     "replica": "从 inspect(view=replicas,deployment=...) 选择 replica 和可执行 intent，drain 摘流、resume 恢复、restart 重启。",
-    "github_register": "登记 GitHub 地址，无需环境或域名。发布时使用 launch 或 connect。",
+    "github_register": "登记 GitHub 地址，无需环境或域名。登记后用 launch 发布固定快照。" + intake.BUILD_HINT,
 }
 
 
@@ -61,12 +61,17 @@ def candidates(db, site, grant, kind):
     if kind == "edge_reset" and not edge.allowed(grant, "edge_installer"):
         return
     if kind == "app_edit":
+        projects = intake._catalog(db)["projects"] if site.get("github") else {}
         for k, row in db.all("project").items():
             if not row.get("removed") and grant.has("projects", k):
-                yield dict(application=k, revision=row["revision"])
+                info = dict(application=k, revision=row["revision"])
+                source = projects.get(k)
+                if (source and source["source"] == row["source"] and grant.has("sources", row["source"])
+                        and intake._enabled(grant, source["host"])):
+                    info.update(repository=source["repository"], **intake.settings(source))
+                yield info
         return
     if kind == "github_register":
-        from manager import intake
         if any(intake._enabled(grant, n) for n in site.get("github", {})):
             yield {}
         return
@@ -115,6 +120,11 @@ def choices(db, site, grant, kind):
         stamp = digest([str(getattr(db, "site_id", "")), grant.actor, site, info, kind, rev])[:26]
         required, optional = FORM[kind]
         hint = HINT.get(kind, "更新应用展示信息，不改变当前运行版本。")
+        if kind == "github_register" or kind == "app_edit" and "repository" in info:
+            info["build_providers"] = ["devops", "github_actions"]
+            if kind == "app_edit":
+                optional += " " + " ".join(intake.BUILD_FIELDS)
+                hint = "可修改名称、描述或构建设置。更改构建设置会核对并固定新快照，现有部署保持不变。" + intake.BUILD_HINT
         if "transports" in info:
             modes = "，".join(TRANSPORT_HELP[t] for t in info["transports"])
             hint += "新线路省略 transport 使用 default_transport。control_port 是可选的隧道接入口。" + modes + "。"
@@ -148,6 +158,12 @@ def options(db, site, grant, args):
     return result
 
 
+def _validate_metadata(changes):
+    for k, v in changes.items():
+        require(isinstance(v, str) and len(v) <= (160 if k == "display_name" else 2048)
+                and (k != "display_name" or v.strip()), "invalid_fields")
+
+
 def _build(db, site, grant, ref, changes):
     kind = ref.split("-")[1]
     require(kind in FORM, "stale_option")
@@ -164,9 +180,7 @@ def _build(db, site, grant, ref, changes):
     store = {}
     if kind == "app_edit":
         require(changes, "empty_change")
-        for k, v in changes.items():
-            require(isinstance(v, str) and len(v) <= (160 if k == "display_name" else 2048)
-                    and (k != "display_name" or v.strip()), "invalid_fields")
+        _validate_metadata(changes)
         row = db.get("project", scope["project"])
         row.update(changes, revision=row["revision"] + 1)
         store = {"project": (scope["project"], row)}
@@ -218,13 +232,24 @@ def _build(db, site, grant, ref, changes):
 def preview(db, actor, args):
     fields(args, "ref changes")
     kind = args["ref"].split("-")[1]
-    if kind == "github_register":
-        from manager import intake
+    changes = args["changes"]
+    require(type(changes) is dict)
+    if kind == "github_register" or kind == "app_edit" and set(intake.BUILD_FIELDS).intersection(changes):
+        edit = None
         with db.atomic():
             site = db.site()
-            require(any(c["ref"] == args["ref"] for c in choices(db, site, Grant(site, actor), kind)),
-                    "stale_option")
-        return intake.preview_registration(db, actor, args["changes"])
+            grant = Grant(site, actor)
+            item = next((c for c in choices(db, site, grant, kind) if c["ref"] == args["ref"]), None)
+            require(item, "stale_option")
+            if kind == "app_edit":
+                require("repository" in item, "invalid_fields")
+                fields(changes, "", " ".join(item["optional"]))
+                grant.approved("save_project", dict(project=item["application"]))
+                metadata = {k: v for k, v in changes.items() if k not in intake.BUILD_FIELDS}
+                _validate_metadata(metadata)
+                source = intake._catalog(db)["projects"][item["application"]]
+                edit = dict(item, metadata=metadata, source_stamp=digest(source))
+        return intake.preview_registration(db, actor, changes, edit=edit)
     with db.atomic():
         site = db.site()
         grant = Grant(site, actor)

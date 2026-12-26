@@ -119,6 +119,30 @@
   </div>
   <footer><button id="revise" class="normal" hidden>返回修改</button><button id="preview" class="primary">预览影响<i data-icon="arrow"></i></button><span class="spacer"></span><button id="track" class="normal" hidden>查询原计划</button><button id="confirm" class="primary" disabled>确认执行</button></footer>
 </dialog>
+<template id="githubBuildFields">
+  <div class="github-build">
+    <div class="pair">
+      <label>构建方式
+        <select name="build_provider" aria-describedby="buildHint">
+          <option value="devops">DevOps 构建</option>
+          <option value="github_actions">GitHub Actions</option>
+        </select>
+      </label>
+      <label>分支（可选）
+        <input name="branch" maxlength="160" placeholder="默认分支" autocomplete="off" spellcheck="false" autocapitalize="none">
+      </label>
+    </div>
+    <div class="pair" id="workflowFields" hidden>
+      <label>工作流文件名
+        <input name="workflow" required maxlength="105" placeholder="build.yml" autocomplete="off" spellcheck="false" autocapitalize="none">
+      </label>
+      <label>产物名称
+        <input name="artifact" required maxlength="100" placeholder="例如 web-dist" autocomplete="off" spellcheck="false" autocapitalize="none">
+      </label>
+    </div>
+    <small id="buildHint" aria-live="polite"></small>
+  </div>
+</template>
 <template id="githubFields">
   <label>GitHub 仓库地址
     <input name="repository" type="url" required placeholder="https://github.com/owner/repo" autocomplete="off" spellcheck="false" autocapitalize="none">
@@ -153,6 +177,7 @@
 <script type="application/json" id="serviceCatalog">/* service catalog */</script>
 <script>/* inventory.js */</script>
 <script>/* distribution.js */</script>
+<script>/* github.js */</script>
 <script>/* fabric.js */</script>
 <script>/* app.js */</script>
 </body>

@@ -31,11 +31,47 @@
 
 变更入口按意图逐级发现。可先用 options(area=…) 查看该类意图，再按 intent 取当前目标的候选、必要字段和默认值。已知任务可以直接查 intent。应用来源、版本、运行、资源、网络、维护由管理器按权限解释。相同的确认与追踪协议覆盖所有变更。inspect(environment=…) 返回可见供给和反向使用关系。preview 的 assembly 解释分配、复用及解除。调用者只选择候选 ref，不能提交凭据、分配 ID 或管理端路径。若返回 binding_required，补充形如 `bindings: {"db":{"mode":"shared","ref":"res-…"}}` 的选择。若有 supply_options，需要单独确认额外部署。`next=stop` 时向用户说明缺项。
 
-- 登记获准来源用 register，修改默认来源用 switch_source。同一来源标记 same_source，仅用于明确更改清单。source 是站点引用。首次从公开仓库部署用 options(intent=connect) 选有授权的环境，再用 preview(ref,repository,domain?,application?,port?)，确认后 apply，接管已在运行的服务先由站点管理员核对归属和制品记录。
+- 登记获准来源用 register，修改默认来源用 switch_source。同一来源标记 same_source，仅用于明确更改清单。source 是站点引用。[GitHub 应用](#github)可以只登记，也可以登记并首次部署。接管已在运行的服务先由站点管理员核对归属和制品记录。
 - build 只构建。launch 选择空位，未登记应用按给定来源和站点权限合并登记。update 仅更新现有部署。reuse 选已有成品，rollback 在目标自己的历史中选择。预览里可提供 revision、manifest、bindings、domain 或 ingress，按操作校验，省略清单的换源保留原清单。
 - start、stop、restart、scale 对部署生效。ingress、policy、backup、restore、prune、undeploy、remove 依次用于入口、维护、备份、恢复、清理、下线、移除应用登记。高级操作按 intent 展开，按 required 返回需要用户决定的字段。
 - 引用由站点依据调用主体、对象和事实生成，不能替代授权。查询不占资源。返回 cursor 时须继续核对后续候选。只有完整结果才可断言唯一。仅登记且没有获准来源时返回 no_match 与 stop。预检重新解析，变更前再次核权、核对计划指纹及执行归属。候选失效时重新查询，禁止把过期目标替换成另一个候选。
 - 同一应用可能同时有空位置和运行中的部署。收到“新开一套”只看空位，收到“更新”只看已有部署。不得用第一条、相似名称或一个看起来合理的新位置消除歧义。
+
+<a id="github"></a>
+
+## GitHub 应用登记与构建设置
+
+管理台与 Agent 共用以下意图和[确认流程](#plan)，公开 Action 仍为八个。目标是让同一份应用设置适用于登记、后续拉取和更新检查，每次发布的依据都能独立核对。
+
+登记前用 `inspect(query="https://github.com/owner/repo")` 查重，省略 `view`。仓库网址忽略大小写、尾斜杠和 `.git` 后缀，按完整地址匹配。也可用应用名搜索。逐页读取，再用 `inspect(application=…)` 核对 `update_source.repository`。只匹配有权查看的应用及来源，未命中不能证明全站没有登记。`view=inventory` 查询独立宿主清单，遇到 `host_not_connected` 仍可用普通目录查询。
+
+| 目的 | 查询候选 | 预览参数与影响 |
+| --- | --- | --- |
+| 只登记 | `options(intent="github_register")` | `preview(ref, changes={repository, application?, port?, …})`。登记固定快照，保留 `deployed=false`，不分配位置 |
+| 登记并首发 | `options(intent="connect", environment=…)` | `preview(ref, repository, application?, port?, domain?, …)`。构建设置与 `ref` 同级。省略域名时不新增公网入口 |
+| 编辑已有应用 | `options(intent="app_edit", application=…)` | `preview(ref, changes={…})`。只有候选列出构建设置时才可修改。提交构建设置将读取并固定新快照，保留原仓库、端口和已运行的 Release。只改 `display_name`、`description` 无需访问 GitHub |
+| 发布已登记版本 | `options(intent="launch", application=…, environment=…)` | 以 `preview(ref, domain?)` 核对固定的 `revision`。已有成品用 `reuse`，更新已有部署先[检查来源](#updates) |
+
+`repository` 只接受 `https://github.com/owner/repo` 形式的仓库地址。未登录 GitHub 时可以读取公开仓库源码。读私有仓库或下载工作流产物前，由当前操作者通过 github-use 完成个人授权。不要传账号、令牌、设备码或本机路径。授权、分支或产物不可用时按返回的 `code` 和 `hint` 处理。没有匹配的成功运行时等待对应提交构建成功。
+
+新应用的 `branch` 默认为 `HEAD`（仓库默认分支），`build_provider` 默认为 `devops`（DevOps 从源码构建）。选择 `github_actions` 时须指定 `workflow` 工作流文件名与 `artifact` 确切产物名。当前只读取指定提交已有的成功工作流产物，不触发工作流。编辑时未提交的字段沿用原设置。切回 `devops` 时省略 `workflow` 和 `artifact`，旧选择随提交清除。应用接入条件见[GitHub 来源与运行环境](projects.md#github)。
+
+例如，仅登记一个使用 GitHub Actions 现成产物的应用，可将下列参数交给 `preview`。引用须来自当前操作者的 `github_register` 候选。
+
+```json
+{
+  "ref": "<本次候选引用>",
+  "changes": {
+    "repository": "https://github.com/example/site",
+    "branch": "main",
+    "build_provider": "github_actions",
+    "workflow": "build.yml",
+    "artifact": "web-dist"
+  }
+}
+```
+
+预览中核对 `commit`、`revision` 和 `candidate_origin`。同一提交可能有多份产物，`revision` 是站点的快照标识，请原样使用。确认时只传 `plan_ref` 和 `confirm=true`。提交后通过 `get_operation` 追踪，单独登记或编辑可用 `inspect(application=…)` 核对 `update_source`，发布后核对部署上的 `origin` 与健康。
 
 <a id="distribution"></a>
 
@@ -64,13 +100,13 @@ DevOps OIApp 在未指定页大小时分别取 4 条目录、6 条候选、5 条
 
 | 调用 | 证据与范围 |
 | --- | --- |
-| `inspect(application=…)` | `update_source` 描述应用当前的更新来源。按授权显示种类、名称、仓库或位置、引用、制品、检查方式和已登记修订。GitHub 制品按实际通道返回 `delivery`，`ci_receipt` 只查站点已签收构建，`github_release` 查公开 Release。内部来源键用于选择，不能证明构建出处 |
+| `inspect(application=…)` | `update_source` 描述应用当前的更新来源。`kind=github` 返回仓库、分支、构建方式及适用的工作流与产物名。`kind=github_release` 按通道返回 `delivery`，`ci_receipt` 只查站点已签收构建，`github_release` 查 Release，`github_use` 显示站点授权的构建方式，隐藏服务绑定引用。内部来源键用于选择，不能证明构建出处 |
 | `inspect(deployment=…)`、`history(application=…,kind="release",ref=…)` | `origin` 对应运行或指定的 Release。可含仓库、分支、提交、依赖提交、平台、运行号、制品与 SHA-256，按实际证据返回。来源权限不足时省略 |
 | `inspect(deployment=…,updates=true)` | 先核验 `check_updates` 及运行、候选两方来源权限。返回 `current_release_id`、运行出处 `origin`、当前配置 `update_source`、候选出处 `candidate_origin`、`update_state`、`change` 和 `hint` |
 
 对已绑定主干 CI 的部署，核对 `update_source` 与 `candidate_origin` 的仓库、`main` 分支和制品名，再核对候选提交、运行号和摘要。同一个提交或运行号可能对应多个制品。只报告站点已签收的版本，不能据此断言远端主干没有更新。多应用请求按部署逐项检查、确认与报告。更新 Chat 或 Registry 服务用 `update`，向设备可见目录上架包另用 [`distribute`](#distribution)。不借用设备管理、工作区或远程终端权限。
 
-优先读 Release 保存的证据。旧记录仅在原来源的修订与快照摘要吻合时读取对应证据，网页登记的 GitHub 快照可据此还原仓库与提交。无依据时返回历史快照、`verified=false`，候选也可能缺少出处。不得用今天的配置、文件名或相似版本补写历史。`verified` 的范围随来源而定，例如工作区只核对快照内容。
+优先读 Release 保存的证据。旧记录仅在原来源的修订与快照摘要吻合时读取对应证据，已登记的 GitHub 快照可据此还原仓库与提交。无依据时返回历史快照、`verified=false`，候选也可能缺少出处。不得用今天的配置、文件名或相似版本补写历史。`verified` 的范围随来源而定，例如工作区只核对快照内容。
 
 检查比较运行与候选两组字段，分别为 `current_source / source`、`current / candidate`、`current_digest / candidate_digest`、`current_manifest / candidate_manifest`。按 `update_state` 决定下一步，不能仅凭 `change` 判断版本新旧。
 
@@ -81,6 +117,13 @@ DevOps OIApp 在未指定页大小时分别取 4 条目录、6 条候选、5 条
 | `diverged` | 有仓库或分支分歧，先核对是否有意换源，再明确选版 |
 | `manual`、`unbound` | 仅手工登记或没有有效绑定。可按授权选已登记版本，无法判断上游最新版本 |
 | `unavailable` | 刷新失败、存在在途操作或检查结果与当前候选不符。`change=false`，已登记快照仅供参考。按提示排查后重试 |
+
+`update_source.authorization` 说明[哪种授权适用](projects.md#github-access)，不证明已取得权限。按来源和返回码处理。
+
+- `personal_or_public` 允许公开读取，`personal` 用于已知私有仓库或工作流产物。遇到 `github_login_required` 请当前操作者本人在已绑定的 RA 或管理台连接 GitHub，无需创建 GitHub App。
+- `github_app` 表示站点无人值守更新。`github_service_authorization_required` 或 `github_service_access_denied` 请仓库或组织管理员按安装向导核实 GitHub App 安装范围和权限，由站点管理员核对绑定。Agent 不选择服务、不索取凭据、不改用个人授权。
+- `ci_receipt` 仅核对站点已签收的 CI 构建。安装授权尚未就绪时，支持 CI 交付的服务可由管理员另行配置该路径。
+- `github_build_pending` 表示后台已接收构建，当前运行版本未变更。稍后再次检查更新，等待明确的 `available` 结果再预览。
 
 更新已有部署时，用 `options(intent="update",deployment=…)` 核对原位置、来源和修订，取本次 `ref`，把检查返回的 `candidate` 作为 `revision` 传给 `preview`。目标、来源或快照变化时重新检查。按[确认与追踪规则](#plan)提交，凭原操作号查结果，再查部署实际版本、出处和健康。需要回退时，用 `options(intent="rollback",deployment=…)` 选择本部署历史中的可恢复版本，重新预览和确认。
 
@@ -96,7 +139,7 @@ DevOps OIApp 在未指定页大小时分别取 4 条目录、6 条候选、5 条
 | 添加节点 | `options(intent="edge_add")` → `preview(ref, changes={edge,address,environment?,transport?,control_port?})` | 不关联环境时只登记节点。初次为待安装。操作员在受控机器执行短时命令。回调确认身份，双方观测通过后线路才就绪 |
 | 关联环境或切换线路 | `options(intent="line_bind")` → `preview(ref,changes={edge,environment,transport?,control_port?})` | 省略方式时保留现有选择，新建采用站点默认值。按[线路契约](ingress.md#transport)检查端口和影响路由。没有关联路由的线路可用 `line_unbind` 解除 |
 | 登记根域 | `zone_add` 的 changes 含 zone、可选 provider、edges、wildcard。单条解析用 `record_set`，传 zone、name 和 edges | 核对记录和实际 A 解析。外部维护仅记录期望和观察，不改服务商 |
-| 登记应用 | 已授权来源用 `register`，无需传入 application。新 GitHub 来源用 `github_register`，changes 含 repository、可选 application 与 port。更新显示名与描述用 `app_edit` | 可以仅登记，无部署和 Release |
+| 登记应用 | 已授权来源用 `register`，无需传入 application。新 GitHub 来源用 `github_register`，更新显示名、描述或[构建设置](#github)用 `app_edit` | 可以仅登记，无部署和 Release |
 | 首发、更新与复用 | `options(intent="launch",application=...,environment=...)` → `preview(ref)`。更新选 update，已有制品选 reuse | 发布操作成功，部署实际 Release、健康一致。可选传入 domain 在同一计划开放入口 |
 | 控制一条入口 | `options(intent="route_set",deployment=...)` → `preview(ref,changes={protocol,port,domain,endpoint?,path?,policy?,cert?,weights?})`。裸 IP 将 domain 换成 edge。更新需指定原 route。移除用 `route_remove` | `inspect(view="network",deployment=...)` 及外部客户端请求。状态就绪与实际从公网访问分开记录 |
 | 诊断 | `diagnose(view="traffic",route=...)` 可选 since 毫秒字符串、limit。`inspect(view="replicas",deployment=...)` | 日志与连接来自异步上报。单副本只列可执行操作。`replica` 的 changes 包括 replica、intent，取值可为 drain、resume 或 restart |
