@@ -23,7 +23,7 @@ async function mockSite(page, scenario, choice) {
   const calls = [], errors = [];
   const actions = ['publish', 'build', 'deploy', 'get_operation', 'save_project', 'change_runtime', 'preflight', 'status'];
   const ready = {state: 'ready', approval: 'approved', expires_in_seconds: 300};
-  let published = false;
+  let published = false, registeredOnly = false;
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', async route => {
     const request = route.request();
@@ -46,7 +46,7 @@ async function mockSite(page, scenario, choice) {
         ...deployments,
       ];
       const sources = [
-        {source, official: service, project, registered: published || !registration, current: revision, revisions: [revision], can_launch: !restricted},
+        {source, official: service, project, registered: published || registeredOnly || !registration, current: revision, revisions: [revision], can_launch: !restricted},
         {source: 'agent', official: 'ra', project: ra.project, registered: true, current: 'v1', revisions: ['v1'], can_launch: true},
         {source: 'store', official: 'redis', project: redis.project, registered: true, current: '7', revisions: ['7'], can_launch: true},
       ];
@@ -57,7 +57,7 @@ async function mockSite(page, scenario, choice) {
         {id: 'db', official: 'postgres', environment, name: '业务数据库'},
       ] : [];
       if (linked) items.push({kind: 'environment', environment: 'other'});
-      if (!registration && !published) items.push({kind: 'project', project});
+      if ((!registration || registeredOnly) && !published) items.push({kind: 'project', project});
       const slots = published ? [] : [slot];
       if (service !== 'postgres') slots.unshift({...slot, name: 'spare'});
       return reply({items, choices: {links, actions, intents: restricted ? [] : ['start'], sources, slots}});
@@ -65,8 +65,20 @@ async function mockSite(page, scenario, choice) {
     if (action === 'status') {
       const dep = [ra, redis, deployed].find(d => d.deployment === input.target.deployment);
       if (dep) return reply(dep);
+      if (registeredOnly && input.target.project === project) return reply({project, source});
     }
     calls.push({action, input});
+    if (scenario === 'register') {
+      if (action === 'options') return reply({items: [
+        {intent:'register', application:project, source:'other', ref:'avoid', title:'不同来源'},
+        {intent:'register', application:project, source, ref:'only', title:'登记模板'},
+      ]});
+      if (action === 'preview') return reply({...ready, plan_ref:'reg-only', action:'save_project'});
+      if (action === 'apply') {
+        registeredOnly = true;
+        return reply({status:'succeeded', action:'save_project', project});
+      }
+    }
     if (action === 'official_status') return reply({states: {ops:'running', work:'stopped'}});
     if (action === 'preview_official' && input.name === 'spare') {
       return route.fulfill({status: 409, json: {error: 'official_site_mismatch'}});
@@ -101,7 +113,8 @@ async function run(page, scenario) {
   const {calls, errors} = await mockSite(page, scenario, choice);
   const card = id => page.locator('#taskBody [data-service="' + id + '"]');
   const open = async () => {
-    await page.locator('#tasks').getByText('发现应用', {exact: true}).click();
+    await page.locator('#create').click();
+    await page.locator('#taskBody').getByText('从模板选择', {exact: true}).click();
     await page.locator('#picker').waitFor();
     await card(service).waitFor();
   };
@@ -118,7 +131,21 @@ async function run(page, scenario) {
   const confirm = page.locator('#editor #confirm:enabled');
   await page.goto(origin);
   await open();
-  if (launches[scenario]) {
+  if (scenario === 'register') {
+    await card(service).getByRole('button',{name:'仅登记 '+choice.project}).click();
+    await page.locator('#fields').getByText('登记模板').waitFor();
+    assert.doesNotMatch(await page.locator('#fields').innerText(),/不同来源/);
+    await page.locator('#preview').click();
+    await confirm.click();
+    await page.locator('#title').getByText(choice.project,{exact:true}).waitFor();
+    await page.locator('#create').getByText('首次发布').waitFor();
+    assert.equal(await page.locator('#list .runtime-name').count(),0);
+    assert.deepEqual(calls, [
+      {action:'options', input:{intent:'register', application:choice.project, limit:30}},
+      {action:'preview', input:{ref:'only'}},
+      {action:'apply', input:{plan_ref:'reg-only', confirm:true}},
+    ]);
+  } else if (launches[scenario]) {
     await fits('#picker');
     await fits('#taskBody');
     const search = page.locator('#taskBody input[type=search]');

@@ -25,7 +25,7 @@ def _write(path, content):
         staged.unlink(missing_ok=True)
 
 
-def example(home: Path):
+def example(home: Path, *, ingress=False):
     """Install two offline snapshots during initialization. Never launch on registration."""
     from sdk.contract import compact, require
     from sdk.manifest import snapshot
@@ -40,6 +40,9 @@ def example(home: Path):
             page=dict(kind="binary", source="project", build="content.json")),
             units=dict(web=dict(provider="native", artifact="page")),
             maintenance=dict(on_failure="rollback"))
+        if ingress:
+            doc["endpoints"] = dict(web=dict(unit="web", protocol="http", port=8080,
+                                             health="/health", default=True))
         files = {"deployment.yaml": doc, "content.json": dict(version=version, message=message)}
         for name, body in files.items():
             path = folder / name
@@ -113,13 +116,13 @@ strong,a{{color:#5848de}}h1{{font-size:clamp(1.5rem,5vw,2.4rem)}}p{{color:#65658
 
 
 @contextmanager
-def started(home: Path):
-    """Host the private site's example on a fresh loopback port for this manager's life."""
+def started(home: Path, port=0):
+    """On network-enabled sites the approved backend must survive a restart."""
     root = home.resolve() / "hello"
     if not (root / "artifacts").is_dir():
         yield None
         return
-    with ThreadingHTTPServer(("127.0.0.1", 0), _Page) as server:
+    with ThreadingHTTPServer(("127.0.0.1", port), _Page) as server:
         server.root = root
         thread = Thread(target=server.serve_forever, args=(.1,), daemon=True)
         thread.start()

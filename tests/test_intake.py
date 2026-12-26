@@ -63,7 +63,8 @@ class Intake(unittest.TestCase):
         ask = self.fixture.ask
         options = ask("options", dict(intent="connect", environment="team"))
         item, = options["items"]
-        self.assertEqual(item["required"], ["repository", "domain"])
+        self.assertEqual(item["required"], ["repository"])
+        self.assertIn("domain", item["optional"])
         args = dict(ref=item["ref"], repository=self.item["repository"], domain=self.item["domain"])
         draft = ask("preview", args)
         self.assertEqual(draft["application"], "my-site")
@@ -120,6 +121,95 @@ class Intake(unittest.TestCase):
         with closing(self.db.reopen()) as db:
             self.assertEqual(db.site()["environments"]["staging"]["executor"], "b")
             self.assertNotIn("staging", db.base_site()["environments"])
+
+    def test_register_without_slot_then_build_launch_promote_and_connect(self):
+        ask = self.fixture.ask
+        option, = ask("options", dict(intent="github_register"))["items"]
+        plan = ask("preview", dict(ref=option["ref"], changes=dict(repository=self.item["repository"])))
+        self.assertEqual(plan["state"], "ready")
+        self.assertNotIn("environment", plan)
+        self.assertEqual(self.catalog()["projects"], [])
+        approved = dict(plan_ref=plan["plan_ref"], confirm=True)
+        saved = ask("apply", approved)
+        self.assertEqual(saved["status"], "succeeded")
+        self.assertEqual(saved["application"], "my-site")
+        self.assertEqual(ask("apply", approved), saved)
+        receipt = ask("get_operation", dict(plan_ref=plan["plan_ref"]))
+        self.assertEqual(receipt["operation_id"], saved["operation_id"])
+        self.assertNotIn("deployment", receipt)
+        self.assertEqual(self.catalog()["environments"][0]["used"], 0)
+        self.assertFalse(self.db.all("release"))
+        self.build.assert_not_called()
+        self.run.assert_not_called()
+
+        edit, = ask("options", dict(intent="app_edit", application="my-site"))["items"]
+        draft = ask("preview", dict(ref=edit["ref"], changes=dict(
+            display_name="My Site", description="My description")))
+        ask("apply", dict(plan_ref=draft["plan_ref"], confirm=True))
+        commit = self.commit
+        self.commit = "2" * 40
+        build, = ask("options", dict(intent="build", application="my-site"))["items"]
+        build_plan = ask("preview", dict(ref=build["ref"]))
+        ask("apply", dict(plan_ref=build_plan["plan_ref"], confirm=True))
+        drain(self.db)
+        op = ask("get_operation", dict(plan_ref=build_plan["plan_ref"]))
+        self.assertEqual(op["status"], "succeeded")
+        self.assertEqual(self.catalog()["environments"][0]["used"], 0)
+        option, = ask("options", dict(application="my-site", environment="team", intent="launch"))["items"]
+        internal = ask("preview", dict(ref=option["ref"]))
+        self.assertNotIn("domain", internal)
+        self.assertEqual(internal["commit"], commit)
+        ask("apply", dict(plan_ref=internal["plan_ref"], confirm=True))
+        drain(self.db)
+        self.assertEqual(ask("get_operation", dict(plan_ref=internal["plan_ref"]))["status"], "succeeded")
+        self.assertFalse(self.db.get("deployment", internal["deployment"]).get("ingress"))
+        self.fetch.assert_called_once()
+        self.execute(self.preview(project="my-site"))
+        before = self.build.call_count
+        intake.configure(self.db, "operator", self.env)
+        options = ask("options", dict(application="my-site", environment="staging", intent="reuse"))
+        picked, = [row for row in options["items"] if row["release_id"] == op["release_id"]]
+        promote = ask("preview", dict(ref=picked["ref"]))
+        self.assertEqual(promote["commit"], commit)
+        ask("apply", dict(plan_ref=promote["plan_ref"], confirm=True))
+        drain(self.db)
+        self.assertEqual(ask("get_operation", dict(plan_ref=promote["plan_ref"]))["status"], "succeeded")
+        self.assertEqual(self.build.call_count, before)
+        self.assertEqual(self.db.get("deployment", promote["deployment"])["release_id"], op["release_id"])
+        self.assertEqual(self.catalog()["projects"][0]["commit"], self.commit)
+        self.assertEqual(self.db.get("project", "my-site")["display_name"], "My Site")
+        self.assertEqual(self.db.get("project", "my-site")["description"], "My description")
+
+    def test_registration_expiry_reauthorization_and_snapshot(self):
+        operations = self.db.all("operation")
+        changes = dict(repository=self.item["repository"])
+        p = intake.preview_registration(self.db, "operator", changes)
+        approve = dict(plan_ref=p["plan_ref"], confirm=True)
+        with self.assertRaisesRegex(Refusal, "denied"):
+            intake.register(self.db, "readonly", approve)
+        with self.assertRaisesRegex(Refusal, "confirmation_required"):
+            intake.register(self.db, "operator", dict(approve, confirm=False))
+        with patch("manager.intake.now", return_value=p["expires_at"] + 1):
+            with self.assertRaisesRegex(Refusal, "plan_expired"):
+                intake.register(self.db, "operator", approve)
+        for f in self.db.path.glob("github/*/index.html"):
+            f.write_text("changed")
+        with self.assertRaisesRegex(Refusal, "source_changed"):
+            intake.register(self.db, "operator", approve)
+        self.assertNotIn("my-site", self.db.all("project"))
+        self.assertEqual(self.db.all("operation"), operations)
+
+    def test_internal_only_connect_without_network_permissions(self):
+        self.grant["actions"].remove("set_ingress")
+        self.site.pop("network")
+        self.site["github"]["team"].pop("domains")
+        self.site["environments"]["team"].pop("ingress")
+        self.fixture.trial.write()
+        preview = intake.preview(self.db, "operator", dict(repository=self.item["repository"],
+                                                          environment="team"))
+        self.execute(preview)
+        self.assertFalse(self.db.get("deployment", preview["deployment"]).get("ingress"))
+        self.fixture.probe.assert_not_called()
 
     def test_new_environment_capacity_and_admission(self):
         env = intake.configure(self.db, "operator", self.env)

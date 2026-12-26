@@ -4,6 +4,7 @@
 
 | 要解决的问题 | 阅读位置 |
 | --- | --- |
+| 页面与对象如何对应，如何验收从接入到回滚 | [四个入口与应用详情](architecture/console.md) · [跨入口验收](goals/acceptance.md#console) |
 | 怎样部署 DevOps 自己、更新期间如何继续接收请求 | [Compose 启动与自更新](../self-host.md) · [活动版本与执行权](architecture/distributed.md#local) |
 | 多台管理器怎样交接，跨主机如何防止重复执行 | [双副本与执行权](architecture/distributed.md#cluster) · [跨主机目标](architecture/distributed.md#topology) · [故障验收](architecture/distributed.md#tests) |
 | 第一次拿到仓库，如何让 Agent 独立启动并证明能发布 | [本机启动](../running.md#local-start) · [引导边界](architecture/deployment.md#bootstrap) · [首次启动验收](goals/acceptance.md#bootstrap) |
@@ -24,7 +25,7 @@
 
 [应用和环境的两种视图](architecture/deployment.md#views)共享一份状态。[资源装配](reference/runtime.md#assembly)应让 Agent 只给出应用和目标环境就能获得确定方案。授权、容量、依赖健康、持久数据和影响范围有疑问时必须在动手前停下。
 
-**用户说出想改变什么，系统补齐可确定的事实。** 管理台从应用和环境进入。部署承接两者之间的长期运行关系，资源通过提供、分配和绑定进入应用。新会话应能在没有站点手册、示例 ID 或预置任务提示的情况下找到可执行方案，遇到多解只问影响结果的问题。见[八项冷启动验收](goals/acceptance.md#cold)和[发布边界](architecture/deployment.md)。
+**用户说出想改变什么，系统补齐可确定的事实。** 管理台从应用、环境、根域名管理和公网节点管理进入，列表和详情都在右侧。部署承接两者之间的长期运行关系，资源通过提供、分配和绑定进入应用。新会话应能在没有站点手册、示例 ID 或预置任务提示的情况下找到可执行方案，遇到多解只问影响结果的问题。见[八项冷启动验收](goals/acceptance.md#cold)和[发布边界](architecture/deployment.md)。
 
 1. 同一管理台能展示不同应用、多个环境以及独占、共享、外部依赖。操作者可以沿记录查到执行主体、制品、变更原因和恢复点。
 2. 发起者离线不影响主机完成已受理的安全步骤。已结束的发布有明确结果，发布后的故障单独记录。

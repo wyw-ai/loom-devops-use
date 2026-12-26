@@ -79,7 +79,7 @@ class _Proxy(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path not in ("/", "/health"):
+        if self.path not in ("/", "/health", "/edge/runtime.py"):
             return self.send_error(404)
         self.forward()
 
@@ -112,7 +112,7 @@ class _Proxy(BaseHTTPRequestHandler):
                     return self.send_error(400)
                 # Consume the bounded POST before closing an unknown route so
                 # the TCP close cannot reset the client before it reads the 404.
-                if self.command == "POST" and self.path != "/v1/call":
+                if self.command == "POST" and self.path not in ("/v1/call", "/edge/enroll", "/edge/sync"):
                     return self.send_error(404)
                 # Exactly one attempt, including when a POST loses its response.
                 conn.request(self.command, self.path, body, headers)

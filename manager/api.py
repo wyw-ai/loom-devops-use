@@ -182,6 +182,13 @@ def discover(db, site, grant, args):
     rows = []
     tables = {}
     q = args.get("query", "").casefold()
+    entry_by_dep = {}
+    if site.get("edge_control") and grant.has("actions", "status"):
+        from manager import edge_control
+        net = edge_control.desired(db)
+        for rule in net["routes"].values():
+            if edge_control.permits_route(grant, net, rule):
+                entry_by_dep.setdefault(rule["deployment"], []).append(rule)
     for kind in ("project", "environment", "deployment"):
         if args.get("kind", kind) != kind:
             continue
@@ -197,6 +204,7 @@ def discover(db, site, grant, args):
                 "release_id",
                 "state",
                 "revision",
+                "display_name", "description", "replicas",
                 "capabilities",
                 "purpose",
                 "observed_at",
@@ -236,6 +244,11 @@ def discover(db, site, grant, args):
                     edges=sorted({e for r in routes for e in r["edges"]}),
                     tunnels=sorted({t for r in routes for t in r["tunnels"]}),
                 )
+            if kind == "deployment" and key in entry_by_dep:
+                entries = entry_by_dep[key]
+                hosts.update(r["domain"] for r in entries if r["domain"])
+                item.update(domains=sorted(hosts), entry_count=len(entries),
+                            edges=sorted(set(item.get("edges", [])) | {e for r in entries for e in r["edges"]}))
             if (
                 not q
                 or q in str(item).casefold()
@@ -263,6 +276,8 @@ def discover(db, site, grant, args):
                 catalog = intake.choices(db, site, grant)
                 if catalog:
                     result["choices"]["onboarding"] = catalog
+        if site.get("edge_control") or site.get("network"):
+            result.setdefault("choices", {})["network"] = True
         links = link_choices(site, grant)
         if links:
             result.setdefault("choices", {})["links"] = links
@@ -419,6 +434,9 @@ def query(db, site, grant, action, args):
             answer["unit_versions"] = unit_versions
         if answer.get("ingress"):
             answer["routes"] = routing.paths(site, answer)
+        if site.get("edge_control"):
+            from manager import edge_control
+            answer["entry_routes"] = edge_control.inspect(db, site, grant, dict(deployment=key))["routes"]
         answer.pop("versions", None)
         answer["maintenance"] = db.get("monitor", key, False)
         answer["maintenance_error"] = db.get("monitor_error", key, False)

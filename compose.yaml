@@ -5,6 +5,8 @@ x-host: &host
     context: .
     args:
       PYTHON_IMAGE: ${DEVOPS_PYTHON_IMAGE:-python:3.14-slim-bookworm}
+      DEVOPS_BUNDLE_FRPC: "${LOOM_DEVOPS_MANAGER_URL:+1}"
+      DEVOPS_FRPC_SHA256: "${DEVOPS_FRPC_SHA256:-}"
 
 services:
   seed:
@@ -36,6 +38,10 @@ services:
     networks: [database]
   devops:
     <<: *host
+    environment:
+      LOOM_DEVOPS_MANAGER_URL: "${LOOM_DEVOPS_MANAGER_URL:-}"
+      LOOM_DEVOPS_EDGE_PORTS: "${LOOM_DEVOPS_EDGE_PORTS:-}"
+      LOOM_DEVOPS_RESERVED_PORTS: "${LOOM_DEVOPS_RESERVED_PORTS:-}"
     restart: unless-stopped
     init: true
     read_only: true

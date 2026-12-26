@@ -18,6 +18,8 @@
 !web/
 !web/*.py
 !web/app.js
+!web/inventory.js
+!web/fabric.js
 !web/theme.css
 !web/index.html
 !web/symbols.svg
@@ -28,6 +30,8 @@
 !host/wheels/
 !host/wheels/.keep
 !host/wheels/*.whl
+!host/wheels/frpc
+!host/wheels/frpc.LICENSE
 **/__pycache__/
 **/*.pyc
 **/*.token

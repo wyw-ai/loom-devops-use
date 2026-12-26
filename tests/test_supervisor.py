@@ -130,6 +130,15 @@ class Supervision(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_edge_download_and_callbacks_share_the_stable_ingress(self):
+        self.assertEqual(self.fetch("/edge/runtime.py")[0], 200)
+        for path in ("/edge/enroll", "/edge/sync"):
+            status, _, item = self.fetch(path, "{}", {"Authorization": "Bearer test"})
+            self.assertEqual(status, 200)
+            self.assertEqual(item["headers"]["Authorization"], "Bearer test")
+        self.assertEqual(self.fetch("/edge/upload", "{}")[0], 404)
+        self.assertEqual(self.fetch("/edge/sync")[0], 404)
+
     def test_headers_and_no_replay(self):
         context = {
             "Host": "console.example:9443", "Origin": "https://console.example:9443",

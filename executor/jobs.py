@@ -167,6 +167,8 @@ def run(db, op):
         )
         deployed["versions"][rid] = deployed["bindings"]
         with db.atomic():
+            from manager import edge_control
+            edge_control.commit_entry(db, op, bound)
             remember(db, op, deployed)
         return
     release = db.get("release", old["release_id"])

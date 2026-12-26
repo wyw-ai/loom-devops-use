@@ -14,7 +14,7 @@
   },
   "actions": {
     "options": {
-      "description": "部署、发布、上线、登记来源、切换、构建、更新、重启、回滚先用此工具。按应用或来源、服务名、域名搜候选。环境指站点内的环境，不是 Host。新部署选 launch，复用成品选 reuse，结果含各版本的使用方 used_by，无需逐个查详情。唯一匹配时以返回的 ref 调 preview，多解先确认。仅登记来源没有匹配项时停止，告知需要管理员批准。不要猜位置或 ID。",
+      "description": "应用、发布、域名、FRP 和公网节点变更先用此工具。按应用或来源、服务名、域名搜候选。环境指站点内的环境，不是 Host。新部署选 launch，复用成品选 reuse，结果含各版本的使用方 used_by，无需逐个查详情。唯一匹配时以返回的 ref 调 preview，多解先确认。仅登记来源没有匹配项时停止，告知需要管理员批准。不要猜位置或 ID。",
       "input_schema": {
         "type": "object",
         "required": [],
@@ -47,7 +47,7 @@
           "query": {
             "type": "string",
             "minLength": 1,
-            "description": "一个名称或关键词，可单独传"
+            "description": "应用、环境、来源、部署或域名的名称片段。要做的动作填 intent"
           },
           "area": {
             "type": "string",
@@ -65,7 +65,7 @@
           "intent": {
             "type": "string",
             "minLength": 1,
-            "description": "登记 register，换源 switch_source，公开 GitHub 首发 connect，新部署 launch，更新 update，复用 reuse，回滚 rollback，停机 stop，下线 undeploy。其他任务可按 area 查。"
+            "description": "接入公网节点 edge_add，关联环境 line_bind，根域名 zone_add，解析 record_set，公网路由 route_set。GitHub 仅登记 github_register，授权来源登记 register，换源 switch_source，公开 GitHub 首发 connect，新部署 launch，更新 update，复用 reuse，回滚 rollback，扩容缩容 scale，单副本操作 replica，重启 restart，停机 stop，下线 undeploy。其他任务可按 area 查。"
           }
         },
         "additionalProperties": false
@@ -92,7 +92,7 @@
           "repository": {
             "type": "string",
             "minLength": 1,
-            "description": "仅 connect，公开 GitHub HTTPS 仓库 URL"
+            "description": "connect，公开 GitHub HTTPS 仓库 URL"
           },
           "application": {
             "type": "string",
@@ -120,7 +120,8 @@
           },
           "replicas": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 1,
+            "description": "scale 使用 preview(ref,replicas=目标总数)，不要传 changes"
           },
           "ingress": {
             "type": "array",
@@ -173,7 +174,7 @@
           },
           "changes": {
             "type": "object",
-            "description": "维护策略变更"
+            "description": "候选注明 parameter=changes 时，把业务字段按原名放入此对象，也用于维护策略"
           }
         },
         "additionalProperties": false
@@ -219,11 +220,19 @@
       }
     },
     "inspect": {
-      "description": "查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索或从三个引用中指定一个。查部署更新可传 updates=true。要部署或更改请先用 options。",
+      "description": "查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索。查单项时仅传 application、environment 或 deployment 之一，省略 view。查部署更新可传 updates=true。查公网节点、域名、FRP、路由及是否接入用 view=network，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。",
       "input_schema": {
         "type": "object",
         "required": [],
         "properties": {
+          "view": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "network",
+              "replicas"
+            ]
+          },
           "application": {
             "type": "string",
             "minLength": 1,
@@ -310,7 +319,7 @@
       }
     },
     "diagnose": {
-      "description": "按操作或部署查询失败原因、耗时和获准的日志。",
+      "description": "用 operation_id 或 deployment 查失败原因、耗时和日志。查路由连接与日志传 view=traffic 和 route，副本日志传 view=replica_logs、deployment 和 replica。",
       "input_schema": {
         "type": "object",
         "required": [],
@@ -325,6 +334,16 @@
           },
           "since": {
             "type": "string",
+            "minLength": 1,
+            "description": "起始时间，Unix 毫秒的十进制字符串"
+          },
+          "route": {
+            "type": "string",
+            "minLength": 1,
+            "description": "traffic 对应的 route"
+          },
+          "replica": {
+            "type": "string",
             "minLength": 1
           },
           "view": {
@@ -333,7 +352,9 @@
             "enum": [
               "summary",
               "logs",
-              "metrics"
+              "metrics",
+              "traffic",
+              "replica_logs"
             ]
           },
           "limit": {

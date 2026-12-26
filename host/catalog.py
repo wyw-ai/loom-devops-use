@@ -1,6 +1,7 @@
 """Register approved manager packages as immutable native DevOps releases."""
 
 from pathlib import Path
+import os
 import sys
 
 from host.adapter import verify_package
@@ -8,18 +9,30 @@ from manager.interaction import interact
 from manager.plan import deployment_ref
 from sdk.contract import compact, label, loads, require
 from sdk.manifest import inside, snapshot
-from start import lock, save
+from start import edge_grant, edge_profile, lock, save
 
 DEPLOYMENT = deployment_ref("local", "manager")
 
 
-def _grant(actor):
+def _grant(actor, *, network=False):
     changes = "save_project build publish deploy rollback".split()
     reads = "discover status history get_operation diagnose preflight healthcheck check_updates".split()
-    return dict(token_env="LOOM_DEVOPS_LOCAL_" + ("CONSOLE" if actor == "operator" else "AGENT"),
-                actions=reads + changes, approvals=changes, projects=["devops"], sources=["devops"],
-                environments=["local"], deployments=[DEPLOYMENT],
-                audit=["logs", "others"] if actor == "operator" else ["logs"])
+    grant = dict(token_env="LOOM_DEVOPS_LOCAL_" + ("CONSOLE" if actor == "operator" else "AGENT"),
+                 actions=reads + changes, approvals=changes, projects=["devops"], sources=["devops"],
+                 environments=["local"], deployments=[DEPLOYMENT],
+                 audit=["logs", "others"] if actor == "operator" else ["logs"])
+    return edge_grant(grant, operator=actor == "operator") if network else grant
+
+
+def check_network(site, *, runtime=False):
+    # Existing operator-managed policy remains the sole source of authority.
+    requested = edge_profile(compose=True)
+    if requested:
+        require(site.get("edge_control", {}).get("manager_url") == requested["manager_url"],
+                "configuration_changed")
+    if runtime and site.get("edge_control"):
+        frpc = Path(site["edge_control"].get("frp_dir", "/opt/loom/frp")) / "frpc"
+        require(frpc.is_file() and os.access(frpc, os.X_OK), "edge_frpc_required")
 
 
 def _source_tree(home, artifact, project="devops"):
@@ -55,15 +68,24 @@ def install(home: Path, version: str, digest: str):
     builder = dict(argv=argv)
     slot = dict(project="devops", units=dict(manager=dict(provider="native", argv=argv, timeout=75)))
     with lock(home / ".catalog.lock"):
-        site = loads(path.read_text(encoding="utf-8-sig")) if path.exists() else dict(version=1)
+        fresh = not path.exists()
+        site = dict(version=1) if fresh else loads(path.read_text(encoding="utf-8-sig"))
+        if fresh:
+            profile = edge_profile(compose=True)
+            if profile:
+                site["edge_control"] = profile
+        else:
+            check_network(site)
         require(site.get("version") == 1, "invalid_site")
         sources = site.setdefault("sources", {})
         grants = site.setdefault("grants", {})
         slots = site.setdefault("environments", {}).setdefault("local", {}).setdefault("slots", {})
+        site["self_deployment_ref"] = DEPLOYMENT
         if "devops" not in sources:
             # A later import must never restore a revoked grant or a removed slot.
             for actor in ("operator", "agent"):
-                grants.setdefault(actor, _grant(actor))
+                if fresh:
+                    grants[actor] = _grant(actor, network=bool(site.get("edge_control")))
             slots.setdefault("manager", slot)
             sources["devops"] = dict(project="devops", builder=builder, revisions={})
         for actor, existing in grants.items():
@@ -71,9 +93,9 @@ def install(home: Path, version: str, digest: str):
                 require(not {"*", "devops"}.intersection(existing.get("projects", [])),
                         "self_grant_conflict")
                 continue
-            policy = _grant(actor)
+            policy = _grant(actor, network=bool(site.get("edge_control")))
             require(existing.get("token_env") == policy["token_env"]
-                    and all(set(existing.get(k, [])) <= set(v) for k, v in policy.items()
+                    and all("*" in v or set(existing.get(k, [])) <= set(v) for k, v in policy.items()
                             if k != "token_env"), "self_grant_conflict")
         require(slots.get("manager") == slot, "self_slot_conflict")
         source = sources["devops"]

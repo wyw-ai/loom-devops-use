@@ -194,6 +194,16 @@ class Store:
                 # Delivered on commit, never sent for a rolled-back plan.
                 self.db.execute("SELECT pg_notify(%s, %s)", (self.wake_channel, "queued"))
 
+    def forget_edge(self, key):
+        # No token, seed, outstanding invitation or former observations may
+        # survive re-enrollment. Operation receipts are kept separately.
+        require(self.in_transaction, "transaction_required")
+        self.db.execute(
+            "DELETE FROM loom_devops.documents WHERE site_id=%s AND id=%s "
+            "AND kind IN ('edge_identity','edge_invite','edge_report')",
+            (self.site_id, key),
+        )
+
     def base_site(self):
         site = loads((self.path / "site.json").read_text(encoding="utf-8-sig"))
         require(site.get("version") == 1, "invalid_site")

@@ -48,7 +48,7 @@ async function run(page) {
   async function resourceList(kind) {
     await navigation();
     await el('menu').locator(kind === 'project' ? '[data-page="project"]' : '[data-page="environment"]').click();
-    if(kind==='environment')await el('environmentTabs').locator('[data-page="environment"]').click();
+    if(kind==='deployment')await el('list').locator('.environment-name').filter({hasText:'team'}).click();
     await el('search').locator('input').waitFor();
   }
   async function select(name) {
@@ -79,12 +79,15 @@ async function run(page) {
     }
     assert.deepEqual(data.items.map(x => x.kind), ['project', 'environment', 'deployment']);
     assert.equal(data.items[1].environment, 'team');
-    await el('list').getByText('primary').waitFor();
+    await el('list').locator('.app-name').waitFor();
     assert.equal(await el('list').locator('.app-name').count(), 1);
-    assert.equal(await el('list').locator('.runtime-name').count(), 1);
+    assert.equal(await el('list').locator('.runtime-name').count(), 0);
+    await el('list').locator('.app-name').click();
+    await el('list').getByText('primary').waitFor();
     assert.doesNotMatch(await el('list').innerText(), /other/);
     if (actor === 'operator') {
-      await el('tasks').getByText('新建部署').click();
+      await el('sections').locator('[data-section=locations]').click();
+      await el('create').click();
       await el('fields').locator('.guidance').waitFor();
       assert.ok(await el('preview').isDisabled());
       await el('fields').getByText('更新部署').click();
@@ -92,14 +95,13 @@ async function run(page) {
       await el('fields').locator('[name=revision]').waitFor();
       assert.equal(await el('fields').locator('[name=revision]').inputValue(),'two');
       await closeDialog('editor');
-      await closeDialog('drawer');
-      await navigation();
-      await el('how').click();
-      await el('taskBody').getByText(/例如应用 demo/).waitFor();
+      if(await el('drawer').isVisible())await closeDialog('drawer');
+      await el('guide').click();
+      await el('taskBody').getByText(/应用/).first().waitFor();
       await closeDialog('picker');
     }
     await resourceList('project');
-    await el('list').getByText('demo').waitFor();
+    await el('list').locator('.app-name').filter({hasText:'demo'}).waitFor();
     assert.doesNotMatch(await el('list').innerText(), /other/);
     await resourceList('environment');
     await el('list').getByText('team',{exact:true}).waitFor();
@@ -141,8 +143,8 @@ async function run(page) {
   if(process.argv[2]==='resources'){
     await password.fill(credentials.operator);
     await action('discover',()=>password.press('Enter'));
-    await el('list').getByText('reports',{exact:true}).click();
-    await el('change').click();
+    await el('list').locator('.app-name').filter({hasText:'reports'}).click();
+    await el('create').click();
     await el('fields').locator('[name=candidate]:checked').waitFor();
     const plan=await preview();
     assert.equal(plan.state,'ready');
@@ -160,6 +162,8 @@ async function run(page) {
     assert.doesNotMatch(await el('result').textContent(),/portal-adapter-private|credential_file/);
     await closeDialog('drawer');
     await resourceList('environment');
+    await el('list').locator('.environment-name').filter({hasText:'team'}).click();
+    await el('sections').locator('[data-section=resources]').click();
     const provider=el('list').locator('.provider');
     await provider.getByText('reports / reports-web').waitFor();
     assert.match(await provider.innerText(),/已用 1 \/ 2/);
@@ -215,11 +219,11 @@ async function run(page) {
   await closeDialog('editor');
   await closeDialog('drawer');
   await resourceList('environment');
-  await select('team');
-  await shown('environment', 'team');
+  await el('list').locator('.environment-name').filter({hasText:'team'}).click();
+  await action('status',()=>el('sections').locator('[data-section=resources]').click());
   assert.ok(await el('confirm').isDisabled());
-  assert.ok(await el('health').isDisabled());
-  await closeDialog('drawer');
+  assert.equal(await el('title').innerText(),'team');
+  assert.ok(await el('drawer').isHidden());
   await resourceList('deployment');
   await select('primary');
   await shown('version', 'one');

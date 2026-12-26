@@ -9,32 +9,52 @@
 | options | query?, application?, environment?, deployment?, area?, intent?, limit?, cursor? | 按授权查找当前可选变更。可搜应用、来源、部署名、域名。无结果要读 hint，结果有歧义时只问缺少的选择 |
 | preview | ref，另按候选提供业务选项 | 原引用确定来源与位置、版本与必要修订。状态为 ready、blocked 或 no_change。预检不修改运行状态 |
 | apply | plan_ref, confirm=true | 批准且意图明确时提交原计划，返回同一操作。批准缺失、只要求预览时不得提交 |
-| get_operation | operation_id 或 plan_ref | 查询完成状态，断线时优先查原计划。拿到操作号不能报告上线成功。deployed=false 时等待制品批准，之后按 release_id 复用 |
-| inspect | 无参数列目录，application、environment、deployment 三选一查详情，或用 query 查找对象 | 查看状态及部署健康、入口与版本。明确需查更新时对部署请求 updates |
+| get_operation | operation_id 或 plan_ref | 查询完成状态，断线时优先查原计划。拿到操作号不能报告上线成功。单独登记成功只改变来源。deployed=false 且返回待批准制品时才等待批准并按 release_id 复用 |
+| inspect | 无参数列目录，application、environment、deployment 三选一查详情，或用 query 查找对象。view=network 查看网络，view=replicas 加 deployment 查看副本 | 查看状态及部署健康、入口与版本。明确需查更新时对部署请求 updates |
 | history | application、environment、deployment 三选一，kind?, ref?, limit?, cursor? | 有权查看的版本、操作、备份、故障 |
-| diagnose | deployment 或 operation_id，view?, since?, limit?, cursor? | 排查失败原因。日志另授权 |
+| diagnose | deployment 或 operation_id，view?, since?, limit?, cursor?。traffic 传 route，replica_logs 传 deployment 和 replica | 排查失败原因。日志另授权 |
 | healthcheck | deployment, incident? | 按已登记的探针执行真实检查，返回操作号 |
 
 ### 选择规则
 
 | area | 可继续查询的 intent |
 | --- | --- |
-| application | register、switch_source、connect、remove |
+| application | github_register、app_edit、register、switch_source、connect、remove |
 | version | build、launch、update、reuse、rollback |
-| runtime | start、stop、restart、scale、undeploy |
+| runtime | replica、start、stop、restart、scale、undeploy |
 | resource | launch、update、reuse、undeploy 中的依赖变更 |
-| network | ingress |
+| network | edge_add、line_bind、zone_add、record_set、route_set、route_remove、line_unbind、edge_reset、edge_remove、record_remove、zone_remove、ingress |
 | maintenance | policy、backup、restore、prune |
 
-类别说明可用词汇。带意图的候选按实际授权和对象筛选，标注只读、所需字段和当前版本。空闲位置与当前部署不得互换。复用版本时先看 `used_by`，需要查证时用 `inspect` 的 `release_id`。在同一位点切版本需继续持有原分配。授权不完整或配置漂移时停止。
+类别说明可用词汇。带意图的候选按实际授权和对象筛选，标注只读、所需字段和当前版本。空闲位置与当前部署不得互换。复用版本时先看 `used_by`，需要查证时用 `history(kind="release",application=...,ref=...)`。在同一位点切版本需继续持有原分配。授权不完整或配置漂移时停止。
 
 变更入口按意图逐级发现。可先用 options(area=…) 查看该类意图，再按 intent 取当前目标的候选、必要字段和默认值。已知任务可以直接查 intent。应用来源、版本、运行、资源、网络、维护由管理器按权限解释。相同的确认与追踪协议覆盖所有变更。inspect(environment=…) 返回可见供给和反向使用关系。preview 的 assembly 解释分配、复用及解除。调用者只选择候选 ref，不能提交凭据、分配 ID 或管理端路径。若返回 binding_required，补充形如 `bindings: {"db":{"mode":"shared","ref":"res-…"}}` 的选择。若有 supply_options，需要单独确认额外部署。`next=stop` 时向用户说明缺项。
 
-- 登记获准来源用 register，修改默认来源用 switch_source。同一来源标记 same_source，仅用于明确更改清单。source 是站点引用。首次从公开仓库部署用 options(intent=connect) 选有授权的环境，再用 preview(ref,repository,domain,application?,port?)，确认后 apply，接管已在运行的服务先由站点管理员核对归属和制品记录。
+- 登记获准来源用 register，修改默认来源用 switch_source。同一来源标记 same_source，仅用于明确更改清单。source 是站点引用。首次从公开仓库部署用 options(intent=connect) 选有授权的环境，再用 preview(ref,repository,domain?,application?,port?)，确认后 apply，接管已在运行的服务先由站点管理员核对归属和制品记录。
 - build 只构建。launch 选择空位，未登记应用按给定来源和站点权限合并登记。update 仅更新现有部署。reuse 选已有成品，rollback 在目标自己的历史中选择。预览里可提供 revision、manifest、bindings、domain 或 ingress，按操作校验，省略清单的换源保留原清单。
 - start、stop、restart、scale 对部署生效。ingress、policy、backup、restore、prune、undeploy、remove 依次用于入口、维护、备份、恢复、清理、下线、移除应用登记。高级操作按 intent 展开，按 required 返回需要用户决定的字段。
 - 引用由站点依据调用主体、对象和事实生成，不能替代授权。查询不占资源。返回 cursor 时须继续核对后续候选。只有完整结果才可断言唯一。仅登记且没有获准来源时返回 no_match 与 stop。预检重新解析，变更前再次核权、核对计划指纹及执行归属。候选失效时重新查询，禁止把过期目标替换成另一个候选。
 - 同一应用可能同时有空位置和运行中的部署。收到“新开一套”只看空位，收到“更新”只看已有部署。不得用第一条、相似名称或一个看起来合理的新位置消除歧义。
+
+## 从公网节点到回滚
+
+业务意图通过 `options` 枚举。`query` 匹配对象名，动作名填 `intent`。返回 `parameter=changes` 时才将表中的业务参数放入 `changes`。部署和版本候选已包含全部位置标识，不能把整个候选复制给 `preview`。表中写入步骤都包含预览、审批、确认和读取操作结果。
+
+| 目的 | 对应调用 | 完成依据 |
+| --- | --- | --- |
+| 查网络 | `inspect(view="network")`，可按环境、应用、部署或关键词筛选 | 有权查看的节点、线路、解析、路由及状态。空环境可能暂无关联，查看全站时去掉筛选 |
+| 添加节点 | `options(intent="edge_add")` → `preview(ref, changes={edge,address,environment?,control_port?})` | 初次为待安装。操作员在受控机器执行短时命令。回调确认身份，双方观测通过后线路才就绪 |
+| 关联环境 | `line_bind` 的 changes 含 edge、environment | 业务 FRP 独立于 SSH。没有关联路由的线路可用 `line_unbind` 解除 |
+| 登记根域 | `zone_add` 的 changes 含 zone、可选 provider、edges、wildcard。单条解析用 `record_set`，传 zone、name 和 edges | 核对记录和实际 A 解析。外部维护仅记录期望和观察，不改服务商 |
+| 登记应用 | 已授权来源用 `register`，无需传入 application。新 GitHub 来源用 `github_register`，changes 含 repository、可选 application 与 port。更新显示名与描述用 `app_edit` | 可以仅登记，无部署和 Release |
+| 首发、更新与复用 | `options(intent="launch",application=...,environment=...)` → `preview(ref)`。更新选 update，已有制品选 reuse | 发布操作成功，部署实际 Release、健康一致。可选传入 domain 在同一计划开放入口 |
+| 控制一条入口 | `options(intent="route_set",deployment=...)` → `preview(ref,changes={protocol,port,domain,endpoint?,path?,policy?,cert?,weights?})`。裸 IP 将 domain 换成 edge。更新需指定原 route。移除用 `route_remove` | `inspect(view="network",deployment=...)` 及外部客户端请求。状态就绪与实际从公网访问分开记录 |
+| 诊断 | `diagnose(view="traffic",route=...)` 可选 since 毫秒字符串、limit。`inspect(view="replicas",deployment=...)` | 日志与连接来自异步上报。单副本只列可执行操作。`replica` 的 changes 包括 replica、intent，取值可为 drain、resume 或 restart |
+| 扩缩和回滚 | `options(intent="scale",deployment=...)` → `preview(ref,replicas=3)`。`rollback` 选择已有可恢复版本，只传 `preview(ref)` | 已执行的实际副本、入口后端分布、回滚前后的制品摘要与数据绑定。固定权重不匹配时必须先重审流量策略 |
+| 解除绑定 | `edge_reset` 需要额外的签发权限，撤销本机身份、停止中心回源，保留期望配置。`edge_remove` 要求无绑定及引用。`record_remove` 只解除没有路由引用的外部解析，`zone_remove` 只移除空区 | 旧身份不能同步，新命令使用独立状态目录。已建立的连接按实际网络和节点状态收尾，不声称远端已卸载 |
+
+`edge_installer` 和 `replica_terminal` 是控制台在用户授权下的专用操作，不进入 OI 工具集。前者重新发放短时单用邀请，后者打开站点预设的 HTTPS 网关并记审计。模型、流量日志和操作记录不应持有接入凭据、数据库口令或通道密钥。
+
 
 ## 管理器内部授权和执行参数
 

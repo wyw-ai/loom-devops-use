@@ -108,6 +108,8 @@ def proposal(db, site, grant, action, args, *, project_record=None):
             revision=version,
             manifest=path,
         )
+        if model:
+            record.update({k: model[k] for k in ("display_name", "description") if k in model})
         first = resolve(site, record, source["current"])
         effect["source_digest"] = first["digest"]
         effect.update(
@@ -274,7 +276,8 @@ def proposal(db, site, grant, action, args, *, project_record=None):
                         0 < args["replicas"] <= slot.get("max_replicas", 0)
                         and slot.get("units")
                         and all(
-                            v["provider"] == "native"
+                            (v["provider"] == "native" and ("members" not in v
+                                                            or len(v["members"]) >= args["replicas"]))
                             or (
                                 v["provider"] == "docker"
                                 and len(v.get("members", [])) >= args["replicas"]
@@ -316,6 +319,14 @@ def proposal(db, site, grant, action, args, *, project_record=None):
             if action == "prune":
                 effect["candidates"] = obsolete(db, dep)
                 effect["no_change"] = not effect["candidates"]
+        if site.get("edge_control") and existing:
+            from manager import edge_control
+            target_release = candidate if action in ("publish", "deploy", "rollback") else release
+            edge_control.validate_deployment(db, site, dep, target_release, action, args, lock)
+        route_args = args
+        if site.get("edge_control") and action in ("deploy", "publish") and args.get("ingress"):
+            from manager import edge_control
+            route_args = edge_control.plan_entry(db, site, grant, dep, candidate, args, bound, effect)
         routing.propose(
             db,
             site,
@@ -323,7 +334,7 @@ def proposal(db, site, grant, action, args, *, project_record=None):
             dep,
             candidate if action in ("publish", "deploy", "rollback") else release,
             action,
-            args,
+            route_args,
             bound,
             effect,
         )

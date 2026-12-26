@@ -1,13 +1,15 @@
 """Operator-managed GitHub projects, logical environments and site-owned replica pools.
 
-An intake plan never runs a repository command. Confirmation enrolls the exact
-snapshot and submits a normal publish in a single site journal transaction.
+An intake plan never runs a repository command. Registration pins a source
+without reserving capacity. A combined connection can also submit a publish
+in the same site journal transaction.
 """
 import os
 import re
 import shutil
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from manager.ingress import domain, matches
@@ -70,13 +72,13 @@ def materialize(site, data):
             require(name not in envs, "environment_conflict")
             template = envs[base]
             envs[name] = dict(slots={}, ingress=dict(
-                allowed_edges=template["ingress"]["allowed_edges"], projects={}),
+                allowed_edges=template.get("ingress", {}).get("allowed_edges", []), projects={}),
                 offline=template.get("offline", False),
                 taken_over=template.get("taken_over", False))
             # Logical environments share the host's replica pool and executor.
             if "executor" in template:
                 envs[name]["executor"] = template["executor"]
-            for edge in site["network"]["edges"].values():
+            for edge in site.get("network", {}).get("edges", {}).values():
                 if base in edge.get("tunnels", {}):
                     edge["tunnels"][name] = edge["tunnels"][base]
             for grant in operators:
@@ -99,6 +101,7 @@ def materialize(site, data):
         base = allocation["host"]
         pool = pools[base]
         node = pool["slots"][allocation["index"]]
+        env.setdefault("ingress", {"allowed_edges": [], "projects": {}})
         require(digest(node) == allocation["location"], "replica_slot_changed")
         require(name not in env["slots"] and project not in env["ingress"]["projects"],
                 "environment_conflict")
@@ -114,7 +117,7 @@ def materialize(site, data):
             if _enabled(grant, base):
                 _allow(grant, "deployments", allocation["deployment"])
                 for host in allocation["domains"]:
-                    if any(_matches(pattern, host) for pattern in pool["domains"]):
+                    if any(_matches(pattern, host) for pattern in pool.get("domains", [])):
                         _allow(grant, "domains", host)
     return site
 
@@ -133,7 +136,7 @@ def _environments(site, data, grant):
             result[name] = dict(
                 environment=name, base=name == host, host=host, revision=meta.get("revision", 0),
                 purpose=env.get("purpose", ""), capacity=meta.get("capacity", total),
-                paused=meta.get("paused", False), domains=pool["domains"],
+                paused=meta.get("paused", False), domains=pool.get("domains", []),
                 used=sum(r["environment"] == name for r in data["slots"].values()),
                 remaining=total - sum(r["host"] == host for r in data["slots"].values()),
                 dockerfile=pool.get("allow_dockerfile") is True,
@@ -143,7 +146,7 @@ def _environments(site, data, grant):
 
 def choices(db, site, grant):
     if not site.get("github") or not all(grant.has("actions", a) for a in
-            ("save_project", "build", "deploy", "publish", "set_ingress", "get_operation")):
+            ("save_project", "build", "deploy", "publish", "get_operation")):
         return
     data = _catalog(db)
     envs = _environments(site, data, grant)
@@ -151,7 +154,8 @@ def choices(db, site, grant):
         return
     registered = db.all("project")
     projects = [
-        {k: p[k] for k in ("project", "repository", "commit", "kind", "port", "host")}
+        dict({k: p[k] for k in ("project", "repository", "commit", "kind", "port", "host")},
+             hosts=[h for h in sorted(site["github"]) if h in envs and _compatible(site, p, h)])
         for p in data["projects"].values()
         if p["host"] in envs and grant.has("projects", p["project"])
         and not registered.get(p["project"], {}).get("removed")
@@ -201,34 +205,67 @@ def _authorize(site, data, actor, key):
     require(host in site.get("github", {}) and _enabled(grant, host), "denied")
     for action in ("preflight", "status", "get_operation", "build", "deploy"):
         grant.check(action, dict(environment=host))
-    for action in ("save_project", "publish", "set_ingress"):
+    for action in ("save_project", "deploy" if key.get("release_id") else "publish"):
         grant.approved(action, dict(environment=host))
     env = site["environments"][host]
     require(not env.get("offline") and not env.get("taken_over"), "environment_offline")
     require(not data["environments"].get(name, {}).get("paused"), "admissions_paused")
     pool = site["github"][host]
-    require(not key["domain"].startswith("*") and any(
-        _matches(p, key["domain"]) for p in pool["domains"]), "domain_denied")
+    if key.get("domain"):
+        grant.approved("set_ingress", dict(environment=host))
+        require(not key["domain"].startswith("*") and any(
+            _matches(p, key["domain"]) for p in pool.get("domains", [])), "domain_denied")
     return host, pool
 
-def _allocate(db, site, data, actor, key, version):
-    """Apply an allocation to an in-memory catalog, never to site.json."""
-    host, pool = _authorize(site, data, actor, key)
-    project, env, domain_name = key["project"], key["environment"], key["domain"]
-    source, name = "github-" + project, "git-" + project
+
+def _compatible(site, source, host):
+    pool = site["github"][host]
+    if source["kind"] == "dockerfile":
+        return pool.get("allow_dockerfile") is True
+    return site["github"][source["host"]]["static_image"] == pool["static_image"]
+
+
+def _enroll(db, site, data, actor, host, key, version, *, registration=False):
+    """Stage authorization and immutable source metadata independently of placement."""
+    project = key["project"]
+    source = "github-" + project
     model = db.get("project", project, False)
     record = dict(project=project, source=source, revision=1, manifest=version["manifest"])
     previous = data["projects"].get(project)
     if model and model.get("removed") and previous:
         model = None
-    require(not model or (previous and model == record), "project_conflict")
+    if model:
+        require(not registration and previous and model["source"] == source
+                and model["manifest"] == version["manifest"], "project_conflict")
+        record = model  # Display name, description and metadata revision survive publishes.
     if previous:
-        require(previous["repository"].casefold() == key["repository"].casefold()
-                and previous["host"] == host, "project_conflict")
+        require(_enabled(Grant(site, actor), previous["host"]), "denied")
+        require(previous["repository"].casefold() == key["repository"].casefold(),
+                "project_conflict")
+        require(_compatible(site, previous, host), "incompatible_github_pool")
         require(previous["port"] == version["port"], "endpoint_migration_required")
     else:
         require(not any(s["project"] == project for s in site["sources"].values()),
                 "project_conflict")
+    commit = version["commit"]
+    revisions = previous["revisions"] if previous else {}
+    row = dict(path=str(db.path / "github" / version["digest"]), digest=version["digest"])
+    require(revisions.get(commit, row) == row, "source_changed")
+    revisions[commit] = row
+    if not key.get("release_id"):
+        data["projects"][project] = dict(
+            host=previous["host"] if previous else host, project=project, source=source,
+            repository=key["repository"], kind=version["kind"], port=version["port"],
+            commit=commit, revisions=revisions)
+    return record
+
+
+def _allocate(db, site, data, actor, key, version):
+    """Apply an allocation to an in-memory catalog, never to site.json."""
+    host, pool = _authorize(site, data, actor, key)
+    project, env, domain_name = key["project"], key["environment"], key.get("domain")
+    record = _enroll(db, site, data, actor, host, key, version)
+    name = "git-" + project
     ref = deployment_ref(env, name)
     slots = data["slots"]
     allocation = slots.get(ref)
@@ -250,40 +287,35 @@ def _allocate(db, site, data, actor, key, version):
         allocation = slots[ref] = dict(
             environment=env, deployment=ref, name=name, project=project, host=host,
             index=index, location=digest(location), domains=[])
-    require(not any(
-        domain_name in rule.get("domains", ())
-        for e in site["environments"].values()
-        for rule in e.get("ingress", {}).get("projects", {}).values()
-    ), "domain_conflict")
-    require(all(domain_name not in a["domains"] for r, a in slots.items() if r != ref),
-            "domain_conflict")
-    if domain_name not in allocation["domains"]:
-        allocation["domains"].append(domain_name)
-    commit = version["commit"]
-    revisions = previous["revisions"] if previous else {}
-    row = dict(path=str(db.path / "github" / version["digest"]), digest=version["digest"])
-    require(revisions.get(commit, row) == row, "source_changed")
-    revisions[commit] = row
-    data["projects"][project] = dict(
-        host=host, project=project, source=source, repository=key["repository"],
-        kind=version["kind"], port=version["port"], commit=commit, revisions=revisions)
+    if domain_name:
+        require(not any(
+            domain_name in rule.get("domains", ())
+            for e in site["environments"].values()
+            for rule in e.get("ingress", {}).get("projects", {}).values()
+        ), "domain_conflict")
+        require(all(domain_name not in a["domains"] for r, a in slots.items() if r != ref),
+                "domain_conflict")
+        if domain_name not in allocation["domains"]:
+            allocation["domains"].append(domain_name)
     expanded = materialize(site, data)
     grant = Grant(expanded, actor)
     grant.approved("save_project", record)
     dep = db.get("deployment", ref, False)
     updating = bool(dep and dep["state"] != "removed")
     require(not updating or dep["project"] == project, "project_conflict")
-    args = dict(revision=commit)
+    reuse = key.get("release_id")
+    action = "deploy" if reuse else "publish"
+    args = dict(release_id=reuse) if reuse else dict(revision=version["commit"])
     if updating:
         args["deployment"] = ref
     else:
         args.update(project=project, environment=env, name=name)
-    if not updating or not any(r["domain"] == domain_name and r["path"] == "/"
-                               and not r.get("deny") for r in dep.get("ingress", [])):
+    if domain_name and (not updating or not any(r["domain"] == domain_name and r["path"] == "/"
+                                              and not r.get("deny") for r in dep.get("ingress", []))):
         args["ingress"] = [dict(domain=domain_name)]
-    check("publish", args, preflight=True)
-    plan = proposal(db, expanded, grant, "publish", args, project_record=record)
-    grant.approved("publish", plan)
+    check(action, args, preflight=True)
+    plan = proposal(db, expanded, grant, action, args, project_record=record)
+    grant.approved(action, plan)
     return expanded, record, plan, updating
 
 
@@ -298,27 +330,19 @@ def _expire(db, root, data):
             shutil.rmtree(item)
 
 
-def preview(db, actor, args):
+@contextmanager
+def _snapshot(db, target, port, pool, policy_hash):
     from providers import github
 
-    fields(args, "repository environment domain", "port project")
-    url = github.canonical(args["repository"])
-    target = dict(repository=url, environment=label(args["environment"]),
-                  project=_id(args["project"]) if "project" in args else _project_id(url),
-                  domain=domain(args["domain"]))
-    if "port" in args:
-        require(type(args["port"]) is int and 0 < args["port"] <= 65535, "invalid_port")
-    with db.atomic():
-        base_site = db.base_site()
-        _, pool = _authorize(base_site, _catalog(db), actor, target)
-        policy_hash = digest(base_site)
+    if port is not None:
+        require(type(port) is int and 0 < port <= 65535, "invalid_port")
     cache = db.path / "github"
     cache.mkdir(mode=0o700, exist_ok=True)
     # No database transaction or writer lock during remote I/O.
     with tempfile.TemporaryDirectory(dir=cache) as folder:
         root = Path(folder) / "source"
-        commit = github.fetch(url, root)
-        version = github.prepare(root, target["project"], port=args.get("port"),
+        commit = github.fetch(target["repository"], root)
+        version = github.prepare(root, target["project"], port=port,
                                  static_image=pool["static_image"],
                                  allow_dockerfile=pool.get("allow_dockerfile", False))
         version.update(commit=commit)
@@ -332,15 +356,149 @@ def preview(db, actor, args):
                 root.rename(dest)
             require(dest.is_dir() and not dest.is_symlink(), "source_changed")
             os.utime(dest, None)
-            _, _, plan, updating = _allocate(db, site, data, actor, target, version)
-            plan_ref, expires = new("git"), now() + 300000
-            db.put("github_preview", plan_ref, dict(
-                actor=actor, target=target, version=version, expires_at=expires,
-                fingerprint=plan["effect"]["fingerprint"], policy_hash=policy_hash))
-            return dict(**target, plan_ref=plan_ref, expires_at=expires, expires_in_seconds=300,
-                        deployment=plan["deployment"], name=plan["bound"]["deployed"]["name"],
-                        commit=commit, kind=version["kind"], port=version["port"],
-                        updating=updating)
+            yield site, data, version
+
+
+def _registration_pool(site, actor):
+    """Select a source policy, not a runtime slot. Offline or full pools can register."""
+    grant = Grant(site, actor)
+    hosts = [h for h in site.get("github", {}) if _enabled(grant, h)]
+    require(hosts, "denied")
+    selected = site.get("github_registration", {}).get("host")
+    if selected is None:
+        require(len(hosts) == 1, "github_source_policy_required")
+        selected = hosts[0]
+    require(selected in hosts, "denied")
+    grant.approved("save_project", {})
+    for a in ("preflight", "get_operation", "status"):
+        grant.check(a, {})
+    return selected
+
+
+def _registration(db, site, data, actor, target, version):
+    from providers.runtime import resolve
+
+    host = _registration_pool(site, actor)
+    record = _enroll(db, site, data, actor, host, target, version, registration=True)
+    expanded = materialize(site, data)
+    grant = Grant(expanded, actor)
+    grant.approved("save_project", record)
+    require(grant.has("sources", record["source"]), "source_denied")
+    resolve(expanded, record, version["commit"])
+    return record
+
+
+def preview_registration(db, actor, changes):
+    from providers import github
+
+    fields(changes, "repository", "application port")
+    repo = github.canonical(changes["repository"])
+    app = _id(changes["application"]) if "application" in changes else _project_id(repo)
+    target = dict(repository=repo, project=app)
+    with db.atomic():
+        base = db.base_site()
+        host = _registration_pool(base, actor)
+        policy_hash = digest(base)
+    with _snapshot(db, target, changes.get("port"), base["github"][host], policy_hash) as parts:
+        site, data, version = parts
+        record = _registration(db, site, data, actor, target, version)
+        ref, expires = new("reg"), now() + 300000
+        db.put("github_preview", ref, dict(actor=actor, target=target, version=version,
+                                          expires_at=expires, policy_hash=policy_hash))
+        return dict(plan_ref=ref, expires_at=expires, expires_in_seconds=300,
+                    state="ready", approval="approved", next="apply", intent="github_register",
+                    application=app, source=record["source"], repository=repo, kind=version["kind"],
+                    commit=version["commit"], port=version["port"], deployed=False)
+
+
+def register(db, actor, args):
+    """Publish the registration and completed operation in the same transaction."""
+    from manager.api import operation
+
+    check("save_project", args)
+    ref = args["plan_ref"]
+    require(ref.startswith("reg-"), "invalid_plan")
+    with db.atomic():
+        saved = db.get("github_preview", ref)
+        require(saved["actor"] == actor, "denied")
+        grant = Grant(db.site(), actor)
+        grant.check("get_operation", {})
+        if db.get("plan", ref, False):
+            return operation(db, grant, dict(plan_ref=ref))
+        require(saved["expires_at"] >= now(), "plan_expired")
+        site, data = db.base_site(), _catalog(db)
+        require(saved["policy_hash"] == digest(site), "stale_plan")
+        require(not db.pending(), "busy")
+        record = _registration(db, site, data, actor, saved["target"], saved["version"])
+        project = record["project"]
+        db.put("catalog", "github", data)
+        db.put("project", project, record)
+        op = dict(operation_id=new("op"), plan_ref=ref, actor=actor, action="github_register",
+                  project=project, source=record["source"], commit=saved["version"]["commit"],
+                  status="succeeded", steps=[], created=now(), finished=now(), deployed=False)
+        db.put("plan", ref, dict(op, args={}, bound={}, expires_at=saved["expires_at"]))
+        db.put("operation", op["operation_id"], op)
+        return op
+
+
+def _preview(db, site, data, actor, target, version, policy_hash):
+    _, _, plan, updating = _allocate(db, site, data, actor, target, version)
+    plan_ref, expires = new("git"), now() + 300000
+    db.put("github_preview", plan_ref, dict(
+        actor=actor, target=target, version=version, expires_at=expires,
+        fingerprint=plan["effect"]["fingerprint"], policy_hash=policy_hash))
+    return dict(**target, plan_ref=plan_ref, expires_at=expires, expires_in_seconds=300,
+                deployment=plan["deployment"], name=plan["bound"]["deployed"]["name"],
+                commit=version["commit"], kind=version["kind"], port=version["port"],
+                updating=updating, entry_routes=plan["effect"].get("entry_routes", []))
+
+
+def preview(db, actor, args):
+    """Connect a remote source, launch a pinned snapshot, or promote an existing Release."""
+    from providers import github
+
+    fields(args, "environment", "repository project port domain release_id")
+    target = dict(environment=label(args["environment"]))
+    if "domain" in args:
+        target["domain"] = domain(args["domain"])
+    if "project" in args:
+        target["project"] = _id(args["project"])
+    if "repository" in args:
+        require("release_id" not in args, "invalid_fields")
+        target["repository"] = github.canonical(args["repository"])
+        if "project" not in target:
+            target["project"] = _project_id(target["repository"])
+    else:
+        require("project" in target and "port" not in args, "invalid_fields")
+    if "release_id" in args:
+        target["release_id"] = label(args["release_id"])
+    with db.atomic():
+        base, data = db.base_site(), _catalog(db)
+        _, pool = _authorize(base, data, actor, target)
+        policy_hash = digest(base)
+        if "repository" not in target:
+            app = target["project"]
+            source = data["projects"].get(app)
+            grant = Grant(db.site(), actor)
+            require(source and grant.has("projects", app) and grant.has("sources", source["source"]),
+                    "not_found")
+            record = db.get("project", app)
+            require(not record.get("removed"), "not_found")
+            commit = source["commit"]
+            if "release_id" in target:
+                release = db.get("release", target["release_id"])
+                require(release["project"] == app and release["source"] == source["source"]
+                        and grant.sees(release) and (release.get("actor") in (None, actor)
+                        or grant.has("audit", "others")), "bad_release")
+                commit = release["revision"]
+            require(commit in source["revisions"], "unknown_revision")
+            target["repository"] = source["repository"]
+            version = dict(kind=source["kind"], port=source["port"], manifest=record["manifest"],
+                           digest=source["revisions"][commit]["digest"], commit=commit)
+            return _preview(db, base, data, actor, target, version, policy_hash)
+    with _snapshot(db, target, args.get("port"), pool, policy_hash) as parts:
+        site, data, version = parts
+        return _preview(db, site, data, actor, target, version, policy_hash)
 
 
 def publish(db, actor, args):
@@ -348,6 +506,7 @@ def publish(db, actor, args):
 
     fields(args, "plan_ref")
     ref = label(args["plan_ref"])
+    require(ref.startswith("git-"), "invalid_plan")
     with db.atomic():
         saved = db.get("github_preview", ref)
         require(saved["actor"] == actor, "denied")
@@ -363,7 +522,7 @@ def publish(db, actor, args):
         db.put("catalog", "github", data)
         db.put("project", record["project"], record)
         db.put("plan", ref, dict(plan, plan_ref=ref, expires_at=saved["expires_at"]))
-        return accept(db, expanded, Grant(expanded, actor), "publish", args, None)
+        return accept(db, expanded, Grant(expanded, actor), plan["action"], args, None)
 
 
 def release_unused(db, ref):

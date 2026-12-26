@@ -9,7 +9,7 @@ from pathlib import Path
 import psycopg
 
 from executor.jobs import drain
-from manager import catalog, catalog_launch, intake, routing
+from manager import catalog, catalog_launch, edge_control, intake, routing, units
 from manager.api import call
 from manager.maintenance import tick
 from manager.state import Grant
@@ -39,6 +39,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_GET(self):
+        if self.path == "/edge/runtime.py":
+            return self.send_result(200, edge_control.runtime_source(), "application/octet-stream")
         if self.path == "/health":
             return self.health()
         if self.path == "/":
@@ -78,13 +80,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            require(self.path == "/v1/call", "unknown_endpoint")
+            require(self.path in ("/v1/call", "/edge/enroll", "/edge/sync"), "unknown_endpoint")
             n = int(self.headers.get("Content-Length", "0"))
             require(
                 0 < n <= 262144
                 and self.headers.get_content_type() == "application/json"
             )
             req = loads(self.rfile.read(n))
+            if self.path.startswith("/edge/"):
+                if not self.server.connections.acquire(blocking=False):
+                    return self.send_result(503, dict(error="manager_busy"))
+                try:
+                    with closing(self.server.reopen()) as db:
+                        res = edge_control.callback(db, self.headers, self.path[6:], req)
+                    return self.send_result(200, res)
+                finally:
+                    self.server.connections.release()
             fields(req, "action input", "request_id")
             linked_status = req["action"] == "official_status"
             if not self.server.connections.acquire(blocking=False):
@@ -97,7 +108,11 @@ class Handler(BaseHTTPRequestHandler):
                             db, site, self.headers, req["action"], req["input"])
                         return self.send_result(200, result, cookie=cookie)
                     actor = sessions.authenticate(db, site, self.headers)
-                    if req["action"] in intake.ACTIONS:
+                    if req["action"] == "edge_installer":
+                        result = edge_control.installer(db, db.site(), actor, req["input"])
+                    elif req["action"] == "replica_terminal":
+                        result = units.details(db, actor, req["input"], terminal=True)
+                    elif req["action"] in intake.ACTIONS:
                         result = intake.call(db, actor, req["action"], req["input"])
                     elif req["action"] in catalog_launch.ACTIONS:
                         result = catalog_launch.call(db, actor, req["action"], req["input"])
@@ -156,6 +171,11 @@ def serve(db, port, *, server=None, stopping=None, active=lambda: True, coordina
 
     # Keep one session for the worker. Web requests use at most four others.
     network_enabled = bool(db.base_site().get("network"))
+    connector = None
+    if db.base_site().get("edge_control"):
+        connector = threading.Thread(target=edge_control.run, args=(server,done,active),
+                                     daemon=True, name="return-gateway")
+        connector.start()
     db.close()
 
     def background():
@@ -213,14 +233,13 @@ def serve(db, port, *, server=None, stopping=None, active=lambda: True, coordina
             target=public_probes, daemon=True, name="ingress-observer"
         )
         observer.start()
-    if stopping is None:
-        server.serve_forever()
-        return
-
     # A local launcher owns the database. Stop accepting work and wait for the
     # executor's current transaction before allowing that database to exit.
     server.timeout = 0.25
     try:
+        if stopping is None:
+            server.serve_forever()
+            return
         while not stopping():
             server.handle_request()
     finally:
@@ -228,5 +247,7 @@ def serve(db, port, *, server=None, stopping=None, active=lambda: True, coordina
         server.signal.set()
         server.server_close()
         server.worker.join()
+        if connector:
+            connector.join()
         if network_enabled:
             observer.join()

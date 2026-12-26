@@ -69,6 +69,17 @@ def validate_endpoints(endpoints, units):
     default = False
     for name, item in endpoints.items():
         label(name)
+        if isinstance(item, dict) and item.get("protocol") in ("tcp", "udp"):
+            fields(item, "unit protocol port", "default service")
+            require(label(item["unit"]) in units, "unknown_endpoint_unit")
+            require(type(item["port"]) is int and 1 <= item["port"] <= 65535, "invalid_port")
+            if "service" in item:
+                label(item["service"])
+            require(type(item.get("default", False)) is bool, "invalid_default")
+            if item.get("default"):
+                require(not default, "ambiguous_endpoint")
+                default = True
+            continue
         fields(
             item,
             "unit protocol port health",
@@ -269,6 +280,7 @@ def _route(site, dep, project, endpoints, item, grant, existing=None):
         endpoint = names[0]
     require(label(endpoint) in endpoints, "unknown_endpoint")
     require(endpoint in allowed, "endpoint_denied")
+    require(endpoints[endpoint].get("protocol") not in ("tcp", "udp"), "dedicated_transport_required")
     rules = _zone(site["network"], host)
     access = project.get("default_access")
     for policy in rules:
