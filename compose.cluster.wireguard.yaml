@@ -1,0 +1,36 @@
+# docker compose -f compose.cluster.yaml -f compose.cluster.wireguard.yaml up -d --build --wait
+x-manager-wg: &manager-wg
+  # The stable supervisor runs as UID 10001. The worker limits NET_ADMIN
+  # inheritance to the local ip/wg utilities in this network namespace.
+  user: "0:0"
+  init: false
+  cap_add: [SETUID, SETGID, SETPCAP, NET_ADMIN]
+  environment:
+    LOOM_DEVOPS_MANAGER_URL: "${LOOM_DEVOPS_MANAGER_URL:?Set the public HTTPS manager URL}"
+    LOOM_MANAGER_WIREGUARD: "1"
+  entrypoint:
+    - /usr/bin/setpriv
+    - --reuid=10001
+    - --regid=10001
+    - --clear-groups
+    - --no-new-privs
+    - --bounding-set=-all,+net_admin
+    - --inh-caps=-all,+net_admin
+    - --ambient-caps=-all,+net_admin
+    - /usr/local/bin/python
+    - -I
+    - -B
+    - /opt/loom/host/main.py
+  command: ["serve"]
+  healthcheck:
+    test: ["CMD", "/usr/bin/setpriv", "--reuid=10001", "--regid=10001", "--clear-groups",
+           "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all",
+           "/usr/local/bin/python", "-I", "-B", "/opt/loom/host/main.py", "status"]
+
+services:
+  seed:
+    build:
+      args:
+        DEVOPS_BUNDLE_WIREGUARD: "1"
+  devops-a: *manager-wg
+  devops-b: *manager-wg

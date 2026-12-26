@@ -320,7 +320,7 @@ def query(db, site, grant, action, args):
             recovery=op.get("recovery"),
             **{
                 k: op[k]
-                for k in ("public_checks", "ingress_error", "ingress_status", "ingress")
+                for k in ("public_checks", "ingress_error", "ingress_status", "ingress", "added_lines")
                 if k in op
             },
             **(

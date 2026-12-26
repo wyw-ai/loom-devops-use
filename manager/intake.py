@@ -450,7 +450,8 @@ def _preview(db, site, data, actor, target, version, policy_hash):
     return dict(**target, plan_ref=plan_ref, expires_at=expires, expires_in_seconds=300,
                 deployment=plan["deployment"], name=plan["bound"]["deployed"]["name"],
                 commit=version["commit"], kind=version["kind"], port=version["port"],
-                updating=updating, entry_routes=plan["effect"].get("entry_routes", []))
+                updating=updating, entry_routes=plan["effect"].get("entry_routes", []),
+                added_lines=plan["effect"].get("added_lines", []))
 
 
 def preview(db, actor, args):

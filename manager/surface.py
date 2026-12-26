@@ -1,7 +1,7 @@
 """Shared operator and agent intents for the application and network catalogs."""
 from copy import deepcopy
 
-from manager import edge_control as edge, units
+from manager import edge_control as edge, links, units
 from manager.state import Grant, now, page
 from sdk.contract import Refusal, digest, fields, label, new, require
 from sdk.generate import INTENTS
@@ -12,8 +12,8 @@ FORM = {
     "edge_remove": ("edge", ""),
     "record_remove": ("zone name", ""),
     "zone_remove": ("zone", ""),
-    "edge_add": ("edge address", "environment control_port"),
-    "line_bind": ("edge environment", ""),
+    "edge_add": ("edge address", "environment transport control_port"),
+    "line_bind": ("edge environment", "transport control_port"),
     "zone_add": ("zone", "provider edges wildcard"),
     "record_set": ("zone name edges", ""),
     "route_set": ("port protocol", "route domain edge endpoint path policy weights cert"),
@@ -22,14 +22,21 @@ FORM = {
     "github_register": ("repository", "application port"),
     "replica": ("replica intent", ""),
 }
+TRANSPORT_HELP = {
+    "wireguard": "wireguard 用 UDP",
+    "frp_tcp": "frp_tcp 用 TCP",
+    "frp_websocket": "frp_websocket 用 WebSocket over TCP",
+    "direct": "direct 仅限 direct_environments，直连不填 control_port",
+}
 HINT = {
     "edge_reset": "仅在明确要求撤销身份时使用。该节点的全部业务线路会中断，配置保留，需重新安装。",
     "line_unbind": "仅可解除无业务路由引用的节点和环境间的关联。",
     "edge_remove": "只能删除身份未绑定、无线路和解析的节点。",
     "record_remove": "仅移除外部维护记录在站点内的关联。不会改动外部 DNS。",
     "zone_remove": "删除前须显式处理全部解析关联。",
-    "edge_add": "edge 是节点短名，address 是公网 IPv4。环境可同时指定。提交后请操作者执行控制台的一次性安装命令，再 inspect(view=network) 核验，不能仅凭登记报告已接入。",
-    "line_bind": "把现有 edge 与 environment 关联并建立业务线路。线路状态见 inspect(view=network)。",
+    "edge_add": "edge 填新节点短名，address 填公网 IPv4。关联环境时加 environment。",
+    "line_bind": "edge 从 edges 选，environment 从 environments 选。已有线路省略 transport 保留原方式。"
+                 "切换可能中断关联路由，先核对影响。用 inspect(view=network) 查现状。",
     "zone_add": "zone 填根域名，edges 填节点名数组，wildcard=true 同时设置根与一级泛解析。provider 默认 external 外部解析，managed 需已授权。",
     "record_set": "name 用 @、* 或相对名称，如 api，edges 是节点名称数组。影响此主机名全部路由。",
     "route_set": "新建不用填 route。域名填 domain 完整名称，裸 IP 仅填 edge 节点名。protocol 用小写 http/https/websocket/tcp/udp，port 是对外端口。policy 可用 round_robin、least_conn 或 weighted 配 weights。https 需要 cert。",
@@ -65,6 +72,18 @@ def candidates(db, site, grant, kind):
         return
     if not site.get("edge_control") and kind != "replica":
         return
+    if kind in ("edge_add", "line_bind"):
+        envs = site["environments"]
+        allowed = site["edge_control"].get("environments", envs)
+        info = edge.transport_options(site, grant)
+        info["environments"] = sorted(env for env in envs if env in allowed
+                                      and not envs[env].get("taken_over") and grant.has("environments", env))
+        if kind == "line_bind":
+            info["edges"] = sorted(e for e in edge.desired(db)["edges"] if grant.has("edges", e))
+            if not info["edges"] or not info["environments"]:
+                return
+        yield info
+        return
     if kind.startswith("route_") or kind == "replica":
         for key, row in db.all("deployment").items():
             if row["state"] == "removed" or not grant.sees(row):
@@ -95,15 +114,21 @@ def choices(db, site, grant, kind):
     for info in candidates(db, site, grant, kind):
         stamp = digest([str(getattr(db, "site_id", "")), grant.actor, site, info, kind, rev])[:26]
         required, optional = FORM[kind]
+        hint = HINT.get(kind, "更新应用展示信息，不改变当前运行版本。")
+        if "transports" in info:
+            modes = "，".join(TRANSPORT_HELP[t] for t in info["transports"])
+            hint += "新线路省略 transport 使用 default_transport。control_port 是可选的隧道接入口。" + modes + "。"
         yield dict(info, ref="ctl-" + kind + "-" + stamp, intent=kind, title=INTENTS[kind],
                    required=required.split(), optional=optional.split(), parameter="changes",
-                   hint=HINT.get(kind, "更新应用展示信息，不改变当前运行版本。"))
+                   hint=hint)
 
 
 def options(db, site, grant, args):
     kind = args["intent"]
     rows = []
     for item in choices(db, site, grant, kind):
+        if "environments" in item and "environment" in args and args["environment"] not in item["environments"]:
+            continue
         if any(item.get(k) != args[k] for k in ("application", "deployment", "environment")
                if k in args and k in item):
             continue
@@ -116,6 +141,8 @@ def options(db, site, grant, args):
     result["total"] = len(rows)
     if rows:
         result["hint"] = "用 preview(ref,changes={...}) 填写候选的业务字段。"
+    elif kind == "line_bind":
+        result.update(state="no_match", hint="查 inspect(view=network) 核对节点和环境授权。新节点用 edge_add，外部管理的线路不可在此调整。")
     else:
         result.update(state="no_match", hint="请核对授权、已登记的端点或站点接入配置。")
     return result
@@ -172,13 +199,20 @@ def _build(db, site, grant, ref, changes):
         net["revision"] += 1
         store["network"] = ("desired", net)
     affected = []
+    effect = {}
     if "network" in store:
+        if kind in ("edge_add", "line_bind") and changes.get("environment"):
+            effect = edge.line_effect(before, net, changes)
+        elif additions := links.added_lines(before, net):
+            effect = dict(added_lines=additions)
         for rid in set(before["routes"]) | set(net["routes"]):
             if (before["routes"].get(rid) != net["routes"].get(rid) or
-                    (kind == "edge_reset" and changes["edge"] in net["routes"][rid]["edges"])):
+                    (kind == "edge_reset" and changes["edge"] in net["routes"][rid]["edges"]) or
+                    (kind == "line_bind" and changes["edge"] in net["routes"][rid]["edges"]
+                     and changes["environment"] == net["routes"][rid]["environment"])):
                 affected.append(rid)
     return dict(action=kind, grant=auth, **scope, bound=store, actor=grant.actor,
-                args=dict(ref=ref, changes=changes), affected=sorted(affected))
+                args=dict(ref=ref, changes=changes), affected=sorted(affected), **effect)
 
 
 def preview(db, actor, args):
@@ -196,6 +230,8 @@ def preview(db, actor, args):
         grant = Grant(site, actor)
         plan = _build(db, site, grant, **args)
         if plan.get("no_change"):
+            if kind == "line_bind":
+                return dict(state="no_change", hint="线路配置相同，无需提交。用 inspect(view=network) 核验两端状态。")
             return dict(state="no_change")
         if plan.get("restart"):
             from manager.interaction import prepare
@@ -205,9 +241,16 @@ def preview(db, actor, args):
             return prepare(db, site, grant, dict(ref=choices_restart["items"][0]["ref"]))
         key = new("ctl")
         db.put("plan", key, dict(plan, expires_at=now()+300000, plan_ref=key, signature=digest(plan)))
-        return dict(state="ready", title=INTENTS[kind], intent=kind, plan_ref=key, expires_in_seconds=300,
-                    approval="approved" if edge.allowed(grant, plan["grant"]) else "pending",
-                    changes=args["changes"], affected_routes=plan["affected"])
+        response = dict(state="ready", title=INTENTS[kind], intent=kind, plan_ref=key, expires_in_seconds=300,
+                        approval="approved" if edge.allowed(grant, plan["grant"]) else "pending",
+                        changes=args["changes"], affected_routes=plan["affected"])
+        if "line" in plan:
+            response["line"] = plan["line"]
+            if plan["affected"]:
+                response["hint"] = "切换可能中断这些路由的长连接。请先确认影响范围，需连续服务时先准备独立备用线路。"
+        if "added_lines" in plan:
+            response.update(added_lines=plan["added_lines"], hint="本次同时增加回源线路。请核对连接方式及所需端口。")
+        return response
 
 
 def apply(db, actor, args):
@@ -238,8 +281,13 @@ def apply(db, actor, args):
         if "network" in plan["bound"]:
             receipt.update(revision=plan["bound"]["network"][1]["revision"],
                            hint="配置已登记。用 inspect(view=network) 核验；尚未证明公网可用。")
+            if "line" in plan:
+                receipt["line"] = plan["line"]
+                receipt["hint"] = "线路配置已登记。用 inspect(view=network) 核对节点、环境、线路方式和状态，再验证业务响应。"
+            if "added_lines" in plan:
+                receipt["added_lines"] = plan["added_lines"]
             if plan["action"] == "edge_add":
-                receipt["hint"] = HINT["edge_add"]
+                receipt["hint"] = "请操作者在新节点执行控制台的一次性安装命令。" + receipt["hint"]
         db.put("plan", ref, dict(saved, operation_id=operation))
         db.put("operation", operation, receipt)
         return receipt

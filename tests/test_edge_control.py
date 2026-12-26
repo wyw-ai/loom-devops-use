@@ -56,11 +56,11 @@ class PublicIngress(TestCase):
         self.assertEqual(self.call("apply", **args), done)
         return done
 
-    def east(self):
-        self.change("edge_add", edge="east", address="192.0.2.1", environment="team")
+    def east(self, **options):
+        self.change("edge_add", edge="east", address="192.0.2.1", environment="team", **options)
 
-    def host(self):
-        self.east()
+    def host(self, **options):
+        self.east(**options)
         self.change("zone_add", zone="example.test", edges=["east"], wildcard=True)
         return self.change("route_set", domain="app.example.test", protocol="http", port=8080)["affected_routes"][0]
 
@@ -89,7 +89,7 @@ class PublicIngress(TestCase):
         check(0)
 
     def test_registration_callback_grants_and_cross_site_redaction(self):
-        rid = self.host()
+        rid = self.host(transport="frp_tcp")
         state = self.call("inspect", view="network", environment="team", actor="bot")
         self.assertFalse(state["can_issue_installer"])
         self.assertEqual(state["edges"][0]["status"], "awaiting_install")
@@ -102,7 +102,7 @@ class PublicIngress(TestCase):
         invitation = edges.installer(*args)
         compile(invitation["install_script"], "<installation>", "exec")
         self.assertNotIn(invitation["enroll"], invitation["script_url"])
-        client = dict(edge="east", identity="local")
+        client = dict(edge="east", identity="local", version="3.0")
         def enroll(packet):
             return edges.callback(self.db, {"Authorization":"Bearer "+packet["enroll"]}, "enroll", client)
         with self.assertRaisesRegex(Refusal, "denied"):
@@ -206,7 +206,7 @@ class PublicIngress(TestCase):
         self.assertFalse(edges.desired(self.db)["zones"])
 
     def test_release_with_hostname_publishes_route_only_on_commit(self):
-        self.east()
+        self.change("edge_add", edge="east", address="192.0.2.1")
         self.change("zone_add", zone="example.test", edges=["east"], wildcard=True)
         candidate, = self.call("options", intent="update", deployment=self.dep)["items"]
         args = dict(ref=candidate["ref"], domain="app.example.test", revision="two")
@@ -218,6 +218,8 @@ class PublicIngress(TestCase):
         plan = self.call("preview", **args)
         self.assertEqual(plan.get("state"), "ready", plan)
         self.assertEqual(plan["entry_routes"][0]["domain"], "app.example.test")
+        self.assertEqual(plan["added_lines"], [dict(edge="east", environment="team",
+                                                    transport="wireguard", control_ports=[7000])])
         self.assertFalse(edges.desired(self.db)["routes"])
         receipt = self.call("apply", plan_ref=plan["plan_ref"], confirm=True)
         self.assertFalse(edges.desired(self.db)["routes"])
@@ -226,6 +228,7 @@ class PublicIngress(TestCase):
         op = self.call("get_operation", operation_id=receipt["operation_id"])
         self.assertEqual(op.get("status"), "succeeded", op)
         self.assertEqual(op["ingress_status"], "pending_verification")
+        self.assertEqual(op["added_lines"], plan["added_lines"])
         self.assertEqual(self.call("inspect", query="app.example.test")["items"][0]["deployment"], self.dep)
         entry, = self.call("inspect", deployment=self.dep)["entry_routes"]
         self.assertEqual(entry["status"], "pending_line")
@@ -239,7 +242,7 @@ class PublicIngress(TestCase):
         self.assertEqual(self.plan("zone_remove", zone="example.test")["code"], "zone_in_use")
         self.assertEqual(self.plan("edge_remove", edge="east")["code"], "edge_in_use")
         creds = edges.installer(self.db, self.site, "operator", dict(edge="east"))
-        client = dict(edge="east", identity="local")
+        client = dict(edge="east", identity="local", version="3.0")
         auth = edges.callback(self.db, {"Authorization":"Bearer "+creds["enroll"]}, "enroll", client)
         synced = {"Authorization":"Bearer "+auth["token"]}
         self.assertTrue(edges.callback(self.db, synced, "sync", client)["lines"])

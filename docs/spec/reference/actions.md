@@ -43,8 +43,8 @@
 | 目的 | 对应调用 | 完成依据 |
 | --- | --- | --- |
 | 查网络 | `inspect(view="network")`，可按环境、应用、部署或关键词筛选 | 有权查看的节点、线路、解析、路由及状态。空环境可能暂无关联，查看全站时去掉筛选 |
-| 添加节点 | `options(intent="edge_add")` → `preview(ref, changes={edge,address,environment?,control_port?})` | 初次为待安装。操作员在受控机器执行短时命令。回调确认身份，双方观测通过后线路才就绪 |
-| 关联环境 | `line_bind` 的 changes 含 edge、environment | 业务 FRP 独立于 SSH。没有关联路由的线路可用 `line_unbind` 解除 |
+| 添加节点 | `options(intent="edge_add")` → `preview(ref, changes={edge,address,environment?,transport?,control_port?})` | 不关联环境时只登记节点。初次为待安装。操作员在受控机器执行短时命令。回调确认身份，双方观测通过后线路才就绪 |
+| 关联环境或切换线路 | `options(intent="line_bind")` → `preview(ref,changes={edge,environment,transport?,control_port?})` | 省略方式时保留现有选择，新建采用站点默认值。按[线路契约](ingress.md#transport)检查端口和影响路由。没有关联路由的线路可用 `line_unbind` 解除 |
 | 登记根域 | `zone_add` 的 changes 含 zone、可选 provider、edges、wildcard。单条解析用 `record_set`，传 zone、name 和 edges | 核对记录和实际 A 解析。外部维护仅记录期望和观察，不改服务商 |
 | 登记应用 | 已授权来源用 `register`，无需传入 application。新 GitHub 来源用 `github_register`，changes 含 repository、可选 application 与 port。更新显示名与描述用 `app_edit` | 可以仅登记，无部署和 Release |
 | 首发、更新与复用 | `options(intent="launch",application=...,environment=...)` → `preview(ref)`。更新选 update，已有制品选 reuse | 发布操作成功，部署实际 Release、健康一致。可选传入 domain 在同一计划开放入口 |

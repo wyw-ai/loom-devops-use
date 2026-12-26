@@ -132,6 +132,25 @@ class IngressIntegration(unittest.TestCase):
             self.assertTrue(any(self.host.endswith("." + z["zone"]) for z in view["zones"]))
             self.assertTrue(any(e["edge"] == "bj" and e["external"] for e in view["edges"]))
 
+    def test_external_preferred_path_is_read_only_and_not_a_health_report(self):
+        net = self.trial.site["network"]
+        net["edges"]["bj"].update(tunnel="existing", preferred_tunnel="preferred")
+        net["tunnels"] = dict(existing=dict(kind="external", purpose="business", transport="frp_tcp"),
+                              preferred=dict(kind="external", purpose="business", transport="wireguard"))
+        self.trial.write()
+        receipt, = self.start()["routes"]
+        self.assertEqual(receipt["tunnels"], ["preferred"])
+        self.assertEqual(receipt["public_check"], "passed")
+        view = self.ask("interaction.inspect", dict(view="network", **self.target))
+        line, = view["lines"]
+        self.assertEqual(line, dict(edge="bj", environment="team", tunnel="preferred",
+                                    transport="wireguard", external=True, status="external",
+                                    standby=dict(tunnel="existing", transport="frp_tcp")))
+        self.assertEqual(view["external_routes"][0]["lines"], receipt["lines"])
+        self.assertEqual(receipt["lines"][0]["status"], "external")
+        self.assertNotIn("preferred", compact(self.ask("interaction.inspect",
+                                                       dict(view="network", environment="other"))))
+
     def test_publish_alias_stop_upgrade_and_withdraw(self):
         available = self.ask("status", dict(target=dict(environment="team")))
         self.assertIn("bj", available["network"]["edges"])

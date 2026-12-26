@@ -36,7 +36,7 @@ def exercise(http_port, control_port):
     return [
         ("edge", "edge_add",
          f"请在 DevOps 里给 test 环境接入一个公网节点 east。这里是本机隔离测试，"
-         f"节点地址 127.0.0.1，FRP 控制端口 {control_port}。直接执行，机器上的安装由我完成。"),
+         f"节点地址 127.0.0.1，用 FRP TCP 连接，控制端口 {control_port}。直接执行，机器上的安装由我完成。"),
         ("zone", "zone_add",
          "我已经运行了安装命令。把 loom.test 这个根域名登记到 DevOps，根域名和泛域名都关联到 east。"
          "现有 DNS 由外部维护，已经解析到这台节点。"),
@@ -210,10 +210,10 @@ def verify_edge(origin, operator, process):
         edges = [e for e in state["edges"] if e["edge"] == lab.EDGE]
         lines = [line for line in state["lines"]
                  if line["edge"] == lab.EDGE and line["environment"] == lab.ENV]
-        if len(edges) != 1 or len(lines) != 1 or lines[0].get("transport") != "frp":
+        if len(edges) != 1 or len(lines) != 1 or lines[0].get("transport") != "frp_tcp":
             raise RuntimeError("missing requested edge or FRP line")
         if edges[0]["status"] == lines[0]["status"] == "ready":
-            return {"edge": lab.EDGE, "status": edges[0]["status"], "transport": "frp",
+            return {"edge": lab.EDGE, "status": edges[0]["status"], "transport": lines[0]["transport"],
                     "line": lines[0]["status"]}
         time.sleep(.4)
     return ra_site.wait(ready, "FRP connection", timeout=45)

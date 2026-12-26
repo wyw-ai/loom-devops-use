@@ -42,7 +42,7 @@ def exercise(home, tmp):
         assert result["status"] == "succeeded", result["status"]
 
     port = run["edge_control"]["ports"][0]
-    change("edge_add", edge="east", address="127.0.0.1", control_port=available(), environment="local")
+    change("edge_add", edge="east", address="127.0.0.1", control_port=available(), environment="local", transport="frp_tcp")
     change("route_set", edge="east", endpoint="web", protocol="http", port=port)
     assert not action("inspect", view="network")["can_issue_installer"]
     payload = dict(action="edge_installer", input=dict(edge="east"))

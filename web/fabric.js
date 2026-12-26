@@ -8,6 +8,34 @@ const netActions={
   github_register:'登记 GitHub 应用',replica:'操作运行副本',register:'登记应用'
 };
 const policyLabels={round_robin:'轮询',least_conn:'最少连接',weighted:'按副本权重'};
+const transports={
+  wireguard:{name:'WireGuard',port:'UDP',usage:'适合长连接和持续传输',
+    setup:'两端需 Linux 内核支持、iproute2、wireguard-tools 和网络管理权限（CAP_NET_ADMIN）。公网节点需放行 UDP。'},
+  frp_tcp:{name:'FRP · TCP',port:'TCP',usage:'仅能开放 TCP 端口',
+    setup:'环境通过加密的 TCP 隧道连接公网节点。两端首次运行需能下载 FRP 或由站点预装。'},
+  frp_websocket:{name:'FRP · WebSocket',port:'TCP',usage:'走 WebSocket 代理',
+    setup:'如有前置代理，需转发 /~!frp 并允许 WebSocket 升级。代理重载可能中断长连接。'},
+  direct:{name:'直连',usage:'双方已有可达的专网',
+    setup:'使用站点为环境配置的回源地址。仅用于可信网络，无需额外的隧道端口。'}
+};
+const transportName=id=>transports[id]?.name||(id==='frp'?'FRP':id||'未配置');
+const lineName=l=>transportName(l.transport)+(l.standby?' 主用 · '+transportName(l.standby.transport)+' 备用':'');
+const siteTunnels=r=>r?.lines?.length?r.lines.map(l=>(l.tunnel?l.tunnel+' · ':'')+lineName(l)):r?.tunnels||[];
+const transportPort=line=>line.transport==='direct'?'无需隧道端口':
+  line.control_port?[transports[line.transport]?.port,line.control_port].filter(Boolean).join(' '):'';
+const primaryLines=lines=>lines.filter(l=>!l.dedicated);
+const edgeLines=(edge,env)=>networkState.lines.filter(l=>l.edge===edge&&l.environment===env);
+const lineRoutes=l=>visibleRoutes().filter(r=>onEdge(r,l.edge)&&r.environment===l.environment);
+const routeLines=r=>networkState.lines.filter(l=>l.environment===r.environment&&onEdge(r,l.edge)&&
+  (r.links?.[l.edge]?r.links[l.edge]===l.id:!l.dedicated));
+function lineHint(l){
+  if(l.status==='ready'||l.external)return '';
+  const edge=edgeFor(l.edge);
+  if(edge?.status==='offline')return '请检查公网节点上的接入进程。';
+  if(!edge?.identity)return l.hint||'请在公网节点执行安装命令。';
+  return l.hint||errorText[l.error]||(l.transport==='direct'?'请核对环境的直连地址和网络。':
+    '等待两端验证。请确认公网节点已放行 '+transportPort(l)+'。');
+}
 function statusBadge(status){
   const labels={awaiting_install:'等待安装',syncing:'同步中',pending_line:'等待回源',pending_backend:'等待后端',
     pending_dns:'等待 DNS',dns_error:'DNS 异常',not_observed:'暂无观测',online:'在线',ready:'已就绪',connected:'已连接',verified:'已核验',healthy:'健康',
@@ -49,17 +77,33 @@ function networkRoutes(rows){
         button('日志与连接',()=>traffic(r),'text')];
   }),'暂无关联路由。');
 }
-function lineTable(lines){
-  return inventoryTable(['公网节点','回源环境','传输方式','承载路由','状态','操作'],lines.map(l=>{
-    const count=visibleRoutes().filter(r=>onEdge(r,l.edge)&&r.environment===l.environment).length;
-    return [edgeLinks([l.edge]),envLink(l.environment),l.transport?.toUpperCase(),count,statusBadge(l.status),
-      !edgeFor(l.edge)?.external&&canNet('line_unbind')?(count?node('small','','先解绑路由'):
-        button('解除关联',()=>networkEditor('line_unbind',l),'text danger')):null];
+function lineTable(lines,byEnv=false){
+  return inventoryTable([byEnv?'公网节点':'回源环境','连接方式','承载路由','线路状态','操作'],primaryLines(lines).map(l=>{
+    const group=edgeLines(l.edge,l.environment),routes=lineRoutes(l),tools=stepsBar();
+    const mode=node('div','',node('b','',lineName(l)),node('small','',transportPort(l)));
+    const extra=group.filter(x=>x.dedicated);
+    if(extra.length){
+      const dedicated=node('details','dedicated-links',node('summary','',extra.length+' 条专线'));
+      for(const x of extra){
+        const r=routes.find(r=>r.links?.[l.edge]===x.id);
+        dedicated.append(node('small','',r?routeAddress(r)+' · ':null,transportPort(x),' ',statusBadge(x.status)));
+      }
+      mode.append(dedicated);
+    }
+    const issue=group.find(x=>x.status!=='ready')||l;
+    const hint=lineHint(issue);
+    const state=node('div','line-state',statusBadge(issue.status),hint?node('small','',hint):null);
+    if(!l.external&&!edgeFor(l.edge)?.external){
+      if(canNet('line_bind'))tools.append(button('调整线路',()=>networkEditor('line_bind',l),'text','filter'));
+      if(canNet('line_unbind')&&!routes.length)tools.append(button('解除关联',()=>networkEditor('line_unbind',l),'text danger'));
+    }
+    return [byEnv?edgeLinks([l.edge]):envLink(l.environment),mode,routes.length,state,
+      tools.childElementCount?tools:node('small','',l.external?'站点维护':'只读')];
   }),'尚未关联回源线路。');
 }
 function environmentNetwork(key){
   const lines=networkState.lines.filter(l=>l.environment===key),routes=visibleRoutes().filter(r=>r.environment===key);
-  appendOverview(viewCard('FRP 与回源线路',lineTable(lines)),viewCard('应用入口',networkRoutes(routes)));
+  appendOverview(viewCard('回源线路',lineTable(lines,true)),viewCard('应用入口',networkRoutes(routes)));
   $('listTitle').textContent='运行目标与访问路径';
 }
 function showZones(key){
@@ -96,12 +140,14 @@ function showZones(key){
 function showEdges(key,v){
   const {edges,lines}=networkState,routes=visibleRoutes();
   if(!key){
-    heading('公网节点管理','管理节点、监听、FRP 和回源线路。','已登记的公网节点');
+    heading('公网节点管理','每个公网节点可连接多个环境，按环境选择回源方式。','已登记的公网节点');
     pageButton('添加公网节点',canNet('edge_add')?()=>networkEditor('edge_add'):null);
-    setList(edges.map(e=>[itemName(e.edge,e.address,svg('machines','directory-art'),()=>showPage('edge',e.edge)),
-      e.control_port||'—',lines.filter(l=>l.edge===e.edge).length,routes.filter(r=>onEdge(r,e.edge)).length,
-      formatTime(e.last_seen),statusBadge(e.status),svg('right')]),
-      ['节点 / 地址','控制端口','回源线路','业务入口','最近心跳','状态',''],'尚未接入公网节点。','directory');
+    setList(edges.map(e=>{
+      const links=primaryLines(lines.filter(l=>l.edge===e.edge));
+      return [itemName(e.edge,e.address,svg('machines','directory-art'),()=>showPage('edge',e.edge)),
+        uniqueValues(links,lineName).join('、')||'未关联',links.length,
+        routes.filter(r=>onEdge(r,e.edge)).length,formatTime(e.last_seen),statusBadge(e.status),svg('right')];
+    }),['节点 / 地址','连接方式','关联环境','业务入口','最近心跳','状态',''],'尚未接入公网节点。','directory');
     return;
   }
   const e=edgeFor(key);
@@ -120,9 +166,9 @@ function showEdges(key,v){
     more.append(node('summary','','更多操作'),used?node('p','guidance','删除前请先解除线路、路由和解析记录的关联。'):
       button('删除公网节点',()=>networkEditor('edge_remove',e),'text danger'));
   }
-  appendOverview(viewCard('接入状态',node('div','inventory',pairs({'公网地址':e.address,'FRPS 控制端口':e.control_port,
+  appendOverview(viewCard('接入状态',node('div','inventory',pairs({'公网地址':e.address,
     '绑定身份':e.external?'由站点维护':e.identity?e.identity.slice(0,12)+'…':'尚未绑定','最近心跳':formatTime(e.last_seen)}),tools.length?stepsBar(...tools):null,more.childElementCount?more:null),statusBadge(e.status)),
-    viewCard('环境与 FRP 线路',lineTable(lines.filter(l=>l.edge===key))));
+    viewCard('环境与回源线路',lineTable(lines.filter(l=>l.edge===key))));
   const rs=routes.filter(r=>onEdge(r,key));$('count').textContent=rs.length;
   $('list').append(networkRoutes(rs));
   if(!e.identity&&!e.external){
@@ -163,7 +209,13 @@ async function showInstaller(edge){
       download=link(installerUrl,'下载安装脚本');
       download.download='devops-edge-install.py';
     }
-    panel.replaceChildren(node('h3','','一键安装'),node('pre','command',data.command),stepsBar(button('复制命令',()=>navigator.clipboard.writeText(data.command),'normal','copy'),
+    const lines=networkState.lines.filter(l=>l.edge===edge);
+    const setup=node('div','line-setup');
+    for(const key of uniqueValues(lines,l=>l.transport)){
+      const ports=uniqueValues(lines.filter(l=>l.transport===key&&l.control_port),l=>transportPort(l));
+      setup.append(node('p','',node('b','',transportName(key)),' · ',ports.length?'请放行 '+ports.join('、')+'。':null,transports[key]?.setup));
+    }
+    panel.replaceChildren(node('h3','','一键安装'),setup,node('pre','command',data.command),stepsBar(button('复制命令',()=>navigator.clipboard.writeText(data.command),'normal','copy'),
       download),node('p','guidance','命令到期时间 '+formatTime(data.expires_at)+'。执行后自动回调，线路状态会显示在节点详情。'));
   }catch(e){
     if(e!==stale)panel.replaceChildren(node('p','guidance',errorText[e.message]||e.message));
@@ -273,15 +325,18 @@ async function deploymentNetwork(d,v){
   if(canNet('route_set'))container.append(button('添加入口',()=>networkEditor('route_set',{deployment:d.deployment}),'primary','plus'));
   for(const r of routes){
     const row=node('article','route',stepsBar(node('b','grow',routeAddress(r)),statusBadge(r.status)));
-    const lines=data.lines.filter(l=>l.environment===d.environment&&onEdge(r,l.edge));
+    const lines=routeLines(r);
     const path=node('div','route-flow');
     const segment=(icon,title,value)=>node('div','',svg(icon,'directory-art'),node('strong','',title),node('small','',value));
     path.append(segment('globe',r.domain?'域名入口':'IP 入口',r.protocol.toUpperCase()+' / '+r.port),
       svg('arrow'),segment('machines','公网节点',r.edges.join('、')),svg('arrow'),
-      segment('tunnel','回源线路',uniqueValues(lines,l=>l.transport?.toUpperCase()).join('、')||'未观测'),svg('arrow'),
+      segment('tunnel','回源线路',uniqueValues(lines,l=>transportName(l.transport)).join('、')||'未观测'),svg('arrow'),
       segment('cluster',r.endpoint,policyLabels[r.policy]||r.policy));
     row.append(path);
-    for(const line of lines)row.append(stepsBar(node('small','',line.edge+' → '+line.environment),statusBadge(line.status)));
+    for(const line of lines){
+      row.append(stepsBar(node('small','',line.edge+' → '+line.environment+' · '+transportName(line.transport)),statusBadge(line.status)));
+      if(lineHint(line))row.append(node('small','',lineHint(line)));
+    }
     if(r.weights)row.append(pairs({'副本权重':Object.entries(r.weights).map(([m,w])=>m+' × '+w)}));
     const tools=stepsBar(button('日志与连接',()=>traffic(r),'text','pulse'));
     if(canNet('route_set'))tools.append(button('编辑',()=>networkEditor('route_set',r),'text'));
@@ -298,6 +353,88 @@ async function deploymentNetwork(d,v){
 
 let networkDraft;
 function clearNetworkDraft(){networkDraft=null}
+function connectionFields(intent,s,offer,fields,field,fixed,watched){
+  const adding=intent==='edge_add';
+  const envs=offer.environments||environments();
+  const existing=adding?null:s.edge&&s.environment?s:null;
+  let select;
+  if(adding){
+    const id=field('edge','节点标识','',{hint:'如 east'});
+    const ip=field('address','公网 IPv4 地址','',{hint:'203.0.113.10'});
+    fields.append(node('div','pair',id.parentNode,ip.parentNode));
+    select=field('environment','同时关联环境（可选）','',{list:[['','稍后关联环境'],...envs],optional:true});
+  }else{
+    if((s.edge&&offer.edges&&!offer.edges.includes(s.edge))||(s.environment&&!envs.includes(s.environment)))
+      throw Error('line_denied');
+    if(s.edge)fixed.edge=s.edge;
+    if(s.environment)fixed.environment=s.environment;
+    if(!s.environment){
+      const list=envs.filter(env=>!edgeLines(s.edge,env).length);
+      if(!list.length)throw Error('没有可新关联的环境。可在已有回源线路上选择「调整线路」。');
+      select=field('environment','回源环境','',{list});
+    }else if(!s.edge){
+      const list=networkState.edges.filter(e=>!e.external&&(!offer.edges||offer.edges.includes(e.edge))&&!edgeLines(e.edge,s.environment).length)
+        .map(e=>[e.edge,e.edge+' · '+e.address]);
+      if(!list.length)throw Error('没有可新关联的节点。请先添加公网节点，或调整已有线路。');
+      select=field('edge','公网节点','',{list});
+    }
+  }
+  const env=()=>fixed.environment||select?.value;
+  const modes=offer.transports||networkState.transports||Object.keys(transports);
+  const preferred=offer.default_transport||networkState.default_transport||'wireguard';
+  const directEnvs=offer.direct_environments||networkState.direct_environments||[];
+  const original=existing?.transport==='frp'?'frp_tcp':existing?.transport;
+  const group=node('fieldset','link-picker',node('legend','','连接方式'));
+  const grid=node('div','link-grid'),note=node('p','link-note');
+  note.setAttribute('aria-live','polite');
+  group.append(grid,note);fields.append(group);
+  const rows=modes.filter(k=>Object.hasOwn(transports,k)).map(key=>{
+    const {name,usage}=transports[key],input=node('input');
+    input.name='transport';input.type='radio';input.value=key;
+    input.checked=key===(original||preferred);
+    const desc=node('small','',usage);
+    const tag=key===original?'当前':key===preferred?'默认':'';
+    grid.append(node('label','link-choice',input,node('span','',node('b','',name),tag?node('span','link-tag',tag):null,desc)));
+    return {input,desc};
+  });
+  const chosen=()=>rows.find(r=>r.input.checked&&!r.input.disabled)?.input.value;
+  const port=field('control_port','隧道端口（可选）',existing?.control_port||'',{type:'number',optional:true});
+  const portField=port.parentNode;
+  const warn=node('p','guidance danger');fields.append(warn);
+  watched.push(()=>{
+    group.hidden=!env();
+    for(const {input,desc} of rows){
+      const unavailable=input.value==='direct'&&!directEnvs.includes(env());
+      input.disabled=group.hidden||unavailable;
+      desc.textContent=unavailable?'环境尚未配置直连地址':transports[input.value].usage;
+    }
+    if(!chosen()&&!group.hidden&&!existing){
+      const next=rows.find(r=>!r.input.disabled&&r.input.value===preferred);
+      if(next)next.input.checked=true;
+    }
+    const mode=transports[chosen()];
+    note.textContent=mode?.setup||(rows.some(r=>!r.input.disabled)?
+      (existing?'原线路的连接方式':'默认连接方式')+'不可用，请选择其他方式。':'此环境暂无可用连接方式，请核对站点配置。');
+    portField.hidden=port.disabled=!mode?.port;
+    if(mode?.port){
+      portField.firstChild.textContent='公网节点 '+mode.port+' 端口（可选）';
+      const defaultPort=offer.default_control_port||networkState.default_control_port;
+      port.placeholder=existing?.control_port?'留空沿用 '+existing.control_port:
+        adding&&defaultPort?'留空使用 '+defaultPort:'留空由站点分配';
+    }
+    warn.hidden=!existing||!mode||chosen()===original&&(!port.value||Number(port.value)===existing.control_port);
+    if(!warn.hidden){
+      const count=lineRoutes(existing).length;
+      warn.textContent='当前使用 '+transportName(existing.transport)+'。切换时已有连接可能中断。'+
+        (count?'此线路承载 '+count+' 条可见路由，预览后请核对影响。':'');
+    }
+  });
+  return c=>{
+    if(!c.environment)return;
+    c.transport=chosen();
+    if(!c.transport)throw Error('请选择可用的连接方式。');
+  };
+}
 function fabricFields(intent,s,offer){
   const fields=$('fields'),refs={},fixed={},watched=[];
   fields.replaceChildren();
@@ -339,11 +476,8 @@ function fabricFields(intent,s,offer){
     field('repository','GitHub 仓库地址','',{type:'url',hint:'https://github.com/owner/repo'});
     field('application','应用标识（可选）','',{hint:'默认取自仓库名',optional:true});
     field('port','容器服务端口（可选）','',{type:'number',optional:true});
-  }else if(intent==='edge_add'){
-    field('edge','节点标识','',{hint:'如 east'});
-    field('address','公网 IPv4 地址','',{hint:'203.0.113.10'});
-    field('control_port','FRPS 控制端口（可选）','',{type:'number',optional:true});
-    field('environment','同时关联环境（可选）','',{list:[['','稍后添加回源线路'],...environments()],optional:true});
+  }else if(intent==='edge_add'||intent==='line_bind'){
+    readExtra=connectionFields(intent,s,offer,fields,field,fixed,watched);
   }else if(intent==='zone_add'||intent==='record_set'){
     const edit=intent==='record_set';
     if(edit){
@@ -365,10 +499,6 @@ function fabricFields(intent,s,offer){
       else if(edit)throw Error('选择至少一个公网节点。');
       if(wildcard)c.wildcard=!wildcard.disabled&&wildcard.checked;
     };
-  }else if(intent==='line_bind'){
-    if(s.edge)fixed.edge=s.edge;else edgeSelect();
-    if(s.environment)fixed.environment=s.environment;
-    else field('environment','回源环境','',{list:environments()});
   }else if(intent==='route_set'){
     if(s.route)fixed.route=s.route;
     const zones=networkState.zones.filter(z=>!z.external).map(z=>z.zone).sort((a,b)=>b.length-a.length);
@@ -445,7 +575,7 @@ async function networkEditor(intent,scope={}){
   const id=formVersion;
   if($('picker').open)$('picker').close();
   $('action').value='interaction.apply';
-  $('changeTitle').textContent=netActions[intent];
+  $('changeTitle').textContent=intent==='line_bind'&&scope.environment&&scope.edge?'调整线路':netActions[intent];
   $('changeScope').textContent=[scope.project,scope.zone,scope.edge,scope.environment,scope.deployment].filter(Boolean).join(' / ')||'本站';
   $('purpose').textContent='正在获取当前可用选项…';
   $('advanced').hidden=$('publishField').hidden=$('preview').disabled=true;
@@ -472,8 +602,9 @@ async function networkEditor(intent,scope={}){
       zone_remove:'只有没有解析记录的区域可以移除。',edge_add:'登记后会显示一次性安装命令，需在这台公网主机运行。',
       zone_add:'选择外部 DNS 时，请同时在域名服务商处设置解析。精确记录优先于泛解析。',
       record_set:'@ 表示根域名，* 表示一级泛解析。更改会影响该名称下的所有路径。',
-      line_bind:'使用此公网节点上的 FRP，将业务流量送往指定环境。',
-      route_set:'选择对外监听地址和端口，再指定流量送达的端点与副本分配方式。',
+      line_bind:'线路负责把公网节点收到的流量送到环境，同一环境中的应用可共用这条线路。',
+      route_set:'优先沿用节点与环境间的线路。没有线路时将默认使用 '+
+        (networkState?.default_transport?transportName(networkState.default_transport):'站点设定的连接方式')+'。如需其他方式，请先在「环境 → 公网与线路」中关联节点。',
       route_remove:'请核对即将解绑的访问地址。',
       github_register:'从获准的仓库登记应用。稍后在应用详情中选择发布环境。',
       app_edit:'调整显示名称和描述，应用标识、当前运行版本和访问入口保持不变。',
@@ -496,20 +627,35 @@ async function previewNetwork(id){
     const pre=await siteCall('preview',{ref:offer.ref,changes});
     if(id!==formVersion)return;
     showPlan(pre,'interaction.apply',{application:offer.application,environment:offer.environment,deployment:offer.deployment});
-    const titles={edge:'公网节点',address:'地址',control_port:'FRPS 控制端口',environment:'环境',zone:'根域名',
+    const titles={edge:'公网节点',address:'地址',control_port:'隧道端口',transport:'连接方式',environment:'环境',zone:'根域名',
       provider:'解析方式',edges:'关联节点',wildcard:'一级泛解析',name:'主机记录',route:'路由',domain:'域名',
       protocol:'协议',port:'端口',endpoint:'端点',path:'匹配路径',cert:'证书',policy:'负载均衡',
       weights:'权重',display_name:'应用名称',description:'描述',repository:'仓库',application:'应用',intent:'操作',replica:'副本'};
     const details={};
     for(const [k,v] of Object.entries(changes)){
       details[titles[k]||k]=k==='weights'?Object.entries(v).map(([id,w])=>id+' × '+w):
-        k==='policy'?policyLabels[v]:k==='wildcard'?v?'开启':'关闭':v;
+        k==='transport'?transportName(v):k==='policy'?policyLabels[v]:k==='wildcard'?v?'开启':'关闭':v;
     }
     if(intent==='github_register'){
       details['提交']=pre.commit;details['构建方式']=buildKind(pre.kind);details['端口']=pre.port;
     }
-    if(pre.affected_routes?.length)details['受影响路由']=pre.affected_routes;
-    $('planView').querySelector('.plan').append(pairs(details));
+    const result=$('planView').querySelector('.plan');
+    if(pre.line){
+      const l=pre.line;
+      const prev=l.previous_transport||scope.transport;
+      details['连接方式']=(prev&&prev!==l.transport?transportName(prev)+' → ':'')+transportName(l.transport);
+      const oldPort=prev&&transportPort({transport:prev,control_port:l.previous_control_port??scope.control_port});
+      details['隧道端口']=(oldPort&&oldPort!==transportPort(l)?oldPort+' → ':'')+transportPort(l);
+      const extra=(l.control_ports||[]).filter(p=>p&&p!==l.control_port);
+      if(extra.length)details['专线另需放行']=extra.map(control_port=>transportPort({...l,control_port}));
+      if(pre.hint||prev&&(prev!==l.transport||oldPort!==transportPort(l)))
+        result.prepend(node('p','guidance danger',pre.hint||'切换线路时已有连接可能中断。请在变更后检查线路就绪状态和应用入口。'));
+    }
+    if(pre.affected_routes?.length)details['受影响路由']=pre.affected_routes.map(id=>{
+      const r=networkState.routes.find(row=>row.route===id);
+      return r?routeAddress(r)+' → '+r.application:id;
+    });
+    result.querySelector('.raw').before(pairs(details));
     if(intent==='edge_reset')$('planView').querySelector('.plan').prepend(
       node('p','guidance danger','现有流量将中断。确认重置后请在目标主机重新安装并核对回源状态。'));
     if(plan)Object.assign(plan,{fabric:true,intent,changes,scope});
@@ -551,6 +697,11 @@ async function finishNetwork(accepted,p){
 }
 
 function planRoutes(pre,body){
+  if(pre.added_lines?.length){
+    body.append(valueBox('本次新增回源线路',inventoryTable(['公网节点','环境','连接方式','节点需放行'],
+      pre.added_lines.map(l=>[l.edge,l.environment,transportName(l.transport),l.control_ports?.length?
+        l.control_ports.map(control_port=>transportPort({...l,control_port})).join('、'):'无需隧道端口']))));
+  }
   if(!pre.entry_routes?.length)return;
   body.append(valueBox('本次公网入口',inventoryTable(['域名 / 路径','协议 / 端口','公网节点','策略'],
     pre.entry_routes.map(r=>[(r.domain||'')+(r.path||'/'),r.protocol.toUpperCase()+' · '+r.port,r.edges.join('、'),policyLabels[r.policy]||r.policy]))));

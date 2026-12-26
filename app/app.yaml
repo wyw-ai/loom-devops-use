@@ -14,7 +14,7 @@
   },
   "actions": {
     "options": {
-      "description": "应用、发布、域名、FRP 和公网节点变更先用此工具。按应用或来源、服务名、域名搜候选。环境指站点内的环境，不是 Host。新部署选 launch，复用成品选 reuse，结果含各版本的使用方 used_by，无需逐个查详情。唯一匹配时以返回的 ref 调 preview，多解先确认。仅登记来源没有匹配项时停止，告知需要管理员批准。不要猜位置或 ID。",
+      "description": "应用、发布、域名、公网节点和线路变更先用此工具。按应用或来源、服务名、域名搜候选。环境指站点内的环境，不是 Host。新部署选 launch，复用成品选 reuse，结果含各版本的使用方 used_by，无需逐个查详情。唯一匹配时以返回的 ref 调 preview，多解先确认。仅登记来源没有匹配项时停止，告知需要管理员批准。不要猜位置或 ID。",
       "input_schema": {
         "type": "object",
         "required": [],
@@ -65,7 +65,7 @@
           "intent": {
             "type": "string",
             "minLength": 1,
-            "description": "接入公网节点 edge_add，关联环境 line_bind，根域名 zone_add，解析 record_set，公网路由 route_set。GitHub 仅登记 github_register，授权来源登记 register，换源 switch_source，公开 GitHub 首发 connect，新部署 launch，更新 update，复用 reuse，回滚 rollback，扩容缩容 scale，单副本操作 replica，重启 restart，停机 stop，下线 undeploy。其他任务可按 area 查。"
+            "description": "接入公网节点 edge_add，关联环境或切换线路 line_bind（WireGuard、FRP TCP、FRP WebSocket、直连），根域名 zone_add，解析 record_set，公网路由 route_set。GitHub 仅登记 github_register，授权来源登记 register，换源 switch_source，公开 GitHub 首发 connect，新部署 launch，更新 update，复用 reuse，回滚 rollback，扩容缩容 scale，单副本操作 replica，重启 restart，停机 stop，下线 undeploy。其他任务可按 area 查。"
           }
         },
         "additionalProperties": false
@@ -174,7 +174,7 @@
           },
           "changes": {
             "type": "object",
-            "description": "候选注明 parameter=changes 时，把业务字段按原名放入此对象，也用于维护策略"
+            "description": "仅候选注明 parameter=changes 或维护策略时填写。edge_add 关联环境、line_bind 建立或切换线路时，transport 按候选选择，省略则沿用已有方式或站点默认。"
           }
         },
         "additionalProperties": false
@@ -220,7 +220,7 @@
       }
     },
     "inspect": {
-      "description": "查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索。查单项时仅传 application、environment 或 deployment 之一，省略 view。查部署更新可传 updates=true。查公网节点、域名、FRP、路由及是否接入用 view=network，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。",
+      "description": "查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索。查单项时仅传 application、environment 或 deployment 之一，省略 view。查部署更新可传 updates=true。查公网节点、域名、线路方式与连通状态、路由用 view=network，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。",
       "input_schema": {
         "type": "object",
         "required": [],

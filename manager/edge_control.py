@@ -12,9 +12,11 @@ from urllib.parse import urlsplit
 
 import psycopg
 
-from manager import units
+from manager import units, links as channels
+from manager.links import bind, line_effect, transport_options, occupied as _occupied
 from manager.ingress import domain, matches, path
 from manager.state import Grant, now
+from providers.network import edge_line
 from sdk.contract import Refusal, digest, fields, label, require
 
 
@@ -43,39 +45,6 @@ def _client_url(conf):
                  u.hostname in ("127.0.0.1", "localhost", "::1") and conf.get("allow_loopback")))
             and re.fullmatch(r"[a-zA-Z0-9.:\[\]/-]+", url), "manager_url_required")
     return url
-
-
-def _occupied(net, edge):
-    address = net["edges"][edge]["address"]
-    used = {e["control_port"] for e in net["edges"].values() if e["address"] == address}
-    used.update(l["control_port"] for l in net["lines"].values() if l["edge"]==edge)
-    used.update(l["remote_port"] for l in net["lines"].values()
-                if net["edges"][l["edge"]]["address"] == address)
-    return used
-
-
-def bind(net, site, grant, edge, env, dedicated=""):
-    check_edge(grant, edge)
-    require(edge in net["edges"] and label(env) in site["environments"]
-            and grant.has("environments", env), "line_denied")
-    env_scope = site["edge_control"].get("environments", list(site["environments"]))
-    require(env in env_scope and not site["environments"][env].get("taken_over"), "line_denied")
-    key = "line-" + digest([edge, env, dedicated])[:18]
-    if key not in net["lines"]:
-        grant.approved("manage_network", dict(environment=env))
-        conf = site["edge_control"]
-        start = conf.get("tunnel_port_start", 24300)
-        busy = _occupied(net, edge) | {l["local_port"] for l in net["lines"].values()}
-        busy.update(r["port"] for r in net["routes"].values())
-        busy.update(conf.get("reserved_ports", []))
-        busy.update(conf.get("ports", [80, 443]))
-        choices = [i for i in range(start, min(start+1024, 65536)) if i not in busy]
-        require(len(choices) >= 3, "tunnel_capacity_exhausted")
-        net["lines"][key] = dict(id=key, edge=edge, environment=env, transport="frp",
-                                 dedicated=dedicated, local_port=choices[0], remote_port=choices[1],
-                                 control_port=choices[2] if any(l["edge"] == edge for l in net["lines"].values())
-                                 else net["edges"][edge]["control_port"])
-    return key
 
 
 def choose(net, host):
@@ -219,6 +188,8 @@ def plan_entry(db, site, grant, dep, release, args, bound, effect):
         net["revision"] += 1
         bound["entry_change"] = net
         effect["entry_routes"] = created
+        if additions := channels.added_lines(desired(db), net):
+            effect["added_lines"] = additions
         effect.pop("no_change", None)
     other_args = {k: v for k, v in args.items() if k != "ingress"}
     if others:
@@ -230,7 +201,10 @@ def commit_entry(db, op, bound):
     """Part of the same transaction as the verified release and its receipt."""
     net = bound.get("entry_change")
     if net is not None:
-        require(desired(db)["revision"] + 1 == net["revision"], "stale_plan")
+        previous = desired(db)
+        require(previous["revision"] + 1 == net["revision"], "stale_plan")
+        if additions := channels.added_lines(previous, net):
+            op["added_lines"] = additions
         db.put("network", "desired", net)
         op.update(network_revision=net["revision"], ingress_status="pending_verification",
                   hint="已提交路由，需通过 inspect(view=network) 和入口请求核实外部访问。")
@@ -376,7 +350,8 @@ def change(db, site, grant, net, kind, c, dep):
                 del net["edges"][key]
             return net
         if kind == "edge_add":
-            fields(c, "edge address", "environment control_port")
+            fields(c, "edge address", "environment control_port transport")
+            require("transport" not in c or c.get("environment"), "transport_requires_environment")
             try:
                 addr = ipaddress.IPv4Address(c["address"])
             except ValueError:
@@ -387,17 +362,17 @@ def change(db, site, grant, net, kind, c, dep):
             require(not addr.is_multicast and not addr.is_unspecified, "address_denied")
             require(key not in net["edges"] and key not in site.get("network", {}).get("edges", {})
                     and all(e["address"] != str(addr) for e in net["edges"].values()), "edge_exists")
-            port = _port(c.get("control_port", conf.get("control_port", 7000)))
-            require(port >= conf.get("min_port", 1024) and port not in conf.get("reserved_ports", []),
-                    "port_denied")
-            require(port not in conf.get("ports", [80, 443]), "port_conflict")
+            port = channels.control_port(conf, c.get("control_port", conf.get("control_port", 7000)))
             _client_url(conf)
             net["edges"][key] = dict(edge=key, address=str(addr), control_port=port,
                                      generation=net["revision"]+1)
         else:
-            fields(c, "edge environment")
-        if c.get("environment"):
-            bind(net, site, grant, key, c["environment"])
+            fields(c, "edge environment", "transport control_port")
+        if "environment" in c:
+            def authorize(rule):
+                require(permits_route(grant, net, rule), "route_denied")
+                grant.approved("set_ingress", db.get("deployment", rule["deployment"]))
+            bind(net, site, grant, key, c["environment"], changes=c, authorize_route=authorize)
     reconcile_rules(db, site, grant, net)
     return net
 
@@ -446,7 +421,7 @@ def callback(db, headers, kind, data):
     bearer = headers.get("Authorization", "")
     require(bearer.startswith("Bearer ") and len(bearer) > 26, "denied")
     proof = _sha(bearer[7:])
-    fields(data, "edge identity", "platform version revision status lines routes logs error listeners")
+    fields(data, "edge identity", "platform version revision status lines routes logs error listeners public_keys")
     key = label(data["edge"])
     ident = data["identity"]
     require(isinstance(ident, str) and 1 <= len(ident) <= 160, "invalid_identity")
@@ -470,14 +445,22 @@ def callback(db, headers, kind, data):
         require(record and hmac.compare_digest(record["proof"], proof)
                 and record["identity"] == ident, "denied")
         config = make_config(db, site, only=key)
-        report(db, key, data, config)
-        return config
+        unsupported = data.get("version") != "3.0" and any(
+            l["transport"] != "frp_tcp" for l in config["lines"])
+        if unsupported:
+            # A legacy client treats unknown lines as FRP, including WG's UDP port.
+            report(db, key, dict(status="pending", error="edge_runtime_upgrade"), config)
+        else:
+            report(db, key, data, config)
+    require(not unsupported, "edge_runtime_upgrade")
+    return config
 
 
 def make_config(db, site, only=None):
     """Pin every edge to its own lines. Upstream addresses stay at the origin."""
     net = desired(db)
     tokens = db.all("edge_identity")
+    observations = db.all("edge_report")
     conf = site["edge_control"]
     bind_addr = conf.get("bind", "127.0.0.1" if conf.get("allow_loopback") else "0.0.0.0")
     lines, routes = [], []
@@ -487,9 +470,18 @@ def make_config(db, site, only=None):
             continue
         remote = net["edges"][edge]
         secret = hmac.digest(bytes.fromhex(tokens[edge]["seed"]), key.encode(), "sha256").hex()
-        lines.append(dict(id=key, server=remote["address"], control_port=line["control_port"],
-                          bind=bind_addr, token=secret, local_port=line["local_port"],
-                          remote_port=line["remote_port"]))
+        mode = channels.method(line)
+        item = dict(id=key, server=remote["address"], control_port=line["control_port"],
+                    bind=bind_addr, token=secret, local_port=line["local_port"],
+                    remote_port=line["remote_port"], transport=mode)
+        if mode == "wireguard":
+            peer = line["peer_id"]
+            partner = observations.get("@origin" if only else edge, {})
+            item.update(peer_id=peer, edge_ip=line["edge_ip"], origin_ip=line["origin_ip"],
+                        peer_public_key=partner.get("public_keys", {}).get(peer, ""))
+        elif mode == "direct":
+            item["origin_address"] = line["origin_address"]
+        lines.append(item)
         for r in net["routes"].values():
             if r["links"].get(edge) != key:
                 continue
@@ -507,7 +499,7 @@ def make_config(db, site, only=None):
                                                   db.get("drain", r["deployment"], False) or {})
             routes.append(body)
     rev = digest([lines, routes])[:24]
-    return dict(revision=rev, lines=lines, routes=routes)
+    return dict(revision=rev, lines=lines, routes=routes, network_revision=net["revision"])
 
 
 def report(db, edge, row, config):
@@ -519,19 +511,40 @@ def report(db, edge, row, config):
     def stat(r):
         return "ready" if r.get("status") == "ready" else "pending"
     prev = db.get("edge_report", edge, False) or {}
-    lines = {r["id"]: stat(r) for r in row.get("lines", []) if r.get("id") in keys}
+    def records(name, permitted):
+        rows = row.get(name, [])
+        require(isinstance(rows, list), "invalid_report")
+        return [r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)
+                and r["id"] in permitted]
+    entries = records("lines", keys)
+    lines = {r["id"]: stat(r) for r in entries}
+    peers = {l["peer_id"] for l in config["lines"] if l.get("transport") == "wireguard"}
+    public_keys = {k: v for k, v in prev.get("public_keys", {}).items() if k in peers}
+    # A key can change independently of the desired network (restart or failover).
+    # Remember which peer the reported probe was actually configured to reach.
+    partners = {l["peer_id"]: l["peer_public_key"] for l in config["lines"] if l.get("peer_id")}
+    if row.get("revision") == config["revision"]:
+        updates = row.get("public_keys", {})
+        require(isinstance(updates, dict) and all(
+            k in peers and channels.valid_public_key(v) for k, v in updates.items()), "invalid_peer_key")
+        public_keys.update(updates)
+    def diagnostic(r):
+        value = r.get("error")
+        return value if isinstance(value, str) and value in channels.HINTS else ""
+    errors = {r["id"]: diagnostic(r) for r in entries if diagnostic(r)}
     status = {r["id"]: dict(status=stat(r), **{k: number(r.get(k)) for k in ("requests", "errors", "active")})
-              for r in row.get("routes", []) if r.get("id") in valid}
+              for r in records("routes", valid)}
     logs = {r["seq"]: r for r in prev.get("logs", []) if r["id"] in valid}
-    for item in row.get("logs", [])[-160:]:
-        if item.get("id") in valid:
-            seq = digest(item)[:24]
-            code = item.get("status")
-            logs[seq] = dict(seq=seq, id=item["id"], at=number(item.get("at")), ms=number(item.get("ms")),
-                             status=code if code in ("ok", "error") or type(code) is int else "unknown",
-                             backend=str(item.get("backend", ""))[:80])
+    for item in records("logs", valid)[-160:]:
+        seq = digest(item)[:24]
+        code = item.get("status")
+        logs[seq] = dict(seq=seq, id=item["id"], at=number(item.get("at")), ms=number(item.get("ms")),
+                         status=code if code in ("ok", "error") or type(code) is int else "unknown",
+                         backend=str(item.get("backend", ""))[:80])
     db.put("edge_report", edge, dict(observed=now(), revision=str(row.get("revision", ""))[:64],
-           current=config["revision"], status=stat(row), lines=lines, routes=status,
+           current=config["revision"], network_revision=config.get("network_revision"),
+           public_keys=public_keys, partners=partners, errors=errors, error=diagnostic(row),
+           status=stat(row), lines=lines, routes=status,
            logs=list(logs.values())[-250:]))
 
 
@@ -632,9 +645,32 @@ def inspect(db, site, grant, scope=None):
         zones.append(dict(row, records=visible))
     for ident, line in net["lines"].items():
         if grant.has("edges", line["edge"]) and grant.has("environments", line["environment"]):
-            obs = reports.get(line["edge"])
-            ok = all(_fresh(v) and v["lines"].get(ident) == "ready" for v in (obs, connector))
-            lines.append(dict(line, status="ready" if ok else "pending"))
+            obs = reports.get(line["edge"], {})
+            both = (obs, connector)
+            mode = channels.method(line)
+            exchanged = True
+            if mode == "wireguard":
+                peer = line["peer_id"]
+                exchanged = all(v.get("public_keys", {}).get(peer)
+                                and v["public_keys"][peer] == other.get("partners", {}).get(peer)
+                                for v, other in (both, both[::-1]))
+            ok = exchanged and all(_fresh(v) and v.get("network_revision") == net["revision"]
+                                   and v["lines"].get(ident) == "ready" for v in both)
+            result = dict(line, transport=mode, status="ready" if ok else "pending")
+            result.pop("origin_address", None)
+            if not ok:
+                faults = [(side, v.get("errors", {}).get(ident) or v.get("error"))
+                          for side, v in (("公网节点", obs), ("环境网关", connector))
+                          if v.get("network_revision") == net["revision"] and now()-v.get("observed", 0)<15000]
+                faults = [p for p in faults if p[1] in channels.HINTS]
+                if line["edge"] not in tokens:
+                    side, reason = "", "awaiting_install"
+                else:
+                    side, reason = next((p for p in faults if p[1] not in
+                        ("wireguard_peer_pending", "line_unreachable", "wireguard_unreachable")),
+                        faults[0] if faults else ("", "syncing"))
+                result.update(error=reason, hint=(side + " · " if side else "") + channels.HINTS[reason])
+            lines.append(result)
     ok_lines = {r["id"] for r in lines if r["status"] == "ready"}
     for rule in net["routes"].values():
         if not permits_route(grant, net, rule):
@@ -679,7 +715,7 @@ def inspect(db, site, grant, scope=None):
                 external_routes.append(dict(route=record["ingress_id"], external=True,
                     deployment=dep["deployment"], application=dep["project"], environment=dep["environment"],
                     endpoint=record["endpoint"], domain=host, path=record["path"], edges=record["edges"],
-                    status=record["public_check"]))
+                    lines=record["lines"], status=record["public_check"]))
                 published.add(host)
     for name, edge in network.get("edges", {}).items():
         if grant.has("edges", name):
@@ -689,8 +725,8 @@ def inspect(db, site, grant, scope=None):
             assignments.update(r["environment"] for r in external_routes if name in r["edges"])
             for env in sorted(assignments):
                 if grant.has("environments", env):
-                    transport = "frp" if env in edge.get("tunnels", {}) or edge.get("tunnel") else "direct"
-                    lines.append(dict(edge=name, environment=env, transport=transport, status="external", external=True))
+                    lines.append(dict(edge=name, environment=env, status="external", external=True,
+                                      **edge_line(network, edge, env)))
     for zone in network.get("zones", []):
         suffix = zone["name"]
         if grant.has("zones", suffix) or any(h == suffix or h.endswith("."+suffix) for h in published):
@@ -723,6 +759,7 @@ def inspect(db, site, grant, scope=None):
             edges, zones, lines, routes = map(matching, (edges, zones, lines, routes))
             external_routes = matching(external_routes)
     return dict(edges=edges, zones=zones, lines=lines, routes=routes, external_routes=external_routes,
+                **transport_options(site, grant),
                 can_issue_installer=allowed(grant, "edge_installer") and allowed(grant, "manage_network"),
                 revision=net["revision"], listener_ports=site.get("edge_control", {}).get("ports", [80, 443]))
 
@@ -822,7 +859,7 @@ def _gateway_loop(server, done, active):
                     site = db.site()
                     conf = site["edge_control"]
                     cfg = make_config(db, site)
-                if cfg["lines"] or connector:
+                if cfg["lines"] or connector or (db.path / "return_gateway" / "wireguard").is_dir():
                     if not connector:
                         connector = Connector(db.path / "return_gateway", frp_dir=conf.get("frp_dir"))
                     data = connector.apply(cfg)

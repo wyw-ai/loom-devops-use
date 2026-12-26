@@ -19,3 +19,9 @@
 若没有匹配项，向站点管理员说明仓库、预期运行环境和所需的来源、运行位置或授权，请对方核准。未授权与未配置在调用侧可能表现相同。不要读取站点内部配置、凭据或改写授权来补齐候选。不要改用示例应用、绕过站点直接启动业务进程或将克隆成功当作发布。
 
 获得唯一获准目标后，按 `preview → apply → get_operation → inspect` 核对操作结果。PowerShell 可用 `'{"intent":"launch"}' | python start.py call options -` 传入 JSON。访问地址只从已核验的入口或已公开的应用信息取，缺少时说明需要确认的入口。
+
+## 关联公网节点与环境
+
+先查 `inspect(view="network")`。调整线路用 `options(intent="line_bind")`，按返回的节点、环境和可选方式预览。新关联默认用 WireGuard，沿用已有线路时省略 `transport`。只开放 TCP 的站点可显式选择 FRP TCP 或 FRP WebSocket。私网直连仅限已登记的环境。首次用 Compose 启动 WireGuard 时，按[回源方式与端口](docs/edge-setup.md#transport)选对应的覆盖文件。
+
+切换前核对受影响路由、长连接和所需端口。切换后查两端线路和入口状态，再用实际请求核验。安装命令由操作员在公网节点执行。不要把安装命令、节点身份或私钥放进模型上下文。

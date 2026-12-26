@@ -58,7 +58,8 @@ const states={running:'运行中',stopped:'已停止',removed:'已下线',failed
 const errorText={
   listener_required:'站点有多个对外监听或缺少默认协议。请先内网发布，再到域名与路由选择协议和端口。',
   invalid_address:'请输入有效的公网 IPv4 地址。',edge_exists:'节点标识或地址已存在。',zone_exists:'根域名已登记。',
-  listener_denied:'该端口未获准作为业务入口。',port_denied:'该端口未获准作为控制端口。',port_conflict:'端口已占用。',
+  listener_denied:'该端口未获准作为业务入口。',port_denied:'该端口未获准，请核对站点允许范围和保留端口。',
+  port_conflict:'端口已占用。请换一个端口，或在新建线路时留空让站点分配。',
   invalid_weights:'请为每个副本指定 1 到 100 的整数权重。',certificate_mismatch:'证书与域名或公网地址不匹配。',
   missing_edges:'请至少选择一个节点。',unknown_edge:'该公网节点未登记。',route_conflict:'同一监听下已存在该路径。',
   domain_denied:'该域名或解析区域未获授权。',zone_denied:'未授权此区域。',zone_in_use:'请先移除该区域下的解析记录。',record_in_use:'请先解绑使用该记录的路由。',
@@ -67,6 +68,21 @@ const errorText={
   unsupported_replica_action:'该运行方式目前不支持此副本操作。',already_enrolled:'该节点已绑定，请刷新查看。',
   denied:'凭据无效或没有访问权限',read_only:'当前站点只允许读取',stale_plan:'资源已变化，请重新预检',approval_required:'尚未收到站点批准，请保留这份计划。',invalid_input:'请检查变更参数',invalid_fields:'请核对参数名称和必填项',not_found:'没有找到该资源',not_running:'应用未运行',manager_busy:'站点繁忙，请稍后再试',stale_cursor:'资源已变动，请刷新后重试',dns_not_ready:'解析尚未就绪',tls_not_ready:'证书尚未就绪',business_not_ready:'业务响应尚未通过',wrong_route:'命中其他入口',auth_not_enforced:'访问控制未生效',network_unavailable:'网络不可用'};
 Object.assign(errorText,{
+  unsupported_transport:'请选择可用的连接方式。',transport_denied:'站点已禁用此连接方式，请刷新后重新选择。',
+  transport_requires_environment:'请先选择回源环境。',invalid_transport_settings:'请管理员检查站点启用的连接方式和默认值。',
+  direct_origin_required:'请管理员先为此环境配置可信的回源地址。',direct_has_no_control_port:'直连无需隧道端口。',
+  direct_unreachable:'请核对专网可达性及回源地址。',direct_bind_failed:'请检查环境的回源地址和端口占用。',
+  line_denied:'请检查节点和环境的关联权限。',route_denied:'请检查受影响路由的管理权限。',
+  tunnel_capacity_exhausted:'站点端口不足，请管理员检查可分配范围。',line_unreachable:'请检查两端网络及端口放行情况。',
+  frp_exit:'请查看 FRP 进程日志和端口占用。',frp_install_retry:'正在重试安装 FRP，请检查下载网络。',
+  frp_binary_missing:'请在两端预装 FRP，或允许自动下载。',
+  wireguard_linux_required:'WireGuard 需要两端运行 Linux。',wireguard_tools_missing:'请在两端安装 iproute2 和 wireguard-tools。',
+  wireguard_permission:'请检查两端进程的网络管理权限（CAP_NET_ADMIN）。',wireguard_key_error:'请检查本机密钥目录权限。',
+  wireguard_peer_pending:'正在等待对端登记。',wireguard_peer_invalid:'请检查对端的 WireGuard 配置。',
+  wireguard_pool_exhausted:'地址池不足，请管理员检查在用线路。',invalid_wireguard_pool:'请管理员检查 WireGuard 地址池设置。',
+  wireguard_address_conflict:'请检查地址池和已有网段是否重叠。',wireguard_interface_conflict:'请核对两端的网卡名称占用情况。',
+  wireguard_config_failed:'请检查两端内核支持和网络管理权限。',wireguard_port_busy:'UDP 端口已被占用，请更换端口。',
+  wireguard_unreachable:'请核对公网节点的 UDP 端口和两端握手状态。',
   binding_required:'请核对依赖资源及使用权限。',
   missing_resource:'没有符合要求的资源。请在目标环境的「资源与配置」核对能力、健康状态、剩余容量和权限。',
   missing_capability:'目标环境缺少所需能力，请检查「资源与配置」。',
@@ -378,7 +394,7 @@ function help(){
     ['grid','应用','在「添加应用」登记 GitHub 仓库，或从模板选择「仅登记」「一键拉起」。在发布页管理 Release、重启和回滚。','project'],
     ['server','环境',r?'例如应用 '+r.project+' 在 '+r.environment+' 中的部署名为 '+nameOf(r)+'。打开环境查看资源、运行副本和线路。':'查看主机、依赖分配、运行副本和线路。','environment'],
     ['world','根域名管理','将根记录、泛解析或单个名称关联到公网节点。外部 DNS 还需要在域名服务商处配置解析。','zone'],
-    ['flow','公网节点管理','添加节点后，在目标主机执行安装命令。确认回源线路就绪，再到应用的「环境」页添加域名或裸 IP 入口。','edge']
+    ['flow','公网节点管理','为每个环境选择回源方式，在节点运行安装命令。WireGuard 需放行 UDP，FRP 需放行 TCP。线路就绪后，到应用的「环境」页添加域名或裸 IP 入口。','edge']
   ];
   for(const [icon,title,desc,key] of items)
     body.append(itemName(title,desc,node('span','mark',svg(icon)),()=>{$('picker').close();return showPage(key)},'resource'));
@@ -631,16 +647,21 @@ function serviceRow(r){
   const d=cache.get(r.deployment)||r;
   const open=itemName(nameOf(r),r.project,mark(r),()=>openResource(r,'network'),'service-name');
   const entries=routesFor(d);
-  const edges=uniqueValues(entries.flatMap(i=>i.edges),e=>e);
-  const tunnels=uniqueValues((d.routes||[]).flatMap(i=>i.tunnels),t=>t);
+  const managed=networkState?.routes.filter(i=>i.deployment===r.deployment)||[];
+  const edges=uniqueValues([...entries,...managed].flatMap(i=>i.edges),e=>e);
+  const tunnels=uniqueValues([...managed.flatMap(routeLines).map(l=>transportName(l.transport)),
+    ...(d.routes||[]).flatMap(siteTunnels)],t=>t);
   const links=entries.map(i=>{
     const href=urlFor(d,i);
     return href?link(href,i.domain+i.path):node('span','',i.domain+i.path);
   });
+  for(const route of managed)links.push(node('span','',routeAddress(route)));
   const block=node('div','address',...(links.length?links:[r.domains?.join('、')||'配置入口']));
   const label=d.ingress_status==='verified'?'已验证':entries.length?ingressLabel(d):'未开放';
+  const current=managed.find(i=>i.status!=='ready')||managed[0];
   const row=node('div','service network-row',open,block,node('span','edge',edges.join('、')||r.edges?.join('、')||'—'),
-    node('span','tunnels',tunnels.join('、')||r.tunnels?.join('、')||'—'),badge(label,d.ingress_status==='verified'?'ok':''),
+    node('span','tunnels',tunnels.join('、')||r.tunnels?.join('、')||'—'),
+    current?statusBadge(current.status):badge(label,d.ingress_status==='verified'?'ok':''),
     button('管理',()=>openResource(r,'network'),'text'));
   row.onclick=safe(e=>{if(!e.target.closest('a,button'))return openResource(r,'network')});
   return row;
@@ -744,7 +765,7 @@ function renderList(){
   renderGraph();
   if(!rows.length){empty('此环境尚未关联应用。');return}
   $('list').append(node('div','service network-row columns',
-    ...['部署 / 应用','域名与路径','公网节点','穿透线路','公网入口',''].map(t=>node('span','',t))));
+    ...['部署 / 应用','地址与路径','公网节点','回源线路','公网入口',''].map(t=>node('span','',t))));
   const queue=[];
     for(const r of rows){
       const line=serviceRow(r);
@@ -851,7 +872,7 @@ function paintGraph(){
   const host=url?link(url,r.domain):r.domain;
   $('flowHealth').replaceChildren(badge(verified?'此域名已验证':ingressLabel(d),verified?'ok':'warn'));
   const nodes=[['globe','访问域名',host],['machines','公网节点',r.edges.join(' / ')]];
-  if(p?.tunnels?.length)nodes.push(['tunnel','穿透线路',p.tunnels.join(' / ')]);
+  if(p?.tunnels?.length)nodes.push(['tunnel','穿透线路',siteTunnels(p).join(' / ')]);
   nodes.push(['cluster','目标部署',nameOf(row)]);
   const flow=node('div','flow'+(verified?' online':''));
   for(const [shape,label,value] of nodes){
@@ -1238,7 +1259,7 @@ function showNetwork(d){
       if(r.deny){row.append(node('p','','已保留拒绝规则'));$('routes').append(row);continue}
       const groups=r.backends.map(b=>b.group+' '+b.weight+'%').join(' / ');
       const strategy=({failover:'主备',single:'单节点',active_active:'多节点'})[r.strategy]||r.strategy;
-      row.append(pairs({'转发应用':r.service,'内部端点':r.endpoint,'访问':r.access==='authenticated'?'需要认证':'公开','节点':strategy+' · '+r.edges.join(' / '),'分流':groups,'穿透线路':p?.tunnels,'转发目标':p?.members}));
+      row.append(pairs({'转发应用':r.service,'内部端点':r.endpoint,'访问':r.access==='authenticated'?'需要认证':'公开','节点':strategy+' · '+r.edges.join(' / '),'分流':groups,'回源线路':siteTunnels(p),'转发目标':p?.members}));
       const checks=(d.public_checks||[]).filter(c=>c.domain===r.domain&&(!c.path||c.path===r.path));
       for(const c of checks)row.append(node('p','evidence',evidence(c)));
       row.append(node('div','line',button('添加别名',()=>editRoute(r)),button('更换域名',()=>editRoute(r,true)),button('解绑',()=>routeDraft({remove:[withdrawal(r)]}),'text danger')));
@@ -1765,7 +1786,7 @@ function showPlan(pre,a,input){
     '解绑地址':input.remove?.map(x=>{const r=detail.ingress?.find(i=>i.ingress_id===x.ingress_id);return r?r.domain+r.path:x.ingress_id}).join('、'),
     '变更后的地址':(pre.ingress||input.ingress||[]).map(r=>r.domain+(r.path||'/')+(r.deny?'（拒绝访问）':'')).join('、'),
     '保留内容':pre.retained?.map(v=>keep[v]||v),'待清理制品':a==='prune'?pre.candidates?.join('、'):undefined,'待绑定资源':pre.dependency,
-    '所需能力':pre.missing?.join('、'),'原因':errorText[pre.code]||pre.hint||pre.code,'计划有效期':pre.expires_in_seconds&&pre.expires_in_seconds+' 秒'}));
+    '所需能力':pre.missing?.join('、'),'原因':errorText[pre.code]||(!pre.line&&pre.hint)||pre.code,'计划有效期':pre.expires_in_seconds&&pre.expires_in_seconds+' 秒'}));
   planRoutes(pre,body);
   if(pre.assembly?.length){
     const rows=node('div','allocations');

@@ -50,6 +50,7 @@ def build(output):
         "manager/units.py",
         "manager/surface.py",
         "manager/edge_control.py",
+        "manager/links.py",
         "providers/edge_runtime.py",
         "web/inventory.js",
         "web/fabric.js",

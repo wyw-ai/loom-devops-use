@@ -3,8 +3,10 @@
 Run with LOOM_EDGE_FRP_DIR pointing to the local frps and frpc binaries.
 """
 import contextlib
+import base64
 import http.client
 import http.server
+import json
 import os
 import secrets
 import shutil
@@ -36,6 +38,13 @@ class Routing(unittest.TestCase):
         self.assertIsNone(rt.choose_route(group, "app.loom.test", "/apix"))
         self.assertIsNone(rt.choose_route(group, "a.b.loom.test", "/"))
         self.assertIsNone(rt.choose_route(group, "loom.test", "/"))
+
+    def test_tcp_keepalive_without_application_payload(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            rt.keepalive(sock)
+            self.assertEqual(sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE), 1)
+            if hasattr(socket, "TCP_KEEPIDLE") and os.name == "posix":
+                self.assertEqual(sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE), 25)
 
     def test_pool(self):
         p = rt.Pool()
@@ -103,8 +112,7 @@ class Echo(socketserver.BaseRequestHandler):
             self.request.sendall(b"tcp/" + data)
 
 
-@unittest.skipUnless(os.environ.get("LOOM_EDGE_FRP_DIR"), "Set LOOM_EDGE_FRP_DIR to run real FRP")
-class RealFlow(unittest.TestCase):
+class Flow:
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -130,7 +138,8 @@ class RealFlow(unittest.TestCase):
 
     def line(self, name):
         return dict(id=name, server=HOST, bind=HOST, token=secrets.token_hex(24),
-                    control_port=self.port(), remote_port=self.port(), local_port=self.port())
+                    control_port=self.port(), remote_port=self.port(), local_port=self.port(),
+                    **self.settings)
 
     def serve(self, name, cls=http.server.ThreadingHTTPServer, handler=Handler):
         server = cls((HOST, 0), handler)
@@ -247,6 +256,190 @@ class RealFlow(unittest.TestCase):
         self.converge(dict(cfg, revision="r2", routes=[rule, new]))
         self.assertTrue(request("other.loom.test", "other.loom.test").endswith(b"secure"))
         self.assertIn(b"HTTP/1.1 400", request("app.loom.test", "other.loom.test"))
+
+
+@unittest.skipUnless(os.environ.get("LOOM_EDGE_FRP_DIR"), "Set LOOM_EDGE_FRP_DIR to run real FRP")
+class RealFlow(Flow, unittest.TestCase):
+    settings = dict(transport="frp_tcp")
+
+    def test_switch_preserves_other_environment_websocket(self):
+        stable = dict(self.line("stable"), transport="direct", origin_address=HOST)
+        changing = self.line("changing")
+        changing.pop("transport")  # Initial pre-channel configurations defaulted to FRP TCP.
+        port = self.port()
+        apps = [self.serve(n) for n in ("stable", "changing")]
+        routes = [dict(id=s.name, line=s.name, bind=HOST, port=port, protocol="http",
+                       host=s.name + ".loom.test", backends=[dict(host=HOST, port=s.server_port)])
+                  for s in apps]
+        cfg = dict(revision=1, lines=[stable, changing], routes=routes)
+        self.converge(cfg)
+        self.assertEqual(self.fetch(port, "changing.loom.test"), (200, b"changing"))
+        with socket.create_connection((HOST, port), timeout=5) as client, client.makefile("rb") as stream:
+            client.sendall(b"GET /ws HTTP/1.1\r\nHost: stable.loom.test\r\n"
+                           b"Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+            self.assertIn(b" 101 ", stream.readline())
+            while stream.readline() != b"\r\n":
+                pass
+            for mode in ("frp_websocket", "direct", "frp_tcp"):
+                cfg["revision"] += 1
+                cfg["lines"][1] = dict(changing, transport=mode, origin_address=HOST)
+                self.converge(cfg)
+                for client_side in (self.edge, self.local):
+                    self.assertEqual("changing" in client_side.engine.children.children, mode != "direct")
+                self.assertEqual(self.fetch(port, "changing.loom.test"), (200, b"changing"))
+                self.assertEqual(self.fetch(port, "stable.loom.test"), (200, b"stable"))
+            client.sendall(b"alive")
+            self.assertEqual(stream.read(5), b"alive")
+
+
+@unittest.skipUnless(os.environ.get("LOOM_EDGE_FRP_DIR"), "Set LOOM_EDGE_FRP_DIR to run real FRP")
+class WebSocketFlow(Flow, unittest.TestCase):
+    settings = dict(transport="frp_websocket")
+
+
+class DirectFlow(Flow, unittest.TestCase):
+    settings = dict(transport="direct", origin_address=HOST)
+
+    @patch.object(rt, "frp_binary", side_effect=AssertionError("unexpected FRP install"))
+    def test_mixed_lines_do_not_block_healthy_direct(self, _):
+        direct = self.line("healthy")
+        bad = dict(self.line("missing"), transport="wireguard", peer_id="x",
+                   edge_ip="10.55.20.11", origin_ip="10.55.20.12")
+        cfg = dict(lines=[bad, direct], revision=1, routes=[])
+        with patch.object(rt.sys, "platform", "win32"):
+            for client in [self.local, self.edge]:
+                report = client.apply(cfg)
+                self.assertEqual(report["status"], "pending", report)
+                self.assertEqual(report["lines"][0]["error"], "wireguard_linux_required")
+                self.assertEqual(report["lines"][1]["status"], "ready")
+        bad.pop("origin_ip")
+        self.assertEqual(self.edge.apply(cfg)["lines"][1]["status"], "ready")
+        bad.update(transport="direct", origin_address="0.0.0.0")
+        self.assertEqual(self.local.apply(cfg)["lines"][0]["error"], "direct_bind_failed")
+        bad.update(transport="frp_tcp")
+        self.local.frp_dir = self.root / "missing-binary"
+        with patch.object(rt, "frp_binary", side_effect=rt.Invalid("frp_binary_missing")):
+            report = self.local.apply(cfg)
+            self.assertEqual(report["lines"][0]["error"], "frp_binary_missing")
+            self.assertEqual(report["lines"][1]["status"], "ready")
+
+
+class WireGuardTests(unittest.TestCase):
+    """Exercise link ownership and recovery without manipulating host interfaces."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.devices, self.routes, self.commands = {}, [], []
+        self.public = base64.b64encode(b"a" * 32).decode()
+        self.remote = base64.b64encode(b"b" * 32).decode()
+        self.line = dict(id="web", peer_id="peer", transport="wireguard", edge_ip="10.77.1.1",
+                         origin_ip="10.77.1.2", server="192.0.2.1", control_port=41736,
+                         local_port=29001, peer_public_key=self.remote)
+        for swap in (patch.object(rt.sys, "platform", "linux"),
+                     patch.object(rt.shutil, "which", return_value="available"),
+                     patch.object(rt, "wg_command", self.command)):
+            swap.start()
+            self.addCleanup(swap.stop)
+        self.wg = rt.WireGuard(self.root, edge=False)
+
+    def command(self, *args, data=None):
+        self.commands.append(args)
+        if args == ("wg", "genkey"):
+            return b"local-only"
+        if args == ("wg", "pubkey"):
+            self.assertEqual(data, b"local-only\n")
+            return self.public.encode()
+        if args[:2] == ("wg", "show"):
+            return self.public.encode()
+        if args == ("ip", "-j", "link", "show"):
+            return json.dumps([dict(ifname=k, ifalias=v) for k, v in self.devices.items()]).encode()
+        if args == ("ip", "-j", "-4", "route", "show", "table", "all"):
+            return json.dumps([dict(dst="default", dev="eth0"), *self.routes]).encode()
+        if args[:4] == ("ip", "link", "add", "dev"):
+            self.assertNotIn(args[4], self.devices)
+            self.devices[args[4]] = ""
+        if args[:4] == ("ip", "link", "set", "dev") and args[5] == "alias":
+            self.devices[args[4]] = args[6]
+        if args[:4] == ("ip", "link", "del", "dev"):
+            del self.devices[args[4]]
+        return b""
+
+    def test_shared_peer_and_orphan_recovery(self):
+        raw = dict(self.line, id="raw", local_port=29002)
+        errors = {}
+        keys = self.wg.prepare([dict(self.line, peer_public_key="")], errors)
+        self.assertEqual(keys, {"peer": self.public})
+        self.assertEqual(errors, {"web": "wireguard_peer_pending"})
+        self.assertFalse(self.devices)
+        errors.clear()
+        self.wg.prepare([self.line, raw], errors)
+        self.assertFalse(errors)
+        iface, = self.devices
+        self.assertEqual(len(iface), 15)
+        self.assertIn(("ip", "-4", "route", "add", "10.77.1.1/32", "dev", iface,
+                       "src", "10.77.1.2"), self.commands)
+        config, = [c for c in self.commands if c[:2] == ("wg", "set")]
+        self.assertEqual(config[5:], ("listen-port", "0", "peer", self.remote, "allowed-ips",
+                                      "10.77.1.1/32", "endpoint", "192.0.2.1:41736",
+                                      "persistent-keepalive", "25"))
+        self.assertNotIn("local-only", str(self.commands))
+        before = self.commands.copy()
+        self.wg.prepare([raw], errors)
+        self.wg.prune({"peer"}, forget=True)
+        self.assertEqual(self.commands, before)
+        self.assertTrue(self.devices)
+        self.devices["wg0"] = "not-owned"
+        restarted = rt.WireGuard(self.root, edge=False)
+        restarted.prune((), forget=True)
+        self.assertEqual(self.devices, {"wg0": "not-owned"})
+        self.assertFalse(list(self.wg.directory.glob("*.key")))
+
+    def test_foreign_device_and_route_conflicts_never_taken_over(self):
+        iface = self.wg.interface("peer")
+        self.devices[iface] = "not-owned"
+        errors = {}
+        self.wg.prepare([self.line], errors)
+        self.assertEqual(errors["web"], "wireguard_interface_conflict")
+        self.wg.prune((), forget=True)
+        self.assertEqual(self.devices[iface], "not-owned")
+        self.devices.clear()
+        errors.clear()
+        self.routes.append({"dst": "10.77.1.0/24", "dev": "other"})
+        self.wg.prepare([self.line], errors)
+        self.assertEqual(errors["web"], "wireguard_address_conflict")
+        self.assertFalse(any(c[:2] == ("ip", "link") for c in self.commands))
+
+    def test_edge_port_busy_and_separate_peer(self):
+        edge = rt.WireGuard(self.root, edge=True)
+        alternate = dict(self.line, peer_id="peer2", edge_ip="10.77.2.1", origin_ip="10.77.2.2",
+                         control_port=41737, id="other")
+        def occupied(*args, **kwargs):
+            if args[:2] == ("wg", "set") and "41736" in args:
+                raise rt.Invalid("wireguard_port_busy")
+            return self.command(*args, **kwargs)
+        errors = {}
+        with patch.object(rt, "wg_command", occupied):
+            edge.prepare([self.line, alternate], errors)
+        self.assertEqual(errors, {"web": "wireguard_port_busy"})
+        self.assertEqual(list(self.devices), [edge.interface("peer2")])
+        config, = [c for c in self.commands if c[:2] == ("wg", "set")]
+        self.assertEqual(config[5:], ("listen-port", "41737", "peer", self.remote,
+                                      "allowed-ips", "10.77.2.2/32"))
+        edge.prune()
+        self.assertFalse(self.devices)
+        self.assertEqual(len(list(edge.directory.glob("*.key"))), 2)
+
+    def test_missing_tools_and_conflicting_peer_data(self):
+        errors = {}
+        with patch.object(rt.shutil, "which", return_value=None):
+            self.assertFalse(self.wg.prepare([self.line], errors))
+        self.assertEqual(errors, {"web": "wireguard_tools_missing"})
+        errors.clear()
+        self.wg.prepare([self.line, dict(self.line, id="raw", control_port=99)], errors)
+        self.assertEqual(errors, {"web": "wireguard_peer_invalid", "raw": "wireguard_peer_invalid"})
+        self.assertFalse(self.commands)
 
 
 if __name__ == "__main__":

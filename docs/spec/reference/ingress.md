@@ -10,6 +10,21 @@
 
 路由归属部署。变更线路或解析导致已有域名切换节点时，要逐项校验受影响部署和节点的授权。发布新版本缺少现有端点、固定权重与副本不匹配、摘除最后一个后端或下线保有入口的部署均应阻止提交。回滚复用历史制品，不恢复当年的副本数和网络配置。`ready` 只代表当前可观测的链路条件满足，宣称公网访问通过需要外部客户端的实际响应。
 
+<a id="transport"></a>
+
+## 管理台与 Agent 共用的线路契约
+
+使用已有的 `options`、`preview`、`apply` 和 `inspect`。已知公网节点时直接查 `line_bind`，新节点可在 `edge_add` 时同时关联环境。路由的 `protocol` 和 `port` 表示终端用户访问方式，`changes.transport` 和 `changes.control_port` 仅用于节点到环境的线路。作用域与运行条件见[连接方式](../architecture/ingress.md#transport)。
+
+1. 查看候选的 `environments`、`transports`、`default_transport`、`direct_environments` 和 `default_control_port`。未要求换方式时省略 `transport`。未要求指定端口时由站点分配，以预览为准。新关联按站点默认值，已有线路保留当前选择。修改原线路可先 `inspect(view="network",environment=...)` 确认影响范围。
+2. 例如关联已有节点，在 `preview` 传 `{"ref":"<候选引用>","changes":{"edge":"east","environment":"prod"}}`。若明确要求改用 FRP TCP，向同一结构的 `changes` 增加 `"transport":"frp_tcp"`。其余可选值为 `wireguard`、`frp_websocket`、`direct`，仅限候选允许的范围。直连仅限站点指定的环境，不传接入口。调用者不能提交私网地址、接口名、私钥或代理配置。
+3. `preview` 返回 `line` 摘要，包括节点、环境、实际选定方式、分配端口和 `line.affected_routes` 影响路由数。顶层 `affected_routes` 列出受影响的路由引用。`line.control_port` 为主线路接入口，`line.control_ports` 汇总主线路与专线需要开通的接入口。WireGuard 共享一个 UDP 端口，FRP 可能需多个 TCP 端口，直连无需开通隧道。切换时核对 `previous_transport` 与 `transport`，确认允许中断再提交。无差异时 `no_change`，不发起 `apply`。预检后若授权、站点配置或路由发生变化，重新取候选与预览。
+4. 操作成功表示登记已提交。再用 `inspect(view="network")` 按同一节点和环境核对线路状态、原因与建议。线路就绪后仍需核验端点、域名与实际请求。待安装、工具或权限缺失、线路不可达等情况都不能宣称外网已经打通。
+
+配置路由、调整解析或随发布创建入口时，若需同时新增主线路或专线，预览和回执通过 `added_lines` 按节点与环境列出本次新增路径的 `transport` 和 `control_ports`。如需其他方式，先单独关联环境或调整线路，再重新预览。
+
+站点已有网关的线路始终只读，`external=true`、`status=external`。站点声明 [外管首选线路](../../network-providers.md) 时，网络目录与路由中的 `lines` 用 `tunnel`、`transport` 表示主用，通过 `standby.tunnel`、`standby.transport` 表示保留的回滚线路。部署路由的 `tunnels` 仅列主用引用。外管线路状态与域名探测结果分别展示。即使上次探测成功，也不能据此推断某条隧道当前已就绪或可自动切换。
+
 <a id="endpoint"></a>
 
 ## 应用声明什么

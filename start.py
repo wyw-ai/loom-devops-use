@@ -85,6 +85,10 @@ def edge_profile(*, local=False, offline=False, compose=False):
                 reserved_ports=sorted(reserved), allow_endpoints=["web"] if local else ["*"],
                 environments=["local"], bind="127.0.0.1" if local else "0.0.0.0",
                 allow_loopback=local, loopback_only=local)
+    if local:
+        # The loopback demo has no second network namespace.
+        conf.update(default_transport="frp_tcp", transports=["frp_tcp", "frp_websocket", "direct"],
+                    direct_origins={"local": "127.0.0.1"})
     frp = os.getenv("LOOM_EDGE_FRP_DIR")
     if compose:
         conf["frp_dir"] = "/opt/loom/frp"

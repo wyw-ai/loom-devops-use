@@ -47,9 +47,11 @@ const old = {domain:'old.example.com',endpoint:'web',path:'/music',ingress_id:'i
   edges:['bj'],strategy:'single',backends:[{group:'default',weight:100}],access:'authenticated'};
 const network = {zones:['example.com'],edges:['bj'],tunnels:['west'],endpoints:['web']};
 const requests = [], errors = [];
+const siteLine = {edge:'bj',environment:'test',transport:'wireguard',tunnel:'west',external:true,
+  status:'external',standby:{tunnel:'original',transport:'frp_tcp'}};
 const routed = {...dep,ingress_status:'verified',replicas:2,ingress:[old],
   routes:[{...old,public_check:'passed',url:'https://old.example.com/music',
-    members:['one','two'],tunnels:['west']}],
+    members:['one','two'],tunnels:['west'],lines:[siteLine]}],
   public_checks:[{domain:old.domain,business:'passed',requests:[
     {ingress_id:old.ingress_id,path:'/music/webui/',status:200}]}]};
 let passed = false;
@@ -71,7 +73,7 @@ async function check(page) {
       slots:[{environment:'test',project:'music',name:'music-next'}]}}});
     if (action === 'interaction.inspect' && input.view === 'network') return route.fulfill({json:{
       zones:[{zone:'example.com',external:true,records:[]}],edges:[{edge:'bj',external:true,status:'external'}],
-      routes:[],lines:[{edge:'bj',environment:'test',transport:'frp',status:'external'}],intents:[],
+      routes:[],lines:[siteLine],intents:[],
       external_routes:[{route:'ing-x',application:'music',domain:old.domain,environment:'test',deployment:dep.deployment,
         path:old.path,edges:['bj'],status:passed?'verified':'pending',external:true}],
     }});
@@ -163,6 +165,7 @@ async function check(page) {
   assert.ok(await page.locator('html.dark').count());
   await go('network');
   await $('list').locator('.tunnels').filter({hasText:'west'}).waitFor();
+  await $('list').locator('.tunnels').filter({hasText:'WireGuard 主用 · FRP · TCP 备用'}).waitFor();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await $('list').locator('.service-name').click();
   await $('routes').locator('.route').waitFor();

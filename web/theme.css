@@ -351,7 +351,7 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
   .network-row .verdict{grid-row:1;grid-column:2}
   .service.network-row .edge,.network-row .tunnels{grid-row:3;display:block;font-size:11px;color:var(--muted)}
   .network-row .edge:before{content:'节点 · '}
-  .network-row .tunnels:before{content:'穿透 · '}
+  .network-row .tunnels:before{content:'回源 · '}
   .network-row .go{display:none}
   .resource{padding-inline:14px;gap:9px}
   .historyRow .mark{display:none}
@@ -628,3 +628,38 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
 .secondary .danger{margin-top:10px}
 #planView .danger,.guidance.danger{color:var(--red)}
 #planView .table-scroll{margin-inline:-8px}
+
+/* The connection belongs to the node / environment pair. Keep the mode,
+   prerequisites and port together when the form narrows. */
+.link-picker{border:0;padding:0;margin:0;min-width:0}
+.link-picker legend{color:var(--second);font-size:13px;font-weight:550;padding:0 0 8px}
+.link-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.scroll .link-choice{display:flex;align-items:flex-start;gap:9px;margin:0;padding:11px 12px;border:1px solid var(--border);border-radius:12px;cursor:pointer}
+.scroll .link-choice input[type=radio]{accent-color:var(--accent);flex:none;width:15px;height:15px;min-height:0;margin:2px 0 0;padding:0;cursor:inherit}
+.link-choice b{color:var(--ink);font-size:14px;font-weight:600}
+.link-choice small{display:block;color:var(--second);font-size:12px;line-height:1.4;margin-top:4px}
+.link-choice:has(:disabled){background:var(--soft);border-color:var(--line);cursor:not-allowed}
+.link-choice:has(:disabled) b{color:var(--muted)}
+.link-choice:hover:has(:enabled),.link-choice:has(:focus-visible){border-color:var(--accent)}
+.link-choice:has(:checked:enabled){border-color:var(--accent);background:var(--lavender)}
+.link-choice:has(:checked:enabled) b{color:var(--purple)}
+.link-tag{display:inline-block;vertical-align:1px;font-size:11px;color:var(--purple);background:var(--lavender);border-radius:6px;padding:1px 5px;margin-left:5px}
+.link-choice:has(:checked) .link-tag{background:var(--paper)}
+.link-note,.line-setup p{margin:10px 0 16px;font-size:12px;color:var(--second);line-height:1.65;overflow-wrap:anywhere}
+.line-setup p{margin:0}
+.line-setup p+p{margin-top:6px}
+.line-state small{max-width:22em;white-space:normal;overflow-wrap:anywhere}
+.dedicated-links{font-size:12px;margin-top:5px}
+.dedicated-links summary{color:var(--purple);cursor:pointer}
+@media(max-width:530px){
+  .scroll .link-choice{padding:9px;gap:6px}
+  .link-choice b{font-size:13px}
+  .link-choice small{margin-top:2px}
+  .link-tag{padding:1px 3px;margin-left:3px}
+}
+@media(max-width:379px){
+  .link-grid{grid-template-columns:minmax(0,1fr)}
+}
+@media(prefers-reduced-motion:no-preference){
+  .link-choice{transition:background-color .15s,border-color .15s}
+}

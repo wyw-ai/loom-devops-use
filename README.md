@@ -20,7 +20,7 @@ python start.py demo
 
 **已有可运行的站点管理器与独立 OIApp。** 管理台提供应用、环境、根域名管理和公网节点管理四个入口。每份部署都能从两处打开，依赖由管理器核对并装配。一个 OIApp 实例提供八个 Action，管理器按业务动作独立授权。管理器支持本机 Docker、Kit 组合的逐副本发布、目标 OIC 的应用管理和站点提供的适配程序。已验证一个站点的独占执行、自动恢复与离线维护。多主机执行权迁移、通用桌面供应和所有上游的自动维护仍需开发。详见[安装、使用和验证](docs/running.md)。
 
-**公网交付。** 管理员[登记可用域名、网关、线路和端点](docs/network-providers.md)后，Agent 发布时只需额外指定域名。已有部署可用 `options(intent=ingress)` 独立调整映射与负载。FRPS 离线时本地服务仍可先上线，公网验证通过后再返回可访问地址。见[交付验收与覆盖范围](docs/spec/goals/ingress.md)。
+**公网交付。** 管理员[登记可用域名、网关、线路和端点](docs/network-providers.md)后，Agent 发布时只需额外指定域名。每个公网节点与环境之间可[单独选择回源方式](docs/spec/reference/ingress.md#transport)，新建默认 WireGuard，也可选 FRP TCP、FRP WebSocket 或已获准的私网直连。用 `options(intent=line_bind)` 调整连接方式，托管入口用 `options(intent=route_set)` 调整路由与负载。线路离线时本地服务仍可先上线，公网验证通过后再返回可访问地址。见[交付验收与覆盖范围](docs/spec/goals/ingress.md)。
 
 例如“给 One 装好 Minecraft，下次还能接着玩”。应用作者交付包、桌面模板和检查方法。Agent 选定获准环境，预览资源和影响，确认部署后凭操作号跟进。系统准备桌面、安装应用并重新挂载存档。下次换会话无需重装。
 
@@ -32,7 +32,7 @@ python start.py demo
 - [规范入口](docs/spec/README.md)汇总目标、架构和验收。
 - [本机 RA 验收](docs/ra-evaluation.md)从空白会话测试八种业务意图，并通过网页发送一句话完成真实发布。
 - [Agent 调用契约](docs/spec/reference/actions.md)列出候选、预检、提交、追踪和内部授权。
-- [接入公网节点](docs/edge-setup.md)和[管理台操作](docs/console.md#从零开通访问)说明如何接通 FRP、解析和应用路由。
+- [接入公网节点](docs/edge-setup.md)和[管理台操作](docs/console.md#从零开通访问)说明如何选择回源方式、配置解析和应用路由。
 - [域名、穿透与反向代理](docs/spec/architecture/ingress.md)说明流量如何从公网到达副本。[入口声明与变更](docs/spec/reference/ingress.md)给出部署和单独调整入口的参数。
 - [运行环境与依赖声明](docs/spec/reference/runtime.md)说明怎样选择宿主、独占沙盒、共享资源和已有设备。
 - [Minecraft 验收](docs/spec/goals/minecraft.md)从第一次分配电脑走到保留存档重建、独立升级与恢复。

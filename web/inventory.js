@@ -123,7 +123,7 @@ function environmentList(){
     for(const entry of networkState?.routes||[])if(entry.environment===name&&entry.domain)domains.add(entry.domain);
     const lines=networkState?.lines.filter(l=>l.environment===name);
     return [itemName(name,pool?.purpose||r.purpose,svg('machines','directory-art'),()=>showPage('environment',name),'environment-name'),
-      uniqueValues(ds,d=>d.project).length,runCount(ds),domains.size,lines?lines.length:'—',
+      uniqueValues(ds,d=>d.project).length,runCount(ds),domains.size,lines?primaryLines(lines).length:'—',
       pool?badge(poolStatus(pool),poolStatus(pool)==='可部署'?'ok':'warn'):r.offline?badge('离线','warn'):ds.length?healthOf(ds):badge('未部署'),svg('right')];
   }),['环境名称 / 用途','应用','运行副本','域名','公网线路','状态',''],'没有可见的环境。','directory');
 }

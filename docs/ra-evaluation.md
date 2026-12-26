@@ -73,7 +73,7 @@ python -B tests/ra_fabric.py --root ROOT --frp-dir FRP --paid
 
 仅在首次绑定时，由脚本代替机器管理员下载并核对本站安装脚本、在本机启动节点。短码不提供给模型。各次业务变更均须有该 Agent 通过 DevOps 预览、提交的操作记录。独立核对 PostgreSQL 状态、私有 DNS、FRP 连通、实际 HTTP 响应、节点 PID、轮询分布及路由日志。回滚必须恢复第一次的 Release 和制品摘要，保留两个副本与域名。
 
-这是回环网络中的真实 FRP 和原生 Python HTTP 进程。外部维护的 DNS 在测试中由独立的本机权威 DNS 提供。用例不涉及修改系统 DNS、真实公网解析、证书、GitHub 拉取或 Docker 部署。详见 ROOT/summary.json 的逐步证据。工具执行失败、业务拒绝和入口收敛时的临时失败分别计数。报告前核对实际回复，未完成的后续步骤不计通过。不要发布完整运行目录。
+此回环用例显式选择 FRP TCP，核对线路类型后通过真实 FRP 访问原生 Python HTTP 进程。WireGuard 等方式需按[独立线路验收](spec/goals/ingress.md#transport)分别验证。外部维护的 DNS 在测试中由独立的本机权威 DNS 提供。用例不涉及修改系统 DNS、真实公网解析、证书、GitHub 拉取或 Docker 部署。详见 ROOT/summary.json 的逐步证据。工具执行失败、业务拒绝和入口收敛时的临时失败分别计数。报告前核对实际回复，未完成的后续步骤不计通过。不要发布完整运行目录。
 
 ### 本机验收记录（2026-12-26）
 

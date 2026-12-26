@@ -56,7 +56,9 @@ def catalog(site, name, grant):
             )
     for key in edges:
         node = net["edges"][key]
-        link = node.get("tunnels", {}).get(name, node.get("tunnel"))
+        if "tunnels" in node and name not in node["tunnels"]:
+            continue
+        link = network.edge_line(net, node, name).get("tunnel")
         if link:
             tunnels.add(link)
     return dict(
@@ -109,13 +111,15 @@ def paths(site, dep):
             members=members,
             edges=r["edges"],
             tunnels=[],
+            lines=[],
             public_check=dep.get("ingress_status", "pending"),
         )
         for alias in r["edges"]:
             edge = site["network"]["edges"].get(alias, {})
-            line = edge.get("tunnels", {}).get(dep["environment"], edge.get("tunnel"))
-            if line and line not in item["tunnels"]:
-                item["tunnels"].append(line)
+            line = network.edge_line(site["network"], edge, dep["environment"])
+            item["lines"].append(dict(edge=alias, status="external", external=True, **line))
+            if line.get("tunnel") and line["tunnel"] not in item["tunnels"]:
+                item["tunnels"].append(line["tunnel"])
         if passed == set(r["edges"]) and dep["state"] == "running":
             item.update(
                 public_check="passed", url="https://" + rows[0]["sample"] + r["path"]

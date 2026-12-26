@@ -10,6 +10,13 @@ import threading
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
+if os.environ.get("LOOM_MANAGER_WIREGUARD") == "1":
+    # Use the fixed host's helper before loading a release or starting threads.
+    # Workloads, FRP and ordinary worker subprocesses inherit no network grant.
+    import runpy
+    runtime = Path(__file__).resolve().parents[1] / "providers/edge_runtime.py"
+    runpy.run_path(str(runtime))["manager_caps"](False)
+
 home, digest, port = sys.argv[1:]
 home = Path(home)
 # The stable host checked names, sizes and approval before starting this process.

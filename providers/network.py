@@ -399,6 +399,35 @@ def _business(net, ref):
     return conf
 
 
+def edge_line(net, edge, environment):
+    """Project a site-managed return path without copying provider configuration."""
+    def describe(ref):
+        cfg = _business(net, label(ref))
+        if cfg.get("kind") == "frpc":
+            protocol = cfg.get("protocol", "tcp")
+            require(protocol in ("tcp", "websocket"), "unsupported_tunnel_protocol")
+            transport = "frp_" + protocol
+        else:
+            transport = cfg.get("transport", "frp")
+            require(transport in ("frp", "frp_tcp", "frp_websocket", "wireguard"),
+                    "unsupported_tunnel_protocol")
+        return dict(tunnel=ref, transport=transport)
+
+    if "tunnels" in edge:
+        ref = edge["tunnels"].get(environment)
+        require(ref, "no_route_to_environment")
+    else:
+        ref = edge.get("tunnel")
+    line = describe(ref) if ref else dict(transport="direct")
+    if "preferred_tunnel" in edge:
+        preferred = describe(edge["preferred_tunnel"])
+        require(ref and preferred["tunnel"] != ref and
+                net["tunnels"][preferred["tunnel"]].get("kind") == "external",
+                "invalid_preferred_tunnel")
+        return dict(preferred, standby=line)
+    return line
+
+
 def _hosts(routes):
     hosts = {}
     for r in routes:
@@ -412,12 +441,11 @@ def _edge_links(net, rows):
     for route in rows:
         for edge in route["edges"]:
             conf = net["edges"][edge]
-            ref = conf.get("tunnel")
-            if "tunnels" in conf:
-                ref = conf["tunnels"].get(route.get("environment"))
-                require(ref, "no_route_to_environment")
-            if ref:
-                links.add(("tunnel", label(ref)))
+            line = edge_line(net, conf, route.get("environment"))
+            # Retain the existing FRPC under the same provider and ownership digest.
+            for path in (line, line.get("standby", {})):
+                if path.get("tunnel"):
+                    links.add(("tunnel", path["tunnel"]))
             if conf.get("certificate"):
                 links.add(("certificate", label(conf["certificate"])))
     return sorted(links)

@@ -362,6 +362,41 @@ class Network(unittest.TestCase):
         self.network["edges"]["east"]["tunnel"] = "business"
         return self.network["tunnels"]["business"]
 
+    def test_external_preference_retains_managed_frpc_without_replacing_it(self):
+        self.frpc_site()
+        edge = self.network["edges"]["east"]
+        original = nw._business(self.network, "business")
+        edge["preferred_tunnel"] = "wg"
+        self.network["tunnels"]["wg"] = dict(kind="external", purpose="business", transport="wireguard")
+        expected = dict(tunnel="business", transport="frp_tcp")
+        self.assertEqual(nw.edge_line(self.network, edge, "work"),
+                         dict(tunnel="wg", transport="wireguard", standby=expected))
+        with patch.object(nw, "_container", return_value="existing") as find, \
+                patch.object(nw, "_is_running", return_value=True):
+            self.assertFalse(nw.plan(self.site, [], [route()])["prepare"])
+            find.assert_called_once_with(self.network, "business", original)
+        with patch.object(nw, "_container", return_value=None):
+            step, = nw.plan(self.site, [], [route()])["prepare"]
+            self.assertEqual(step["ref"], "business")
+        del edge["preferred_tunnel"]
+        self.assertEqual(nw.edge_line(self.network, edge, "work"), expected)
+
+    def test_external_preference_must_be_a_distinct_business_tunnel(self):
+        edge = self.network["edges"]["east"]
+        edge.update(tunnel="original", preferred_tunnel="wg")
+        self.network["tunnels"] = dict(original=dict(kind="external", purpose="business"))
+        for value, code in (
+            (dict(kind="external", purpose="business", transport="other"), "unsupported_tunnel_protocol"),
+            (dict(kind="external", purpose="business", remote_port=65533), "reserved_tunnel"),
+            (dict(kind="command", purpose="business"), "invalid_preferred_tunnel"),
+        ):
+            self.network["tunnels"]["wg"] = value
+            with self.assertRaisesRegex(Refusal, code):
+                nw.plan(self.site, [], [route()])
+        edge["preferred_tunnel"] = "original"
+        with self.assertRaisesRegex(Refusal, "invalid_preferred_tunnel"):
+            nw.plan(self.site, [], [route()])
+
     def test_frpc_three_fields_and_native_reconnect(self):
         line = self.frpc_site()
         conf = nw._business(self.network, "business")

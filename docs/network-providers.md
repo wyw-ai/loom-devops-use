@@ -12,6 +12,10 @@
     "manager_url": "https://ops.example.net",
     "ports": [80,443,9000],
     "reserved_ports": [22,65533,5432,6379,8850],
+    "transports": ["wireguard","frp_tcp","frp_websocket","direct"],
+    "default_transport": "wireguard",
+    "wireguard_pool": "10.245.0.0/16",
+    "direct_origins": {},
     "control_port": 7000,
     "tunnel_port_start": 24300,
     "environments": ["preview"],
@@ -33,6 +37,13 @@
 - 零依赖的安装引导要求目标机有受支持的 Python 和访问管理地址的能力。脚本带十分钟有效、仅限一个节点的单次码，含码的浏览器响应禁止缓存。管理器只保存其摘要。授权变更或重新签发后旧邀请无法使用。同步调用必须由已绑定身份发起，返回的线路配置限当前节点，真实后端地址只存在回源侧。
 - 管理器侧运行回源进程和独立 DNS 观察任务，分别用站点级 PostgreSQL 锁选出唯一执行者。已加载的回源网关在数据库短暂不可达时保留最后配置。它必须能到达部署位置的实际后端，Docker 内部名需要可解析且共享受控网络。端口池应与原有 SSH 穿透、数据服务、控制端口和对外监听分开。DNS 核验、线路探测和流量上报均异步执行。
 - 站点原生运行位置可声明每个 unit 的 `members`，成员以 name 区分，可设置站点可达的 backend_host、port、host 标签、log_file 和 terminal_url。查看副本日志要求 `diagnose` 与 `audit.logs`，站点需提供已脱敏的专用日志。`replica_terminal` 只记录访问并返回已登记的 HTTPS 登录入口，实际鉴权和会话审计由该网关执行。
+
+### 新建与调整线路
+
+- `transports` 可裁剪。新建使用 `default_transport`，默认 `wireguard`，必须在允许列表中。修改站点默认值不迁移存量线路。若需停用一种方式，先迁移仍使用它的关联，再收窄允许列表。
+- `wireguard_pool` 须为不与现有网络重叠的私有 IPv4 网段。每对公网节点和环境分配一个 /30 内的两个地址。默认使用上例的地址池。上线前核对主机、容器与 VPN 的现有路由。站点初始隧道接入口 `control_port` 与业务对外监听 `ports` 分开，后续端口从 `tunnel_port_start` 起分配。
+- `direct_origins` 由管理员填写可信私网环境网关地址，例如 `{"preview":"10.12.0.4"}`。该地址须可由环境侧进程绑定且仅允许获准的公网节点通过私网访问。没有对应地址的环境不能直连。管理台和 Agent 仅能选择已授权的环境，不接收任意回源地址。
+- 运行条件见[回源方式与端口](edge-setup.md#transport)。已有节点通过[线路契约](spec/reference/ingress.md#transport)修改，不重新配对身份。调整会影响同一节点和环境下共享该线路的入口，所需路由权限逐一核对。
 
 ## 站点预置网关
 
@@ -97,6 +108,8 @@
 
 - `provider: external` 仅复用解析。`certificates` 的 `names` 只约束可申请的主机名，`*.apps.example.com` 只匹配一层。公网网关可按需签发，预检不要求证书已签好。发布后必须逐节点以域名验证真实证书。`edge.ca_file` 设置网站证书的受信根，`frpc_defaults.ca_file` 则仅用于 FRPS 身份校验。
 - 已登记的线路由 `edge.tunnel` 指定，共用节点也可声明 `edge.tunnels` 按环境名分别指定线路。无隧道的直连节点可省略两个字段。复用站点自行运维的 FRP 线路时将对应 `tunnels` 记录设为 `{"kind":"external","purpose":"business"}`，适配器不会更改它。
+- 站点已在公网网关切到外管 WireGuard、保留原 FRP 时，在 `network.tunnels` 增加 `"wg-business":{"kind":"external","purpose":"business","transport":"wireguard"}`，再给对应的公网节点增加 `"preferred_tunnel":"wg-business"`。保留原 `tunnel` 或按环境的 `tunnels` 及其资源配置，原 FRPC 继续按原归属维护。此偏好作用于该节点原有的所有业务线路，不会增加其他环境的权限。外管线路支持声明 `wireguard`、`frp_tcp`、`frp_websocket`，省略方式时显示 FRP。
+- 这项配置仅记录站点的实际回源策略。先验证新通路，再由站点切换公网网关并同步声明。回滚时先恢复原网关回源，再移除 `preferred_tunnel`。DevOps 不执行外管网关切换或故障转移。切换前后需独立核验长连接、各域名与实际经过的线路，保留管理用 SSH 通道。
 - 自建线路每台 FRPS 只需填 `server`、`server_port`、`token_file`，单条配置可覆盖公用默认值。`protocol` 缺省为 `tcp`。直连 TCP 的 FRPS 要使用非特权端口。`server_port: 80` 仅允许 `websocket`，握手后在隧道内启用 FRP TLS，具体见 [FRP WebSocket 文档](https://gofrp.org/en/docs/features/common/network/network-websocket/)。配置 `ca_file` 后按 `tls_name` 或 `server` 验证身份。两者都省略时仍加密，但不验证 FRPS 身份，生产建议配置专用 CA。
 - 默认值为 `network: polaris-b-edge`、`gateway: polaris-b-gateway`、`gateway_port: 8080`，名称前缀取自 `namespace`。业务路径仅允许该命名空间内的网关。端口 22、65533、SSH 名称和同一 FRPS 上重复的业务端口会被拒绝。管理器不修改已有 FRPS 或 SSH 线路。
 - 在 Docker 宿主机和执行器上，`state_dir`、`token_file` 和可选的 `ca_file` 须使用一致的绝对路径。提前创建站点独占的状态目录，令牌文件对 FRPC 容器的运行账号可读。生成的 JSON 使用 [FRP 文件令牌](https://gofrp.org/en/docs/features/common/authentication/)，内容不写入 JSON、命令行或操作回执。启用前由同一镜像离线执行 `frpc verify`。镜像只允许不可变 ID 或摘要，校验和启动均禁止自动拉取。
