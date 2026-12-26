@@ -28,10 +28,11 @@ class LocalOIC(unittest.TestCase):
         self.override = {}
         self.exact_absence = True
         self.package_queries = 0
-        self.status_identity = "service"
+        self.status_identity = "instance_ref"
         self.lost = ""
         self.failed_run = False
-        self.service_changes = False
+        self.export_changes = False
+        self.compatible = True
         self.preview_instances = False
         self.preview_revision = ""
         cli = patch.object(local_oic.subprocess, "run", side_effect=self.command)
@@ -86,7 +87,7 @@ class LocalOIC(unittest.TestCase):
             sha = digest(["oic-tree", path])
             pkg = dict(name="registry", source=path, sha256=sha)
             out = dict(host="lab", channel="lab", bundle="", sha256=sha,
-                       packages=[pkg], instances=[], installed=False)
+                       packages=[pkg], instances=[], installed=False, exports_compatible=self.compatible)
             if args[1:] == ["--dry-run"]:
                 if self.preview_instances and self.row:
                     out["instances"] = [dict(
@@ -96,8 +97,8 @@ class LocalOIC(unittest.TestCase):
                 self.assertEqual(args[1:], ["--sha256", sha])
                 self.assertFalse(self.row and self.row["autostart"])
                 self.view, out["installed"] = pkg, True
-                if self.service_changes:
-                    self.view["service"] = dict(name="registry", actions=["two"], auto_publish=False)
+                if self.export_changes:
+                    self.view["exports"] = dict(instance_ref="registry", actions=["one", "two"])
                 self.effects.append(cmd)
         elif cmd == "uninstall":
             self.assertIsNone(self.row)
@@ -112,7 +113,7 @@ class LocalOIC(unittest.TestCase):
                 self.assertEqual(args, ["registry", "--name", "reader", "--input", "-"])
                 self.assertEqual(loads(input), self.conf["config"])
                 self.row = dict(package="registry", instance_id="reader", owner="local",
-                                service=self.view.get("service"))
+                                exports=self.view.get("exports"))
             else:
                 self.assertEqual(cmd, "app")
                 cmd, name = args
@@ -215,7 +216,7 @@ class LocalOIC(unittest.TestCase):
         self.assertEqual(self.effects, [])
 
     def test_rejects_legacy_status_identity(self):
-        self.status_identity = "instance_ref"
+        self.status_identity = "service"
         with self.assertRaisesRegex(Refusal, "provider_offline"):
             self.action()
         self.assertEqual(self.effects, [])
@@ -235,17 +236,25 @@ class LocalOIC(unittest.TestCase):
             self.assertTrue(self.row["ready"])
             self.assertEqual(self.effects.count(cmd), 1)
 
-    def test_upgrade_refreshes_a_changed_service_surface(self):
+    def test_upgrade_preserves_instance_exports_when_package_grows(self):
         self.action()
         self.preview_instances = True
-        old_service = dict(name="registry", actions=["one"], auto_publish=False)
-        self.row["service"] = old_service
-        self.view["service"] = old_service
-        self.service_changes = True
+        original = dict(instance_ref="registry", actions=["one"])
+        self.row["exports"] = original
+        self.view["exports"] = original
+        self.export_changes = True
         self.action("apply", self.release("2"))
-        self.assertEqual(self.effects[-4:], ["stop", "upgrade", "remove", "run"])
-        self.assertNotEqual(self.row["service"], old_service)
+        self.assertEqual(self.effects[-3:], ["stop", "upgrade", "start"])
+        self.assertEqual(self.row["exports"], original)
         self.assertTrue(self.row["ready"] and self.row["registered"])
+
+    def test_incompatible_exports_fail_before_stop(self):
+        self.action()
+        self.compatible = False
+        before = list(self.effects)
+        with self.assertRaisesRegex(Refusal, "incompatible_exports"):
+            self.action("apply", self.release("2"))
+        self.assertEqual(self.effects, before)
 
     def test_upgrade_accepts_a_matching_populated_preview(self):
         self.action()

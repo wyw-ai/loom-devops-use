@@ -18,6 +18,7 @@ EDITABLE = {
     "restore": "data backup_id destination",
 }
 HINT = {
+    "incompatible_exports": "更新会改变实例现有的对外能力，请核对包与实例导出后再试。",
     "migration_review_required": "当前版本或候选缺少已核准的数据兼容证明。请管理员核对数据格式、备份和回滚方案后再发布。",
     "gateway_scope_required": "请先核对网关配置归属，未获委托的路由不能随发布修改。",
     "approval_required": "需要站点批准，不能自行确认。",

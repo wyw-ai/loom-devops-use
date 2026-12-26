@@ -56,6 +56,14 @@ def validate(conf, package, digest):
     ), "invalid_adoption")
 
 
+def _check_status(status, local):
+    require(status.get("running") is True and status.get("instance_ref") == "oic",
+            "provider_offline")
+    host = status.get("status")
+    require(isinstance(host, dict) and host.get("host_id") == local["host"]
+            and host.get("channel_id") == local["channel"], "unexpected_host")
+
+
 def _execution(local):
     allowed = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "USERPROFILE", "HOME"}
     options = dict(cwd=Path(local["config"]).parent,
@@ -181,12 +189,7 @@ def _reconcile(conf, intent, package, digest):
     def call(*args, **kwargs):
         return _cli(local, *args, **kwargs)
 
-    status = call("status")
-    require(status.get("running") and status.get("service") == "oic", "provider_offline")
-    host = status.get("status")
-    require(isinstance(host, dict)
-            and host.get("host_id") == local["host"]
-            and host.get("channel_id") == local["channel"], "unexpected_host")
+    _check_status(call("status"), local)
 
     def installed():
         return call("inspect", package) is not None
@@ -225,9 +228,6 @@ def _reconcile(conf, intent, package, digest):
                 record.pop("revision")
                 _save(path, record)
         require(not remaining, "remove_unverified")
-
-    def package_service():
-        return call("inspect", package).get("service")
 
     def change(*args, running, **kwargs):
         # OIC persists autostart and its new revision before launching the
@@ -292,6 +292,8 @@ def _reconcile(conf, intent, package, digest):
         args = ["upgrade", package, str(source)] if old else ["install", str(source)]
         plan = call(*args, "--dry-run")
         sha = plan["sha256"]
+        if old:
+            require(plan.get("exports_compatible") is True, "incompatible_exports")
         for item in plan["instances"]:
             check_instance(item)
         require(_hex(sha) and plan["host"] == local["host"] and plan["channel"] == local["channel"]
@@ -302,6 +304,7 @@ def _reconcile(conf, intent, package, digest):
                      == ([row["revision"]] if row else [])),
                 "unexpected_plan")
         require(snapshot(source.parent) == digest, "source_changed")
+        prior_exports = row.get("exports") if row else None
         if row and row["autostart"]:
             change("app", "stop", instance, running=False)
         record["binding"] = binding
@@ -316,9 +319,9 @@ def _reconcile(conf, intent, package, digest):
                     "stop_unverified")
             record["revision"] = row["revision"]
             _save(path, record)
-            if row.get("service") != package_service():
-                remove_instance()
-                row = None
+            # The installed package may expose more than the existing instance.
+            # Recreating it with package defaults could broaden its authority.
+            require(row.get("exports") == prior_exports, "unexpected_instance")
         _save(path, record)
 
     if intent in ("stop", "restart", "undeploy"):

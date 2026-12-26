@@ -4,7 +4,7 @@ import re
 import time
 from pathlib import Path
 
-from providers.local_oic import _absolute, _cli, _hex, _save, _transition_revision
+from providers.local_oic import _absolute, _check_status, _cli, _hex, _save, _transition_revision
 from sdk.contract import Refusal, digest as fingerprint, loads, require
 from sdk.manifest import snapshot
 
@@ -26,8 +26,10 @@ def validate(conf, package, digest):
         and re.fullmatch("bundle:[a-z0-9][a-z0-9-]*", package)
         and isinstance(conf.get("instance"), str)
         and re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", conf["instance"])
-        and isinstance(service, dict) and isinstance(service.get("name"), str)
+        and isinstance(service, dict) and service.get("name") == conf["instance"]
         and isinstance(service.get("actions"), list) and service["actions"]
+        and all(isinstance(action, str) and action for action in service["actions"])
+        and len(set(service["actions"])) == len(service["actions"])
         and isinstance(conf.get("bundle_packages"), list) and conf["bundle_packages"]
         and len(set(conf["bundle_packages"])) == len(conf["bundle_packages"])
         and all(isinstance(name, str) and re.fullmatch("[a-z0-9][a-z0-9-]*", name)
@@ -71,27 +73,28 @@ def _reconcile(conf, intent, package, digest):
     def call(*args, **kwargs):
         return _cli(local, *args, **kwargs)
 
-    status = call("status")
-    require(status.get("running") and status["service"] == "oic", "provider_offline")
-    host = status["status"]
-    require(host["host_id"] == local["host"] and host["channel_id"] == local["channel"],
-            "unexpected_host")
+    _check_status(call("status"), local)
 
     def installed():
         return call("inspect", package) is not None
 
     def package_rows(view):
         rows = view.get("packages")
-        require(isinstance(rows, list) and sorted(row.get("name") for row in rows) == packages,
+        require(isinstance(rows, list) and sorted(row.get("name") for row in rows) == packages
+                and all(row.get("sha256") == view["sha256"] and row.get("registry") is None
+                        for row in rows),
                 "unexpected_package")
         return rows
 
     def check_instance(row):
-        declaration = row.get("service")
+        # The slot binds the expected exports. The Bundle manager's published
+        # instance_ref is its instance ID, not the member package code.
+        declaration = row.get("exports")
         require(row.get("instance_id") == instance and row.get("package") in packages
                 and row.get("owner") == "local" and _hex(row.get("revision"))
-                and isinstance(declaration, dict) and declaration.get("name") == service["name"]
-                and set(declaration.get("actions") or []) == set(service["actions"])
+                and isinstance(declaration, dict) and declaration.get("instance_ref") == service["name"]
+                and isinstance(declaration.get("actions"), list)
+                and sorted(declaration["actions"]) == sorted(service["actions"])
                 and all(isinstance(row.get(key), bool)
                         for key in ("ready", "registered", "published", "autostart")),
                 "unexpected_instance")
@@ -172,7 +175,9 @@ def _reconcile(conf, intent, package, digest):
         require(source.resolve() == source and source.is_file()
                 and snapshot(source.parent) == digest, "source_changed")
         plan = call("upgrade", package, str(source), "--dry-run")
-        require(_hex(plan.get("sha256")) and plan.get("host") == local["host"]
+        require(plan.get("dry_run") is True and plan.get("exports_compatible") is True
+                and plan.get("worker_started") is False
+                and _hex(plan.get("sha256")) and plan.get("host") == local["host"]
                 and plan.get("channel") == local["channel"]
                 and plan.get("bundle") == package.removeprefix("bundle:"), "unexpected_plan")
         for item in package_rows(plan):
@@ -180,12 +185,20 @@ def _reconcile(conf, intent, package, digest):
         affected = plan.get("instances")
         allowed = conf.get("upgrade_instances")
         require(isinstance(affected, list) and isinstance(allowed, list)
-                and instance in allowed and len(allowed) == len(set(allowed))
+                and instance in allowed and len(affected) == len(allowed) == len(set(allowed))
                 and {row.get("instance_id") for row in affected} == set(allowed),
                 "unapproved_bundle_instances")
-        for item in affected:
-            if item.get("owner") == "local" and (item.get("ready") or item.get("autostart")):
-                change("stop", False)
+        manager = next(item for item in affected if item["instance_id"] == instance)
+        check_instance(manager)
+        require(manager["revision"] == row["revision"] and manager["package"] == row["package"],
+                "unexpected_instance")
+        owner = "manager:" + fingerprint([instance, "local", row["package"], plan["bundle"]])
+        require(all(item.get("owner") == owner and item.get("package") in packages
+                    for item in affected if item is not manager)
+                and plan.get("requires_stop") == ([instance] if manager["autostart"] else []),
+                "unapproved_bundle_instances")
+        if plan["requires_stop"]:
+            change("stop", False)
         record["packages"] = record["packages"] + [dict(digest=digest, sha256=plan["sha256"])]
         _save(path, record)
         receipt = call("upgrade", package, str(source), "--sha256", plan["sha256"])
