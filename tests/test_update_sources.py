@@ -73,6 +73,16 @@ class SourceUpdates(TestCase):
         self.assertEqual(history["items"][0]["origin"]["sha256"],self.item["sha256"])
         self.assertEqual(self.inspect()["update_state"],"unavailable")
 
+    def test_delivery_describes_the_transport_without_exposing_the_inbox(self):
+        source = self.inspect()["update_source"]
+        self.assertEqual(source["delivery"], "ci_receipt")
+        self.assertNotIn(str(self.home), str(source))
+        cfg = self.s["upstream"]
+        cfg["transport"] = "github_release"
+        self.assertEqual(sources.describe(self.s)["delivery"], "github_release")
+        del cfg["transport"], cfg["inbox"]
+        self.assertEqual(sources.describe(self.s)["delivery"], "github_release")
+
     def test_directory_does_not_inline_full_provenance(self):
         from manager.interaction import directory_entry, public_names
         row = dict(kind="deployment", project="demo", deployment=self.dep,

@@ -229,7 +229,7 @@ function updateAdvice(source){
 function sourceCard(ds,source){
   const panel=node('div','update-source');
   const lead=node('div','source-lead');
-  const type=sourceTypes[source.kind]||source.kind;
+  const type=source.delivery==='ci_receipt'?'CI 签收':sourceTypes[source.kind]||source.kind;
   const repo=repositoryLink(source.repository,null,true);
   const name=source.label===source.repository||source.label===source.location?type:source.label||type;
   lead.append(svg(source.kind==='image'?'box':'branch','ico directory-art'),

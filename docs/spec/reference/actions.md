@@ -44,7 +44,7 @@
 
 | 调用 | 证据与范围 |
 | --- | --- |
-| `inspect(application=…)` | `update_source` 描述应用当前的更新来源。按授权显示种类、名称、仓库或位置、引用、制品、检查方式和已登记修订。内部来源键用于选择，不能证明构建出处 |
+| `inspect(application=…)` | `update_source` 描述应用当前的更新来源。按授权显示种类、名称、仓库或位置、引用、制品、检查方式和已登记修订。GitHub 制品按实际通道返回 `delivery`，`ci_receipt` 只查站点已签收构建，`github_release` 查公开 Release。内部来源键用于选择，不能证明构建出处 |
 | `inspect(deployment=…)`、`history(application=…,kind="release",ref=…)` | `origin` 对应运行或指定的 Release。可含仓库、分支、提交、依赖提交、平台、运行号、制品与 SHA-256，按实际证据返回。来源权限不足时省略 |
 | `inspect(deployment=…,updates=true)` | 先核验 `check_updates` 及运行、候选两方来源权限。返回 `current_release_id`、运行出处 `origin`、当前配置 `update_source`、候选出处 `candidate_origin`、`update_state`、`change` 和 `hint` |
 

@@ -28,6 +28,11 @@ def describe(source):
         return dict(kind="unbound", label="来源地址无效", mode="unbound",hint=MISSING)
     view.setdefault("label", view.get("repository") or view.get("location") or "已登记制品")
     view.setdefault("mode", "manual" if config["kind"]=="manual" else "auto")
+    if config["kind"]=="github_release":
+        inbox = config.get("inbox") and config.get("transport")!="github_release"
+        view["delivery"]="ci_receipt" if inbox else "github_release"
+        if inbox:
+            view.setdefault("hint","只检查本站已签收的 CI 构建。未签收的提交不会进入候选。")
     if config["kind"]=="image":
         view.setdefault("hint","仅检查站点已核准的固定镜像。更新前请核准镜像摘要与候选版本。")
     if view["mode"]=="manual":

@@ -8,7 +8,7 @@ async function test(page){
   const checks=[],errors=[],previews=[],writes=[];
   const old={kind:'github_release',repository:'https://github.com/example/original',
     label:'历史仓库',artifact:'server-linux.tar.gz',platform:'linux/amd64',run_id:2141,dependencies:{server:'v0.9.2'},commit:'a'.repeat(40),sha256:'b'.repeat(64),verified:true};
-  const source={kind:'github_release',label:'官方稳定版',repository:'https://github.com/example/current',
+  const source={kind:'github_release',delivery:'ci_receipt',label:'官方稳定版',repository:'https://github.com/example/current',
     ref:'main',artifact:'server-linux.tar.gz',revision:'v2.0.2',mode:'auto'};
   const newer={...old,repository:source.repository,commit:'c'.repeat(40),sha256:'d'.repeat(64),label:source.label};
   const app={kind:'project',project:'atlas',display_name:'Atlas',description:'团队协作服务',source:'site-7',update_source:source};
@@ -66,6 +66,8 @@ async function test(page){
   await $('list').locator('.app-name').click();
   await $('overview').getByText(source.repository).waitFor();
   assert.ok((await $('overview').innerText()).includes('站点已登记'));
+  await $('overview').getByText('CI 签收',{exact:true}).waitFor();
+  assert.equal(await $('overview').getByText('GitHub Release',{exact:true}).count(),0);
   assert.ok((await $('list').innerText()).includes('example/original'));
   assert.ok(!(await $('list').innerText()).includes('example/current'));
   assert.equal(await $('list').getByText('未记录版本出处').count(),1);
