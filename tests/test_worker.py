@@ -59,6 +59,21 @@ class OperationWait(unittest.TestCase):
             self.assertTrue(all(call.args[1] is frame and call.kwargs["timeout"] <= 5
                                 for call in invoke.call_args_list))
 
+    def test_multi_step_progress_fits_short_consumer_request(self):
+        event = threading.Event()
+        clock = [0]
+        def elapse(seconds):
+            clock[0] += seconds
+            return False
+
+        pending = dict(status="running", operation_id="op-progress", steps=[{"status":"running"}])
+        with patch.object(worker, "invoke", return_value=pending), \
+                patch.object(worker.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(event, "wait", side_effect=elapse):
+            self.assertEqual(worker.wait_for_operation({}, {}, event), pending)
+        self.assertGreater(clock[0], 0)
+        self.assertLessEqual(clock[0], 10)
+
     def test_terminal_and_unconfirmed_states_return_without_polling(self):
         for status in ("failed","unknown","not_accepted","cancelled","succeeded"):
             with patch.object(worker, "invoke", return_value=dict(status=status,operation_id="op-1")) as invoke:

@@ -317,7 +317,8 @@ def invoke(config, frame, timeout=None):
 
 def wait_for_operation(config, frame, cancel):
     """Bounded OI wait. Each read authenticates anew and releases its DB transaction."""
-    end = time.monotonic() + WAIT_SECONDS
+    started = time.monotonic()
+    end = started + WAIT_SECONDS
     last = None
     delay = 1
     while not cancel.is_set():
@@ -335,6 +336,10 @@ def wait_for_operation(config, frame, cancel):
             return result
         if last is not None and last["operation_id"] != result["operation_id"]:
             return dict(error="operation_changed")
+        # Multi-step operations have useful progress even before the terminal
+        # receipt. Leave room for the gateway on a 15-second consumer request.
+        if isinstance(result.get("steps"), list):
+            end = min(end, started + 10)
         last = result
         if end - time.monotonic() < delay + 0.5 or cancel.wait(delay):
             break

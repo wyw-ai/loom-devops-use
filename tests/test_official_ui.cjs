@@ -14,6 +14,7 @@ const ra = {kind: 'deployment', environment, project: 'tools', name: 'agent-1', 
 const redis = {kind: 'deployment', environment, project: 'cache', name: 'cache-1', deployment: 'dep-redis', state: 'stopped'};
 
 async function mockSite(page, scenario, choice) {
+  const builtins=JSON.parse(html.match(/id="serviceCatalog">([^<]+)/)[1]);
   const restricted = scenario === 'restricted', linked = scenario === 'links';
   const {service, source, project, revision, name} = choice;
   const slot = {environment, project, name};
@@ -37,6 +38,12 @@ async function mockSite(page, scenario, choice) {
     const {action, input} = request.postDataJSON();
     const reply = json => route.fulfill({json});
     if (action === 'browser_resume') return reply({authenticated: true, ref: 'tab', expires_at: Date.now() + 600000});
+    if (action === 'interaction.inspect' && input.view==='store') {
+      const items=Object.entries(builtins).map(([id,value])=>({id,key:'loom/'+id,source_id:'loom',kind:'app',
+        ...value,name:value.title,requirements:value.setup,version:'1.0.0',platforms:['linux'],installed:[]}));
+      return reply({items,sources:[{id:'loom',name:'Loom 官方',enabled:true,official:true}],
+        nodes:[],environments:linked?[environment,'other']:[environment]});
+    }
     if (action === 'discover') {
       if (!input.include_choices) errors.push('missing discover choices');
       const deployments = published ? [ra, redis, deployed] : [ra, redis];
@@ -111,11 +118,15 @@ async function run(page, scenario) {
   const choice = scenario === 'failed' ? launches.chat : launches[scenario] || launches.launch;
   const {service} = choice;
   const {calls, errors} = await mockSite(page, scenario, choice);
-  const card = id => page.locator('#taskBody [data-service="' + id + '"]');
+  const card = id => page.locator('#overview [data-service="' + id + '"]');
   const open = async () => {
+    if(await page.locator('#menu [data-page=store][aria-current]').count()){
+      if(page.viewportSize().width<=800)await page.locator('#toggle').click();
+      await page.locator('#menu [data-page=project]').click();
+    }
     await page.locator('#create').click();
     await page.locator('#taskBody').getByText('从模板选择', {exact: true}).click();
-    await page.locator('#picker').waitFor();
+    await page.locator('#overview .store').waitFor();
     await card(service).waitFor();
   };
   async function noLaunch(id) {
@@ -146,9 +157,9 @@ async function run(page, scenario) {
       {action:'apply', input:{plan_ref:'reg-only', confirm:true}},
     ]);
   } else if (launches[scenario]) {
-    await fits('#picker');
-    await fits('#taskBody');
-    const search = page.locator('#taskBody input[type=search]');
+    await fits('#overview');
+    await fits('#overview .store');
+    const search = page.locator('#overview input[type=search]');
     await card('redis').waitFor();
     await search.fill(({registry: '托管', chat: '适配器'})[service] || service);
     await card('redis').waitFor({state: 'hidden'});
@@ -218,17 +229,17 @@ async function run(page, scenario) {
     await card('oic').getByText('已停止', {exact:true}).waitFor();
     await card('nginx').getByText('待核实', {exact:true}).waitFor();
     assert.equal(await card('oic').getByText('只读').count(), 2);
-    assert.equal(await card('oic').getByRole('button').count(), 0);
-    const body = page.locator('#taskBody');
-    await body.getByRole('button',{name:/已接入/}).click();
+    assert.equal(await card('oic').getByRole('button').count(), 1); // Read-only links have only the entry detail button.
+    const body = page.locator('#overview');
+    await body.getByLabel('筛选应用').selectOption('connected');
     assert.equal(await body.locator('[data-service]').count(), 5);
     await card('postgres').getByText('可新建独立实例').waitFor();
     await card('postgres').getByText('业务数据库').waitFor();
     await body.locator('input[type=search]').fill('运维主机');
     assert.equal(await body.locator('[data-service]').count(), 1);
     await card('oic').getByText('运维主机').waitFor();
-    await fits('#taskBody');
-    await page.locator('#taskScope select').selectOption('other');
+    await fits('#overview');
+    await page.getByLabel('选择运行环境').selectOption('other');
     await card('oic').getByText('待接入').waitFor();
     assert.equal(await body.getByText('只读').count(), 0);
     assert.deepEqual(calls, [{action:'official_status',input:{environment}}]);
@@ -268,9 +279,9 @@ async function run(page, scenario) {
     await card('ois').getByText('待接入').waitFor();
     await card('ois').getByRole('button', {name: '接入说明'}).click();
     await card('ois').getByText(/OIS 配置/).waitFor();
-    await page.locator('#taskBody').getByRole('button', {name: /可拉起/}).click();
-    await page.locator('#taskBody').getByText('查看全部').waitFor();
-    assert.equal(await page.locator('#taskBody [data-service]').count(), 0);
+    await page.getByLabel('筛选应用').selectOption('ready');
+    await page.locator('#overview').getByText('查看全部').waitFor();
+    assert.equal(await page.locator('#overview [data-service]').count(), 0);
     assert.deepEqual(calls, []);
   }
   assert.deepEqual(errors, []);

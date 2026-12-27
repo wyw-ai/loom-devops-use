@@ -1,6 +1,6 @@
 'use strict';
 // Only the content area follows a selected item.
-const pages={project:'应用',environment:'环境',distribution:'分发仓库',downloads:'下载中心',zone:'根域名管理',edge:'网关管理',search:'搜索结果'};
+const pages={store:'应用商店',project:'应用',environment:'环境',distribution:'分发仓库',downloads:'下载中心',zone:'根域名管理',edge:'网关管理',search:'搜索结果'};
 const appSections={info:'详情',build:'构建',release:'发布',locations:'环境'};
 const envSections={apps:'应用',nodes:'运行副本',hosts:'主机',resources:'资源与依赖',network:'公网与线路',activity:'操作记录'};
 let locationView={},returnView={},networkState=null;
@@ -12,6 +12,7 @@ const listName=p=>({project:'应用',environment:'环境',edge:'网关',zone:'�
 const appTitle=r=>r.display_name||nameOf(r);
 const uniqueValues=(items,pick)=>[...new Set(items.map(pick).filter(Boolean))];
 function resetInventory(initial){
+  appCenter.reset();
   locationView={};returnView={};networkState=null;
   for(const id of ['sections','overview','back','managedRoutes','title','listTitle','crumbTitle'])$(id).replaceChildren();
   $('create').onclick=$('back').onclick=null;
@@ -556,7 +557,10 @@ async function showEnv(v,key,section){
     return;
   }
   if(section==='activity')return can('history')?activity(v):empty('需要历史记录权限。');
-  if(['nodes','hosts'].includes(section))return envNodes(ds,v,section==='hosts');
+  if(['nodes','hosts'].includes(section)){
+    if(section==='hosts')pageButton('添加工具包',()=>showPage('store','toolkit',key),'store');
+    return envNodes(ds,v,section==='hosts');
+  }
   pageButton('编辑环境',settings?()=>environmentEditor(pool):null,'filter');
   const d=await call('status',{target:targetOf(row)});
   if(v!==revision)return;
@@ -568,6 +572,7 @@ async function showEnv(v,key,section){
 }
 async function showPage(next,key='',section='',fromBrowser=false){
   if(!fromBrowser)nav(false);
+  if(!fromBrowser&&next==='store'&&key)appCenter.reset();
   if(next==='search'&&page!=='search')returnView=locationView;
   if(next==='project'&&key){
     const buildOnly=projectRows().find(r=>r.project===key)?.build_only;
@@ -581,6 +586,7 @@ async function showPage(next,key='',section='',fromBrowser=false){
   locationView={page,key,section};env=page==='environment'?key:'';
   const v=++revision;
   const isSearch=next==='search';
+  $('records').hidden=next==='store';
   $('linkGateway').hidden=true;
   const path=viewPath(next,key,section);
   if(!isSearch&&path!==location.hash&&!(next==='project'&&!key&&!location.hash))
@@ -591,10 +597,10 @@ async function showPage(next,key='',section='',fromBrowser=false){
   for(const b of $('menu').querySelectorAll('[data-page]'))current(b,b.dataset.page===page);
   $('appCount').textContent=projectRows().length+distribution.standalone(projectRows()).length;
   $('envCount').textContent=environments().length;
-  $('envName').textContent=key&&!isSearch?pages[page]:'管理台';
-  $('crumbTitle').textContent=isSearch?pages.search:key||pages[page];
+  $('envName').textContent=key&&!isSearch&&next!=='store'?pages[page]:'管理台';
+  $('crumbTitle').textContent=isSearch||next==='store'?pages[page]:key||pages[page];
   $('filter').value='';
-  if(key||isSearch){
+  if(next!=='store'&&(key||isSearch)){
     $('back').hidden=false;
     $('back').replaceChildren(svg('arrow'),isSearch?'返回列表':'返回'+listName(page)+'列表');
     $('back').onclick=safe(()=>isSearch?returnFromSearch():showPage(next));
@@ -606,6 +612,7 @@ async function showPage(next,key='',section='',fromBrowser=false){
     if(v!==revision)return;
     resources=found.items;renderList();return;
   }
+  if(next==='store')return appCenter.show(v,key);
   if(next==='project'&&!key)return applicationList();
   if(next==='downloads')return builds.downloads(v);
   if(next==='distribution'){

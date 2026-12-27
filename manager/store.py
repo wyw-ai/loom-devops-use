@@ -1,0 +1,343 @@
+"""Shared App Center interface for the console and OI. No remote I/O under a DB writer lock."""
+from sdk.contract import Refusal, digest, fields, label, new, require
+from manager.state import Grant, now, page
+from manager import store_sources as repos
+
+ACTIONS = repos.SOURCE_ACTIONS + ("install",)
+TTL = 15 * 60 * 1000
+HINT = {
+    "catalog_identity_conflict": "名称空间与来源不匹配。请检查地址，第三方软件源不能声明官方身份。",
+    "catalog_already_subscribed": "已订阅此仓库。请在软件源管理中同步或启用。",
+    "catalog_file_required": "仓库根目录需要 catalog.json，文件最大 1 MiB。",
+    "invalid_install_mode": "仅套件支持 allow_partial。普通安装省略 changes，升级或修复用 mode=update 或 repair。",
+    "unknown_catalog": "来源不存在或已移除。请重新选择软件源。",
+    "stale_option": "目录或目标已变更，请重新获取候选并预览。",
+    "store_target_busy": "这个环境已有安装任务，先查原操作。",
+    "invalid_catalog": "目录格式不符合规范，保留上一次有效快照。",
+}
+
+
+def handles(action, args):
+    if action == "options":
+        return args.get("intent") in ACTIONS or args.get("area") == "store"
+    if action in ("inspect", "history"):
+        return args.get("view") == "store"
+    key = {"preview": "ref", "apply": "plan_ref", "get_operation": "operation_id",
+           "diagnose": "operation_id"}.get(action)
+    return bool(key and str(args.get(key) or args.get("plan_ref") or "").startswith("store-"))
+
+
+def _items(src):
+    return {i["id"]: dict(i, key=src["id"] + "/" + i["id"], source_id=src["id"],
+                          official=src["official"]) for i in src["items"]}
+
+
+def _rows(db, actor):
+    site = db.site()
+    grant = Grant(site, actor)
+    grant.check("discover", {})
+    # Include tombstones in an administrator's identity check, never in the displayed catalog.
+    sources = {sid: src for sid, src in repos.sources(db).items()
+               if repos.visible(src, grant) or src.get("removed") and repos.administrative(grant)}
+    return grant, sources, sorted(e for e in site["environments"] if grant.has("environments", e))
+
+
+def search(db, actor, args):
+    from manager import store_install
+    fields(args, "view", "environment query limit cursor")
+    env = args.get("environment")
+    with db.atomic():
+        grant, sources, envs = _rows(db, actor)
+        if env:
+            require(env in envs, "denied")
+        grant.check("status", {})
+        installed = {}
+        for r in db.all("store_installation").values():
+            if r["environment"] in envs and (not env or r["environment"] == env):
+                installed.setdefault(r["key"], []).append(r)
+        items = []
+        q = args.get("query", "")
+        require(isinstance(q, str), "invalid_query")
+        for src in sorted(sources.values(), key=lambda s: (not s["official"], s["id"])):
+            if not src["enabled"]:
+                continue
+            for item in _items(src).values():
+                if _matches(item, q):
+                    items.append(dict(item, installed=installed.get(item["key"], [])))
+        result = _page(items, actor, args)
+        result.update(sources=[repos.headers(s) for s in sources.values() if not s.get("removed")], environments=envs,
+                      can_manage=repos.administrative(grant), count=len(items))
+    result["nodes"] = store_install.targets(db, actor, env)
+    result["hint"] = "用 options(intent=install,item=条目 key,environment=目标环境) 选安装，工具包可指定 node。"
+    return result
+
+
+def _page(data, actor, args):
+    require(type(args.get("limit", 10)) is int and 0 < args.get("limit", 10) <= 50
+            and isinstance(args.get("cursor", ""), str), "invalid_paging")
+    return page(data, actor, args)
+
+
+def _matches(item, query):
+    return query.casefold() in " ".join([item[k] for k in ("key", "name", "category", "description", "kind")]
+                                        + item.get("requires", [])).casefold()
+
+
+def _scope(rows):
+    return digest({key: repos.headers(row) for key, row in rows.items()})
+
+
+def options(db, actor, args):
+    fields(args, "", "intent area query item environment node source_id cursor limit")
+    intent = args.get("intent", "install")
+    require(intent in ACTIONS, "invalid_intent")
+    env, node = args.get("environment"), args.get("node")
+    query = args.get("query", "")
+    require(isinstance(query, str), "invalid_query")
+    if node is not None:
+        label(node)
+    with db.atomic():
+        grant, rows, envs = _rows(db, actor)
+        choices = []
+        if intent in repos.SOURCE_ACTIONS:
+            require(repos.administrative(grant), "denied")
+            for sid in ([""] if intent == "store_add" else rows):
+                if sid and (rows[sid].get("removed") or args.get("source_id", sid) != sid):
+                    continue
+                choices.append(dict(intent=intent, source_id=sid, title=rows[sid]["name"] if sid else "添加软件源",
+                                    parameter="changes", required=["url"] if not sid else [],
+                                    optional=["revision"] if intent in ("store_sync","store_add") else []))
+        else:
+            require(not env or env in envs, "denied")
+            for src in rows.values():
+                if not src["enabled"] or args.get("source_id", src["id"]) != src["id"]:
+                    continue
+                for item in _items(src).values():
+                    if args.get("item", item["key"]) not in (item["key"], item["id"]) or not _matches(item, query):
+                        continue
+                    for target in ([env] if env else envs):
+                        choices.append(dict(intent=intent, title=item["name"], kind=item["kind"], item=item["key"],
+                                            environment=target, source_id=src["id"], version=item["version"],
+                                            parameter="changes", optional=["mode"] + (["allow_partial"] if item["kind"] == "suite" else [])
+                                            + (["node"] if item["kind"] != "app" and not node else []),
+                                            **({"node":node} if node else {})))
+        scope = _scope(rows)
+        for choice in choices:
+            choice["ref"] = "store-choice-" + digest([actor, choice, scope])[:40]
+        result = _page(choices, actor, args)
+        for choice in result["items"]:
+            db.put("store_choice", choice["ref"], dict(choice, actor=actor, scope=scope, expires=now()+TTL))
+    result.update(next="preview" if choices else "stop", hint=(
+        "核对目标后用 preview(ref)。默认复用健康项。明确升级或修复时传 changes.mode=update 或 repair。"
+        "缺少必要输入时停止。仅对套件且用户允许跳过缺项时传 changes.allow_partial=true。工具包和单应用省略该字段。"
+        if choices and intent=="install" else "添加用 changes.url，固定分支或完整提交用 changes.revision。"
+        if choices else "请用 inspect(view=store) 核对软件源、条目和目标环境。"))
+    return result
+
+
+def _steps(steps):
+    result = []
+    for row in steps:
+        out = {k: row[k] for k in ("id","kind","name","state","code","application","deployment",
+                                   "revision","operation_id","requires","missing","node","release_id",
+                                   "source","slot","assembly") if k in row}
+        state = row["state"]
+        out["action"] = row.get("planned_action", state if state != "waiting" else "install")
+        out["status"] = state
+        if row.get("code"):
+            out["hint"] = row.get("hint") or row["code"]
+        result.append(out)
+    return result
+
+
+def preview(db, actor, args):
+    from manager import store_install
+    fields(args, "ref", "changes")
+    changes = args.get("changes", {})
+    require(isinstance(changes, dict))
+    with db.atomic():
+        grant, rows, envs = _rows(db, actor)
+        choice = db.get("store_choice", label(args["ref"]))
+        require(choice["actor"] == actor, "denied")
+        require(choice["scope"] == _scope(rows) and choice["expires"] >= now(), "stale_option")
+        plan = dict(actor=actor, choice=choice, expires=now()+TTL, intent=choice["intent"])
+    sid = choice["source_id"]
+    if choice["intent"] != "install":
+        require(repos.administrative(grant), "denied")
+        source = repos.modify(db, actor, choice["intent"], rows.get(sid), changes, rows)
+        plan.update(source=source)
+        result = dict(state="ready", source=repos.headers(source))
+    else:
+        fields(changes, "", "mode node allow_partial")
+        env = choice["environment"]
+        require(env in envs, "denied")
+        grant.check("preflight", {"environment":env})
+        source = rows[sid]
+        items = _items(source)
+        item = items[choice["item"].split("/")[1]]
+        node = changes.get("node", choice.get("node"))
+        if node is not None:
+            label(node)
+        mode = changes.get("mode", "install")
+        partial = changes.get("allow_partial", False)
+        require(mode in ("install","update","repair") and type(partial) is bool
+                and (not partial or item["kind"]=="suite"), "invalid_install_mode")
+        result = store_install.preview(db, actor, item, items, env, node, mode=mode, allow_partial=partial)
+        steps = result.pop("steps")
+        for step in steps:
+            step["planned_action"] = mode if step["state"] in ("waiting", "install") else step["state"]
+            if step["kind"] == "app":
+                step["catalog_version"] = items[step["id"]]["version"]
+        node = result.get("node") or node or next((s.get("node") for s in steps if s.get("node")), None)
+        plan.update(item=item["key"], version=item["version"], environment=env, node=node, steps=steps,
+                    mode=mode, commit=source["commit"], fingerprint=source["fingerprint"])
+        result.update(steps=_steps(steps), item=item["key"], environment=env, node=node, mode=mode,
+                      source=repos.headers(source))
+    if result.get("state") != "ready":
+        return dict(result, next="stop")
+    ref = new("store-plan")
+    db.put("store_plan", ref, plan)
+    return dict(result, approval="approved", plan_ref=ref, next="apply")
+
+
+def _receipt(row):
+    result = {key:row[key] for key in ("operation_id","plan_ref","status","intent","item","version","environment",
+                                       "node","code","commit","mode","partial","created_at","updated_at") if key in row}
+    if row.get("source"):
+        result["source"] = repos.headers(row["source"])
+    result["steps"] = _steps(row.get("steps", []))
+    if row["status"] in ("queued","running"):
+        result.update(next="get_operation", next_input={"operation_id": row["operation_id"]},
+                      hint="仅用 operation_id 继续查询。读取超时仍用同一操作号，不加其他参数，不重新提交。")
+    elif row.get("partial"):
+        result.update(hint="已按批准的范围处理可安装项。仍有跳过项，整套未完成。")
+    return result
+
+
+def _access(grant, row):
+    require(grant.actor==row["actor"], "denied")
+    if row["intent"] == "install":
+        grant.check("get_operation", {"environment":row["environment"]})
+    else:
+        require(repos.administrative(grant), "denied")
+
+
+def apply(db, actor, args):
+    fields(args, "plan_ref confirm")
+    require(args["confirm"] is True, "confirmation_required")
+    ref = label(args["plan_ref"])
+    with db.atomic():
+        grant, rows, envs = _rows(db, actor)
+        plan = db.get("store_plan", ref)
+        _access(grant, plan)
+        if "operation_id" in plan:
+            return _receipt(db.get("store_op", plan["operation_id"]))
+        require(plan["expires"]>=now(), "plan_expired")
+        require(_scope(rows)==plan["choice"]["scope"], "stale_option")
+        op_id = new("store-op")
+        if plan["intent"] == "install":
+            require(plan["environment"] in envs, "denied")
+            require(not any(op.get("environment")==plan["environment"] and op["status"] in ("queued","running")
+                            for op in db.all("store_op").values()), "store_target_busy")
+            status = "queued"
+        else:
+            source = plan["source"]
+            db.put("store_source", source["id"], source)
+            status = "succeeded"
+        plan.update(operation_id=op_id)
+        row = dict(plan, status=status, plan_ref=ref, created_at=now(), updated_at=now())
+        db.put("store_plan", ref, plan)
+        db.put("store_op", op_id, row)
+    return _receipt(row)
+
+
+def interact(db, actor, action, args):
+    if action == "inspect":
+        return search(db, actor, args)
+    if action == "options":
+        return options(db, actor, args)
+    if action == "preview":
+        try:
+            return preview(db, actor, args)
+        except Refusal as error:
+            if error.code == "denied":
+                raise
+            from manager.interaction import HINT as shared
+            return dict(state="blocked", code=error.code, next="stop",
+                        hint=HINT.get(error.code) or shared.get(error.code) or "请核对软件源格式和目标运行条件。")
+    if action == "apply":
+        return apply(db, actor, args)
+    grant = Grant(db.site(), actor)
+    if action == "history":
+        fields(args, "view", "environment cursor limit")
+        ops = []
+        for row in db.all("store_op").values():
+            if row["actor"] == actor and ("environment" not in args or row.get("environment")==args["environment"]):
+                _access(grant, row)
+                ops.append(_receipt(row))
+        ops.sort(key=lambda op: (op["created_at"], op["operation_id"]), reverse=True)
+        return _page(ops, actor, args)
+    fields(args, "", "operation_id plan_ref")
+    require(len(args) == 1)
+    key = args.get("operation_id")
+    if not key:
+        plan = db.get("store_plan", label(args["plan_ref"]))
+        _access(grant, plan)
+        key = plan.get("operation_id")
+        require(key, "not_submitted")
+    row = db.get("store_op", label(key))
+    _access(grant, row)
+    return _receipt(row)
+
+def tick(db):
+    """One checkpoint per operation. Other replicas never race a running host adapter."""
+    from manager import store_install
+    pending = db.store_pending()
+    for op_id in pending:
+        lock = db._lock_key(op_id)
+        if not db.db.execute("SELECT pg_try_advisory_lock(%s::bigint)",lock).fetchone()[0]:
+            continue
+        try:
+            row = db.get("store_op", op_id)
+            if row["status"] not in ("queued", "running"):
+                continue
+            if row["status"] == "queued":
+                row.update(status="running", updated_at=now())
+                db.put("store_op", op_id, row)
+            previous = digest(row)
+            try:
+                grant, sources, _ = _rows(db, row["actor"])
+                _access(grant, row)
+                source = sources.get(row["choice"]["source_id"])
+                require(source and source["enabled"], "catalog_disabled")
+                result = store_install.advance(db, row["actor"], row["environment"], row["node"],
+                                               row["steps"], op_id)
+            except Refusal as exc:
+                result = dict(status="failed", code=exc.code)
+            except (OSError, TypeError, KeyError, ValueError, IndexError):
+                result = dict(status="unknown", code="store_result_unconfirmed")
+            row.update(result)
+            if digest(row) == previous:
+                continue
+            row.update(updated_at=now(), partial=any(s["state"]=="skipped" for s in row["steps"]))
+            with db.atomic():
+                db.put("store_op", op_id, row)
+                if row["status"] == "succeeded":
+                    for step in row["steps"]:
+                        if step["kind"] != "app" or step["state"] not in ("succeeded", "reuse"):
+                            continue
+                        member = row["choice"]["source_id"] + "/" + step["id"]
+                        if member != row["item"]:
+                            db.put("store_installation", digest([member, row["environment"], None]),
+                                   dict(key=member, node=None, environment=row["environment"], via=row["item"],
+                                        status="succeeded", version=step["catalog_version"], operation_id=op_id,
+                                        fingerprint=row["fingerprint"], commit=row["commit"]))
+                    key = digest([row["item"], row["environment"], row["node"]])
+                    db.put("store_installation", key, dict(
+                        key=row["item"], environment=row["environment"], version=row["version"],
+                        node=row["node"], status="partial" if row["partial"] else "succeeded",
+                        operation_id=op_id, fingerprint=row["fingerprint"], commit=row["commit"]))
+        finally:
+            if not db.db.closed:
+                db.db.execute("SELECT pg_advisory_unlock(%s::bigint)",lock)
+    return bool(pending)

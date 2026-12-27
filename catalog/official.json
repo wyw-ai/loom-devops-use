@@ -1,0 +1,447 @@
+{
+  "version": 1,
+  "id": "loom",
+  "name": "Loom 官方",
+  "items": [
+    {
+      "id": "ra",
+      "kind": "app",
+      "name": "Remote Agent",
+      "description": "在网页里和 Agent 对话，让它在工作区完成任务。",
+      "version": "1.0.0",
+      "category": "Loom 平台",
+      "requirements": "准备模型连接和 RA 配置。使用工作区时还需连接 OIS。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "terminal",
+      "group": "loom",
+      "source": {
+        "official": "ra",
+        "repository": "https://github.com/wyw-ai/loom-remote-agent",
+        "manifest": "deploy/ra/deployment.yaml"
+      }
+    },
+    {
+      "id": "ois",
+      "kind": "app",
+      "name": "OI Server",
+      "description": "集中发现设备和工具，把调用路由到对应主机。",
+      "version": "1.0.0",
+      "category": "Loom 平台",
+      "requirements": "准备 OIS 配置、事件存储与设备接入地址。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "flow",
+      "group": "loom",
+      "source": {
+        "official": "ois",
+        "repository": "https://github.com/wyw-ai/loom-oi",
+        "manifest": "deploy/ois/deployment.yaml"
+      }
+    },
+    {
+      "id": "one",
+      "kind": "app",
+      "name": "Loom One",
+      "description": "运行 One 的个人空间、持续思考与协作。",
+      "version": "1.0.0",
+      "category": "个人空间与协作",
+      "requirements": "准备 One 发行包，连接 RA、OI、Chat、记忆和场景服务。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "spark",
+      "group": "loom",
+      "source": {
+        "official": "one",
+        "repository": "https://github.com/wyw-ai/loom-one",
+        "manifest": "deploy/deployment.yaml"
+      }
+    },
+    {
+      "id": "devops",
+      "kind": "app",
+      "name": "Loom DevOps",
+      "description": "管理项目发布、服务状态和访问入口。",
+      "version": "1.0.0",
+      "category": "Loom 平台",
+      "requirements": "使用独立的管理库与站点目录，避免覆盖当前管理台。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "stack",
+      "group": "loom",
+      "source": {
+        "official": "devops",
+        "repository": "https://github.com/wyw-ai/loom-devops-use",
+        "manifest": "deploy/devops/deployment.yaml"
+      }
+    },
+    {
+      "id": "oic",
+      "kind": "app",
+      "name": "OI Client",
+      "description": "把主机上的应用与工作区接入 OIS。",
+      "version": "1.0.0",
+      "category": "Loom 平台",
+      "requirements": "准备目标主机、OIS 地址和设备授权。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "server",
+      "group": "loom",
+      "source": {
+        "official": "oic",
+        "repository": "https://github.com/wyw-ai/loom-oi",
+        "manifest": "deploy/oic/deployment.yaml"
+      }
+    },
+    {
+      "id": "chat",
+      "kind": "app",
+      "name": "Loom Chat",
+      "description": "保存会话和群聊消息，向参与者实时投递。",
+      "version": "1.0.0",
+      "category": "个人空间与协作",
+      "requirements": "准备已接入 OIS 的 OIC、Chat 专用 PostgreSQL 库、共享 Redis 事件流和 Chat 身份绑定。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "chat",
+      "group": "loom",
+      "source": {
+        "official": "chat",
+        "repository": "https://github.com/wyw-ai/loom-chat",
+        "manifest": "deploy/chat/deployment.yaml"
+      },
+      "launch": "同时启动仅监听回环地址的 Chat 服务和同机 OI 适配器。会话持久保存，按绑定身份访问。"
+    },
+    {
+      "id": "memory",
+      "kind": "app",
+      "name": "Memory Use",
+      "description": "为 Agent 保存和检索经历、实体与关系。",
+      "version": "1.0.0",
+      "category": "个人空间与协作",
+      "requirements": "准备已核准的 OIC 应用包和记忆存储。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "database",
+      "group": "loom",
+      "source": {
+        "official": "memory",
+        "repository": "https://github.com/wyw-ai/memory-use",
+        "manifest": "deploy/deployment.yaml"
+      }
+    },
+    {
+      "id": "scene",
+      "kind": "app",
+      "name": "3D Scene",
+      "description": "托管三维场景，支持多人访问和回看。",
+      "version": "1.0.0",
+      "category": "个人空间与协作",
+      "requirements": "准备场景服务端、存储目录和访问配置。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "cube",
+      "group": "loom",
+      "source": {
+        "official": "scene",
+        "repository": "https://github.com/wyw-ai/3d-scene-use",
+        "manifest": "deploy/scene/deployment.yaml"
+      }
+    },
+    {
+      "id": "magpie",
+      "kind": "app",
+      "name": "Magpie",
+      "description": "统一连接模型供应商，管理模型和调用路由。",
+      "version": "1.0.0",
+      "category": "扩展服务",
+      "requirements": "准备固定版本的网关镜像和模型供应商配置。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "branch",
+      "group": "loom",
+      "source": {
+        "official": "magpie",
+        "repository": "https://github.com/wyw-ai/loom-magpie-use",
+        "manifest": "deploy/magpie/deployment.yaml"
+      }
+    },
+    {
+      "id": "registry",
+      "kind": "app",
+      "name": "OI Registry",
+      "description": "维护应用包索引，供设备查找应用和选择版本。",
+      "version": "1.0.0",
+      "category": "Loom 平台",
+      "requirements": "准备已接入 OIS 的 OIC、核准的 Registry 包和索引目录，分别授权查询与发布。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "box",
+      "group": "loom",
+      "source": {
+        "official": "registry",
+        "repository": "https://github.com/wyw-ai/loom-oi",
+        "manifest": "deploy/registry/deployment.yaml"
+      },
+      "launch": "由现有 OIC 托管应用包索引，查询与发布分别授权。"
+    },
+    {
+      "id": "diagram",
+      "kind": "app",
+      "name": "Diagram Use",
+      "description": "把图表描述渲染成可分享的文件。",
+      "version": "1.0.0",
+      "category": "扩展服务",
+      "requirements": "准备渲染镜像和应用运行环境。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "grid",
+      "group": "loom",
+      "source": {
+        "official": "diagram",
+        "repository": "https://github.com/wyw-ai/loom-diagram-use",
+        "manifest": "deploy/deployment.yaml"
+      }
+    },
+    {
+      "id": "postgres",
+      "kind": "app",
+      "name": "PostgreSQL",
+      "description": "为服务提供持久化关系数据库。",
+      "version": "1.0.0",
+      "category": "数据与文件",
+      "requirements": "准备 PostgreSQL 镜像、独立数据目录、内网和口令文件。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "database",
+      "group": "infra",
+      "source": {
+        "official": "postgres",
+        "image": "postgres:17-alpine"
+      }
+    },
+    {
+      "id": "redis",
+      "kind": "app",
+      "name": "Redis",
+      "description": "为多个副本提供共享缓存与事件通道。",
+      "version": "1.0.0",
+      "category": "数据与文件",
+      "requirements": "准备 Redis 镜像、独立数据目录、内网和含口令的 Redis 配置文件。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "stack",
+      "group": "infra",
+      "source": {
+        "official": "redis",
+        "image": "redis:7.4-alpine"
+      }
+    },
+    {
+      "id": "nginx",
+      "kind": "app",
+      "name": "Nginx",
+      "description": "按域名和路径转发请求，在服务副本间分配流量。",
+      "version": "1.0.0",
+      "category": "网络入口",
+      "requirements": "准备内网网关配置和专用监听端口。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "flow",
+      "group": "infra",
+      "source": {
+        "official": "nginx",
+        "image": "nginx:1.28-alpine"
+      }
+    },
+    {
+      "id": "caddy",
+      "kind": "app",
+      "name": "Caddy",
+      "description": "接收公网 HTTPS 流量并管理证书。",
+      "version": "1.0.0",
+      "category": "网络入口",
+      "requirements": "准备公网节点、证书目录与域名准入配置。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "shield",
+      "group": "infra",
+      "source": {
+        "official": "caddy",
+        "image": "caddy:2-alpine"
+      }
+    },
+    {
+      "id": "frps",
+      "kind": "app",
+      "name": "FRP 服务端",
+      "description": "在公网节点接收来自内网的隧道连接。",
+      "version": "1.0.0",
+      "category": "网络入口",
+      "requirements": "准备公网监听地址、专用端口和认证配置。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "world",
+      "group": "infra",
+      "source": {
+        "official": "frps",
+        "repository": "https://github.com/fatedier/frp"
+      }
+    },
+    {
+      "id": "frpc",
+      "kind": "app",
+      "name": "FRP 客户端",
+      "description": "把内网服务接到指定的公网节点。",
+      "version": "1.0.0",
+      "category": "网络入口",
+      "requirements": "准备 FRPS 地址、站点授权和业务线路配置。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "link",
+      "group": "infra",
+      "source": {
+        "official": "frpc",
+        "repository": "https://github.com/fatedier/frp"
+      }
+    },
+    {
+      "id": "alist",
+      "kind": "app",
+      "name": "AList",
+      "description": "为 File Store 提供共享文件和 WebDAV 存储。",
+      "version": "1.0.0",
+      "category": "数据与文件",
+      "requirements": "准备独立的挂载目录和 WebDAV 访问配置。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "folder",
+      "group": "infra",
+      "source": {
+        "official": "alist",
+        "image": "xhofe/alist@sha256:afa909f81817770520df07515287eb3df3d4e3c6631ca28b02cbae8499149b39"
+      }
+    },
+    {
+      "id": "docker-host",
+      "kind": "toolkit",
+      "name": "Docker 运行节点",
+      "description": "让 Linux 机器承载容器部署，检查 Docker、Compose 和执行器的运行状态。",
+      "version": "1.0.0",
+      "category": "运行节点",
+      "requirements": "选择已接入的 Linux 主机，确认 Docker 使用授权、目标环境和 Executor 绑定。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "server",
+      "requires": [
+        "docker",
+        "compose",
+        "executor"
+      ]
+    },
+    {
+      "id": "windows-builder",
+      "kind": "toolkit",
+      "name": "Windows 构建机",
+      "description": "在 Windows 上准备带 MSVC 的构建节点，供 DevOps 发现并匹配构建任务。",
+      "version": "1.0.0",
+      "category": "构建节点",
+      "requirements": "需要 Git、Python 3.10+、MSVC、已接入 OIS 的 OIC 和授权的 build-use。项目构建还需本机批准的配方和对应仓库。",
+      "platforms": [
+        "windows"
+      ],
+      "icon": "terminal",
+      "requires": [
+        "git",
+        "python",
+        "oic",
+        "build-use",
+        "msvc"
+      ]
+    },
+    {
+      "id": "loom-minimal",
+      "kind": "suite",
+      "name": "Loom 最小环境",
+      "description": "部署 RA、OI 和事件基础设施，优先复用目标环境已绑定的资源。",
+      "version": "1.0.0",
+      "category": "Loom 平台",
+      "requirements": "准备数据卷、模型连接、OI 设备授权和通过校验的应用制品。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "flow",
+      "members": [
+        "postgres",
+        "redis",
+        "ois",
+        "oic",
+        "ra"
+      ]
+    },
+    {
+      "id": "loom-collaboration",
+      "kind": "suite",
+      "name": "Loom 协作环境",
+      "description": "让 RA 和 Chat 复用同一组事件设施与 OIS。",
+      "version": "1.0.0",
+      "category": "个人空间与协作",
+      "requirements": "需要最小环境的运行条件、Chat 发行包、独立业务库和身份绑定。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "chat",
+      "members": [
+        "loom-minimal",
+        "chat"
+      ]
+    },
+    {
+      "id": "loom-full",
+      "kind": "suite",
+      "name": "Loom 全家桶",
+      "description": "在同一环境中装配 Loom 平台、数据服务、协作及扩展应用。",
+      "version": "1.0.0",
+      "category": "Loom 平台",
+      "requirements": "检查 13 个成员的可用来源、共享依赖、持久化位置、模型连接与设备授权。已运行的管理器优先复用。",
+      "platforms": [
+        "linux"
+      ],
+      "icon": "stack",
+      "members": [
+        "postgres",
+        "redis",
+        "ois",
+        "oic",
+        "registry",
+        "ra",
+        "chat",
+        "memory",
+        "scene",
+        "magpie",
+        "diagram",
+        "one",
+        "devops"
+      ]
+    }
+  ]
+}

@@ -456,18 +456,10 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
 #taskBody .resource{padding:17px 24px;gap:15px}
 #taskBody .resource small{font-size:13px;line-height:1.7}
 #taskBody .resource:hover{background:var(--bg)}
-/* The catalog stays searchable while scrolling through services. */
-#picker.discovery{width:min(884px,95vw);height:min(760px,91dvh)}
-.discovery #taskBody{padding:0 24px 23px}
-.service-finder{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:17px 0;position:sticky;top:0;background:var(--paper);z-index:1}
+/* Store controls and target-aware app cards */
 .service-search{position:relative;width:228px}
 .service-search svg{color:var(--muted);position:absolute;left:12px;top:50%;transform:translateY(-50%)}
 .service-search input{padding:8px 11px 8px 36px;font-size:13px}
-.service-filters{display:flex;gap:4px;align-items:center;max-width:100%}
-.service-filters button{color:var(--second);padding:9px 12px;border-radius:10px;font-size:13px;white-space:nowrap}
-.service-filters button:hover{background:var(--soft)}
-.service-filters [aria-pressed=true]{background:var(--lavender);color:var(--purple);font-weight:620}
-.filter-count{margin-left:6px;font-size:12px;opacity:.8;font-variant-numeric:tabular-nums}
 .service-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:14px}
 .service-grid>.empty{grid-column:1/-1}
 .service-card{display:flex;flex-direction:column;align-self:stretch;border:1px solid var(--line);border-radius:16px;box-shadow:var(--shade);padding:18px;gap:12px}
@@ -484,24 +476,6 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
 .setup-note p{color:var(--second);line-height:1.7;margin-bottom:4px}
 .setup-note small{display:flex;align-items:center;gap:7px}
 .visually-hidden{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
-@media(max-width:850px){
-  .discovery #taskBody{padding:0 14px 16px}
-  .service-finder{padding:12px 0;gap:9px}
-  .service-search{width:100%;order:-1}
-  .service-filters{width:100%;justify-content:space-between}
-}
-@media(max-width:640px){
-  .service-grid{grid-template-columns:minmax(0,1fr);gap:11px}
-  .service-card{padding:15px;gap:10px}
-  .service-filters button{font-size:12px;padding:8px 5px}
-  .filter-count{font-size:11px;margin-left:3px}
-}
-@media(max-width:451px){
-  .filter-count{display:none}
-}
-@media(max-width:345px){
-  .service-filters{flex-wrap:wrap;justify-content:flex-start}
-}
 #guide{white-space:nowrap;color:var(--second)}
 @media(max-width:800px){
 }
@@ -944,4 +918,97 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
   .download-filters select{padding-inline:5px}
   .build-recipe{padding:12px}
   .build-file .spacer{display:none}
+}
+
+/* App store */
+.store{--gap:16px;container-type:inline-size}
+.store-bar,.store-tabs,.store-tools,.store-pick,.store-sources,.store-filters,.store-steps li{display:flex;align-items:center;gap:12px}
+.store-bar,.store-tools{flex-wrap:wrap;justify-content:space-between}
+.store-tabs{gap:5px}
+.store-tabs button{padding:9px 15px;border-radius:10px;color:var(--second);white-space:nowrap}
+.store-tabs button[aria-current]{background:var(--lavender);color:var(--purple);font-weight:620}
+.store-tabs button:not([aria-current]):hover{background:var(--soft)}
+.store-tools{min-width:0}
+.store-tools .service-search{width:clamp(180px,27cqi,336px);flex:1}
+.store-pick{border-radius:10px;background:var(--paper);max-width:min(200px,32cqi);position:relative}
+.store-pick .ico{position:absolute;pointer-events:none;left:10px;color:var(--purple);width:17px}
+.store-pick select{font-size:13px;padding:8px 12px 8px 32px;text-overflow:ellipsis}
+.store-sources{margin-top:14px;padding-block:8px;gap:7px;overflow:auto;scrollbar-width:thin}
+.store-source{border-radius:24px;gap:6px;background:var(--paper);padding:7px 14px;color:var(--second);font-size:12px;border:1px solid var(--line);flex:none;white-space:nowrap;max-width:none}
+.store-source .ico,.store-source .directory-art{width:15px;height:15px;color:var(--green)}
+.store-source:hover{border-color:var(--border)}
+.store-source[aria-pressed=true]{color:var(--purple);border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}
+.store-filters{margin:6px 0 14px}
+.store-filters select{width:auto;font-size:12px;padding:5px 10px}
+.store-groups h2{margin-bottom:13px}
+.store-groups .service-grid+h2{margin-top:28px}
+.store .service-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--gap)}
+.store-card{min-width:0;overflow-wrap:anywhere;background:var(--paper);padding:20px}
+.store-card>.text{align-self:start;text-align:left;padding:0}
+.store-title{min-width:0;width:100%;gap:12px;text-align:left;justify-content:start}
+.store-title .grow{font-size:16px}
+.store-title small{color:var(--muted);font-size:12px;font-weight:450;line-height:1.5;margin-top:3px}
+.store-title>.ico{color:var(--muted)}
+.store-title:hover,.store-title:hover>.ico{color:var(--purple)}
+.store-card .actions{gap:3px}
+.store-card .service-option{flex-wrap:wrap}
+.store-card .service-option .grow{flex-basis:112px}
+.store-card .service-option small{font-size:12px}
+.store-card .service-option .text{flex:none}
+.store-card .service-option .text .ico{order:1;width:15px}
+.store-card .service-option select{width:100%;font-size:12px;text-overflow:ellipsis}
+.store-featured{background:linear-gradient(160deg,color-mix(in srgb,var(--lavender) 60%,var(--paper)),var(--paper) 62%)}
+.store-featured:nth-child(3n+2){background:linear-gradient(160deg,color-mix(in srgb,var(--mint) 70%,var(--paper)),var(--paper) 62%)}
+.store-featured:nth-child(3n+3){background:linear-gradient(160deg,var(--butter),var(--paper) 62%)}
+.store-featured .directory-art{width:52px;height:52px;flex:none}
+.store-featured .store-title .grow{font-size:17px}
+.store-panel label{font-size:13px;font-weight:560}
+.store-panel label input,.store-panel label select{display:block;margin-top:7px;font-weight:450;font-size:14px;text-overflow:ellipsis}
+.store-panel .dist-proof,.store-panel dl{margin-block:0}
+.store-panel .dist-proof dl{margin-top:10px}
+.store-panel .dist-bottom{flex-wrap:wrap;bottom:-16px}
+.store-panel .store-targets{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:13px}
+.store-panel .store-log:empty,.store-panel dl:empty{display:none}
+.store-panel .store-log{display:grid;gap:10px}
+.store-panel .dist-source{margin-block:8px}
+.store-panel .guidance.danger{color:var(--red)}
+.store-steps{list-style:none;border:1px solid var(--line);border-radius:14px;padding:0 14px;margin:0}
+.store-steps li{padding-block:12px;font-size:13px}
+.store-steps li+li{border-top:1px solid var(--line)}
+.store-steps small{margin-top:5px}
+.store-steps .badge{font-size:12px}
+.store-origin .actions:last-child{border-top:1px solid var(--line);margin-top:12px;padding-top:8px}
+.store-origin .danger{margin-left:auto}
+.store-origin .ico{width:16px;height:16px;color:var(--purple)}
+@container (min-width:1360px){.store .service-grid:not(:has(.store-featured)){grid-template-columns:repeat(4,minmax(0,1fr))}}
+@container (max-width:910px){
+  .store .service-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .store-tools{width:100%}
+  .store-sources{margin-top:5px}
+  .store-card{padding:16px}
+  .store-pick{width:min(38cqi,245px);max-width:40cqi}
+}
+@container (max-width:596px){
+  .store .service-grid{grid-template-columns:minmax(0,1fr);gap:12px}
+  .store-tabs{gap:2px;width:100%;justify-content:space-between}
+  .store-tabs button{font-size:13px;padding:9px clamp(4px,2.1cqi,12px)}
+  .store-tools{gap:7px}
+  .store-tools .service-search{min-width:0}
+  .store-tools input,.store-pick select{font-size:12px}
+  .store-sources{margin-bottom:0}
+  .store-source{padding:7px 11px}
+  .store-featured .directory-art{width:44px;height:44px}
+}
+@media(max-width:500px){
+  .store-panel.dist-body{padding-inline:15px}
+  .store-origin .actions:last-child{gap:4px}
+  .store-origin .actions .text{font-size:12px;padding:5px}
+  .store-panel .dist-bottom{gap:6px}
+  .store-panel .dist-bottom button{font-size:12px;padding:8px 10px}
+}
+@media(prefers-reduced-motion:no-preference){
+  .store-card,.store-title>.ico{transition:transform .2s var(--ease),border-color .18s,box-shadow .18s}
+  .store-card:hover{border-color:color-mix(in srgb,var(--accent) 30%,var(--line));box-shadow:0 4px 16px #3c34860a}
+  .store-title:hover>.ico{transform:translateX(3px)}
+  .store-panel,.store-groups{animation:rise .2s var(--ease)}
 }

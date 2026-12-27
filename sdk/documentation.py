@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCUMENTS = {
     "deployment": ("详细规则、同仓多应用与推断", "docs/application-deployment.md"),
     "guide": ("开发速查、本地和仓库来源、发布验证", "docs/agent-guide.md"),
+    "store": ("应用商店、软件源、工具包与套件安装", "docs/spec/reference/app-center.md"),
+    "nodes": ("运行节点和构建机能力、适配与验收", "docs/spec/reference/store-nodes.md"),
     "sharing": ("仅核对 Loom 组合的共享契约角色时查", "catalog/loom.yaml"),
     "probe": ("单应用示例 · Dockerfile、端口与健康检查", "deploy/probe-server/deployment.yaml"),
     "devops": ("服务示例 · Compose、PostgreSQL 专库与输入", "deploy/devops/deployment.yaml"),

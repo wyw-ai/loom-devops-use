@@ -365,7 +365,7 @@ async function showInstaller(edge){
   }
 }
 document.getElementById('picker').addEventListener('close',()=>{
-  if(!$('picker').open&&!$('editor').dataset.discovery){
+  if(!$('picker').open){
     clearInstaller();$('taskBody').replaceChildren();
   }
 });

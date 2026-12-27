@@ -44,7 +44,7 @@ const builds=(()=>{
   function settingsTabs(section){
     const tabs=node('nav','tabs');
     tabs.setAttribute('aria-label','站点设置');
-    for(const [key,label,open] of [['github','GitHub App 绑定',()=>githubAppDialog()],['builds','构建与制品',settings]]){
+    for(const [key,label,open] of [['github','GitHub App 绑定',()=>githubAppDialog()],['store','软件源管理',()=>appCenter.settings()],['builds','构建与制品',settings]]){
       const tab=button(label,()=>section!==key&&open(),'');
       current(tab,key===section);
       tabs.append(tab);

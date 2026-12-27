@@ -29,9 +29,9 @@ dependencies:
 
 遇到 application_selection_required 选应用，github_port_required 补容器端口。deployment_inputs_required 按缺项补条件，approved_binding_delivery 需授权注入适配器，approved_runtime_slot 需匹配的运行位置。
 
-## 查看依赖和发布
+## 商店与依赖
 
-整套部署看 inspect(view="assembly",environment=环境)，按依赖顺序发布。遇到 shared_binding_conflict 先核对共享组和迁移影响。
+工具包与套件见 inspect(view="store")、docs(doc="store")。依赖看 inspect(view="assembly",environment=环境)，按依赖顺序发布。遇到 shared_binding_conflict 先核对共享组和迁移影响。
 
 ## 构建与下载
 
@@ -39,8 +39,8 @@ dependencies:
 
 ## 更新、回滚与故障
 
-用 `inspect(deployment=部署,updates=true)` 检查更新。需要更新时选 `options(intent="update",deployment=部署)`，用候选中的固定版本预览。查版本和历史操作用 `history`。回滚选 `options(intent="rollback",deployment=部署)`，核对原有数据与共享依赖。失败先用 `diagnose` 查原因，单看容器启动不能证明业务就绪。
+用 `inspect(deployment=部署,updates=true)` 检查更新。选 `options(intent="update",deployment=部署)`，预览固定版本。查历史用 `history`。回滚选 `options(intent="rollback",deployment=部署)`，核对原有数据与共享依赖。失败先用 `diagnose` 查原因，核实业务就绪。
 
 ## 确认可用范围
 
-部署状态看操作回执和 inspect。内部调用按运行位置说明使用监听地址和端点。要确认外部网址，查 inspect(view="network") 的实际入口。只在用户要求对外开放时配置路由。缺少验证权限时，明确区分已验证和未验证的结果。
+部署状态看操作回执和 inspect。内部按运行位置取端点。公网查 inspect(view="network") 的实际入口。按需开放路由。说明未验范围。

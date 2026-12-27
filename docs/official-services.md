@@ -1,6 +1,8 @@
 # 官方服务目录
 
-管理台的「应用 → 添加应用 → 从模板选择」展示 [manager/catalog.py](../manager/catalog.py) 中的 18 个条目。目录随管理器发行，不从网络取索引。它给出名称、用途与准备条件。实际可部署的版本、依赖、运行位置和权限取自当前站点。下列标识可复制到来源的 `official` 字段。
+[应用商店](console.md#应用商店)默认订阅 [wyw-ai/loom-app-center](https://github.com/wyw-ai/loom-app-center)。官方源维护下列 18 个应用模板，以及 Docker 运行节点、Windows 构建机等工具包和 Loom 套件。管理器附带[官方目录快照](../catalog/official.json)，便于首次启动和离线浏览。更新目录从「设置 → 软件源管理」预览并确认同步。
+
+软件源中的条目说明应用用途、适用平台和来源。站点管理员提供可用版本、运行位置、依赖与权限。下列标识用于核对已登记来源的 `official` 字段。只有官方软件源可声明对应的官方身份，其他软件源即使使用同名条目也不能获得这些快捷操作。
 
 | 分类 | 服务与标识 |
 | --- | --- |
@@ -20,7 +22,7 @@
 
 ## 一键部署 OI Registry 和 Loom Chat
 
-站点准备一次后，在「应用 → 添加应用 → 从模板选择 → 可拉起」选择当前环境，点击「一键拉起」并确认。首次发布自动登记项目、核对固定版本、安装到现有 OIC、启动实例、通过 OIS 实调查询。完成后可在「已接入」查看、停启与检查。没有准备发布位置、权限或发行包的站点仍显示接入条件。
+站点准备一次后，在「应用商店 → 应用」选择目标环境，筛选「可拉起」，点击「一键拉起」并确认。首次发布自动登记项目、核对固定版本、安装到现有 OIC、启动实例、通过 OIS 实调查询。完成后可在「已接入」查看部署，进入应用详情管理启停与检查。没有准备发布位置、权限或发行包的站点仍显示接入条件。
 
 以下步骤用于准备首发模板。已有部署可接入[主干 CI 的服务整包](update-sources.md#layouts)，后续在 DevOps 检查并确认更新。Chat 主服务保留 HTTP 服务、消息适配器和数据库连接配置，Registry 服务沿用站点的索引与发布授权。普通设备安装包仍走[分发流程](registry.md#setup)。
 
@@ -117,15 +119,19 @@ python3 -B -m providers.official_apps chat "${common[@]}" \
 
 ## 请求与回执
 
+通过条目详情选择「预览安装」时，管理台和 Agent 使用 `inspect(view="store")`、`options(intent="install", item="loom/chat", environment=…)` 及通用预览、提交和查询流程。站点按完整条目标识和目标环境选用已授权的来源与位置。安装任务由管理器推进，原操作可从「安装记录」恢复查看。只同步软件源不会触发这个流程。
+
+以下是官方应用卡片上「仅登记」「一键拉起」等单项快捷操作的判断与回执。
+
 `discover(include_choices=true)` 返回已授权来源的 `official` 与 `can_launch`。浏览器结合可见项目、现有实例、当前环境空位和可用版本决定按钮。来源路径、构建命令、密钥和持久目录都不进入目录。
 
 - 管理台向 `/v1/call` 提交 `preview_official`，只接收 `service, project, source, revision, environment, name`。校验站点指定的当前版本、来源和位置。首次登记先生成候选项目，预览不写项目、不启动容器。计划有效期五分钟。
 - `publish_official` 只接收 `plan_ref` 和 `confirm: true`。在同一事务中重新核对来源、身份和计划指纹，必要时创建项目，受理普通发布操作。若受理失败则一起回滚。多次确认同一计划只返回原操作。受理后执行失败沿用发布恢复逻辑，已登记的项目可用于诊断和重试。
-- 同一环境中该项目已有实例时，目录不再创建第二份。要创建另一份部署可使用「上线新服务」。确认结果不明时先按原计划号调用 `get_operation`。管理台两个操作不改变 OIApp 的 Action 列表。
+- 同一环境中该项目已有实例时，目录不再创建第二份。需在其他环境运行时，从「应用 → 环境 → 关联环境」选择可用位置。确认结果不明时先按原计划号调用 `get_operation`。管理台两个操作不改变 OIApp 的 Action 列表。
 
 ## 验证
 
-`tests/test_official_ui.py` 覆盖桌面和手机交互，`tests/test_catalog_launch.py` 覆盖授权、并发、原子登记和实际执行器。Linux Docker 可在隔离的测试主机上执行以下联验，两个参数使用已缓存的 PostgreSQL 17 与 Redis 7 官方镜像的完整仓库摘要。
+`tests/test_store_ui.py` 覆盖商店订阅、节点选择、安装进度、部分安装和升级修复预览，`tests/test_official_ui.py` 覆盖单项官方模板的桌面和手机交互，`tests/test_catalog_launch.py` 覆盖授权、并发、原子登记和实际执行器。Linux Docker 可在隔离的测试主机上执行以下联验，两个参数使用已缓存的 PostgreSQL 17 与 Redis 7 官方镜像的完整仓库摘要。
 
 ```sh
 python3 -B tests/catalog_linux.py --postgres "$POSTGRES_REF" --redis "$REDIS_REF"
@@ -139,3 +145,7 @@ python3 -B tests/catalog_linux.py --postgres "$POSTGRES_REF" --redis "$REDIS_REF
 RA 群聊使用单独的 `loom-chat-gateway` 包。Registry 从同一版 loom-chat 的 `oiapp/gateway` 提取清单和 worker，并带上共享依赖清单。CI 构建网关和单身份适配器两个独立制品。交付范围只含代码和依赖声明，安装包不会自动签发身份、创建第二套 Chat 或向普通 Agent 开放管理授权。
 
 按[网关接入说明](https://github.com/wyw-ai/loom-chat/blob/main/README.md#gateway)先在 Chat HTTP 服务所在主机安装依赖，再配置同库 PG 连接、发行方、令牌文件和网关操作主体。OIS 将该实例的 `bind_actor`、`unbind_actor`、`chat_as` 和 `message_received` 只授予宿主插件专用凭据。禁止将其交给普通工具目录或前端。独立升级时保持发行方、部署和视图标识及操作主体不变。网关自己的绑定和位置随 Chat 数据库备份。验收时用两个独立身份查验互相提及、回复和断线补读，删除接入许可后确认读取遭拒。
+
+## 更新离线目录
+
+维护者在 DevOps 仓库中执行 `python -B catalog/sync_official.py ../loom-app-center <完整提交号>`，核对已经审阅的官方提交与打包快照。要刷新快照，在同一命令后加 `--write`，检查 `catalog/official.json` 的差异并运行回归。工具仅读取本地 Git 中该提交的目录文件，不执行软件源里的代码。此步骤只影响后续打包的默认目录，已主动同步的站点保留各自的快照。

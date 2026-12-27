@@ -1,6 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const paths = {
+  store:'M3 10v10a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V10M2 8l2-5h16l2 5a2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0M9 21v-6h6v6',
   database:'M3 6a9 3.5 0 1 0 18 0 9 3.5 0 1 0-18 0M3 6v12c0 4.6 18 4.6 18 0V6M3 12c0 4.6 18 4.6 18 0',
   chat:'M6 4h12q3 0 3 3v8q0 3-3 3h-8l-6 4v-4q-2 0-2-3V7q0-3 4-3zM7 11h.1M12 11h.1M17 11h.1',
   link:'M10 14a5 5 0 0 1 0-7l3-3a5 5 0 0 1 7 7l-3 3M14 10a5 5 0 0 1 0 7l-3 3a5 5 0 0 1-7-7l3-3',
@@ -442,7 +443,6 @@ async function showAssembly(){
 
 function picker(title,hint){
   nav(false);
-  $('picker').classList.remove('discovery');
   $('taskTitle').textContent=title;
   $('taskScope').textContent=inEnvironment()?env:'全部环境';
   const body=$('taskBody');
@@ -475,6 +475,7 @@ function help(){
   const body=picker('管理台指南','从应用或环境查看同一份部署。发布前先预览，再按批准的计划执行。');
   const r=businessDeployments()[0];
   const items=[
+    ['store','应用商店','挑选应用、工具包和套件，选择环境或节点后预览安装。可在「设置 → 软件源管理」同步其他仓库。','store'],
     ['grid','应用','在「添加应用」登记 GitHub 仓库，或从模板选择「仅登记」「一键拉起」。在发布页管理 Release、重启和回滚。','project'],
     ['box','分发仓库','对比 OIApp 和 Bundle 版本，预览关联变更，发布后查看仓库回执。已安装的设备不会自动升级。','distribution'],
     ['download','下载中心','按应用或平台查找已公开的制品，核对 SHA-256 后下载。在「应用 → 构建」发起构建、查看日志和管理公开链接。','downloads'],
@@ -493,7 +494,7 @@ function addApplication(){
     b.append(svg('right'));body.append(b);
   }
   choice('repository','GitHub 仓库','粘贴仓库地址，自动检查读取权限。',()=>networkEditor('github_register'));
-  choice('cluster','从模板选择','查找官方应用和基础服务。可预览并一键拉起。',()=>discoverServices());
+  choice('cluster','从模板选择','在应用商店选择应用，登记来源或预览安装。',()=>showPage('store','app'));
   choice('flow','组合部署','查看环境中的应用组合、依赖关系和可发布顺序。',showAssembly);
   if((choices.sources||[]).some(s=>!s.registered&&!s.official))
     choice('machines','站点已授权来源','从当前站点提供的来源中选择。',registerApp);
@@ -554,13 +555,8 @@ function setupInfo(state){
   toggle.setAttribute('aria-expanded','false');
   return [node('div','service-option',badge(title),toggle),more];
 }
-function serviceCard(state){
+function serviceControls(root,state){
   const {key,installed,launches,resume,links}=state,info=services[key];
-  const color=['ra','ois','one','devops','oic','chat','memory','scene','magpie'].indexOf(key);
-  const icon=node('span','mark color'+(color<0?info.group==='loom'?0:1:color%5),svg(info.icon));
-  const heading=node('div','line',icon,node('div','grow',node('h3','',info.title),
-    node('small','',info.group==='loom'?'Loom 应用':'基础应用')));
-  const root=node('article','service-card',heading,node('p','',state.launchNote||info.description));
   root.dataset.service=key;
   for(const s of state.available.filter(s=>!s.registered&&s.current&&can('save_project'))){
     root.append(button('仅登记 '+s.project,()=>{
@@ -593,78 +589,15 @@ function serviceCard(state){
     root.append(node('div','service-option',node('div','grow',status,node('small','',link.name)),scope));
     link.indicator=status;
   }
-  return root;
-}
-function discoverServices(env=inEnvironment()?locationView.key:environments()[0]){
-  templateEnv=env;
-  const body=picker('从模板选择','');
-  $('taskScope').textContent=env?'运行环境 · '+env:'暂无可用环境';
-  $('picker').classList.add('discovery');
-  const search=node('input');
-  search.type='search';search.placeholder='搜索应用名称或用途';search.autocomplete='off';
-  search.setAttribute('aria-label','搜索官方应用');
-  const searchBox=node('div','service-search',svg('search'),search);
-  const filters=node('div','service-filters');
-  const grid=node('div','service-grid');
-  const summary=node('span','visually-hidden');
-  summary.setAttribute('role','status');
-  const tools=node('div','service-finder',filters,searchBox,summary);
-  body.replaceChildren(tools,grid);
-  let filter='all';
-  const entries=Object.keys(services).map(serviceState).sort((a,b)=>a.rank-b.rank);
-  const groups=[['all','全部'],['loom','Loom 应用'],['infra','基础应用'],['connected','已接入'],['ready','可拉起']];
-  const member=(s,key)=>key==='all'||services[s.key].group===key||key==='ready'&&s.ready||key==='connected'&&s.connected;
-  function render(){
-    const query=search.value.trim().toLowerCase();
-    const matches=entries.filter(s=>{
-      const info=services[s.key];
-      return member(s,filter)&&[s.key,info.title,info.description,s.launchNote,...s.sources.map(x=>x.project),
-        ...s.installed.map(nameOf),...s.links.map(l=>l.name)].join(' ').toLowerCase().includes(query);
-    });
-    for(const btn of filters.children)btn.setAttribute('aria-pressed',String(filter===btn.dataset.filter));
-    grid.replaceChildren(...matches.map(serviceCard));
-    summary.textContent='共 '+matches.length+' 项';
-    if(!matches.length)grid.append(node('div','empty',svg('search'),
-      query?'没有找到相关应用':filter==='ready'?'当前环境没有可启动的应用':'暂无应用',
-      button('查看全部',()=>{search.value='';filter='all';render()},'text')));
-    body.scrollTop=0;
-  }
-  for(const [key,label] of groups){
-    const count=entries.filter(s=>member(s,key)).length;
-    const btn=button(node('span','',label,node('span','filter-count',String(count))),()=>{filter=key;render()},'');
-    btn.dataset.filter=key;filters.append(btn);
-  }
-  search.oninput=render;
-  const targets=environments();
-  if(targets.length>1){
-    const pick=node('select','options');
-    pick.setAttribute('aria-label','选择运行环境');
-    options(pick,targets.map(n=>[n,n]),env);
-    pick.onchange=()=>discoverServices(pick.value);
-    $('taskScope').replaceChildren('运行环境',pick);
-  }
-  render();
-  // Query only the explicit links for this opening. A late response cannot
-  // update a different environment or reset a selection in a launch card.
-  const links=entries.flatMap(s=>s.links);
-  if(links.length){
-    call('official_status',{environment:env}).then(r=>r.states).catch(()=>({})).then(observed=>{
-      if(!grid.isConnected)return;
-      for(const link of links){
-        link.status=observed?.[link.id]||'unknown';
-        link.indicator?.replaceChildren(pill({state:link.status}));
-      }
-    });
-  }
 }
 async function reviewService(key,choice){
   const env=templateEnv;
   const resume=!!choice.deployment;
   const input=resume?{deployment:choice.deployment,intent:'start'}:choice;
   const action=resume?'change_runtime':'publish_official';
-  $('picker').close();invalidate();notice('');
+  invalidate();notice('');
   $('editor').dataset.discovery='true';
-  $('revise').textContent='返回应用目录';
+  $('revise').textContent='返回商店';
   $('revise').hidden=false;
   target={};resource={};detail={};
   $('action').value=action;
@@ -1767,7 +1700,6 @@ $('change').onclick=safe(publishVersion);
 $('revise').onclick=()=>{
   if($('editor').dataset.discovery){
     $('editor').close();
-    $('picker').showModal();
     return;
   }
   invalidate();$('editor').querySelector('.scroll').scrollTop=0;

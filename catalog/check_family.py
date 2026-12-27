@@ -123,9 +123,11 @@ def verify(root, devops):
     required = {f"{family}/{role}" for family, spec in contracts.items() for role in spec["required"]}
     check(IDENTITY.keys() <= required and contracts["loom.events"]["roles"]["store"].get("allocate") is True,
           "missing shared role or dedicated database allocation")
-    menu = ast.parse(read(entry(devops, "manager/catalog.py")))
-    products = [r[0] for r in constant(menu, "LOOM")]
-    infra = [r[0] for r in constant(menu, "INFRA")]
+    menu = json.loads(read(entry(devops, "catalog/official.json")))["items"]
+    products = [r["id"] for r in menu if r.get("group") == "loom"]
+    infra = [r["id"] for r in menu if r.get("group") == "infra"]
+    check(next(r for r in menu if r["id"] == "loom-full")["members"] == suite["suites"]["loom"]["applications"],
+          "official suite must match shared role checks")
     check(len(set(products + infra)) == len(products) + len(infra), "duplicate catalog entry")
     check({"postgres", "redis", "alist", "nginx", "caddy", "frps", "frpc"} <= set(infra),
           "missing infrastructure catalog entry")

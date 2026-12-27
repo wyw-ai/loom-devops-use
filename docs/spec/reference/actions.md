@@ -1,5 +1,9 @@
 # Agent 与管理台如何管理应用
 
+## 应用商店
+
+从 `inspect(view="store")` 查看软件源、可见环境、节点和条目。用完整 key 选取 `options(intent="install")` 的候选，再预览。用 `history(view="store")` 找回本人操作。软件源的订阅和同步另行确认。详细流程见[商店操作](app-center.md)与[节点配置](store-nodes.md)。
+
 <a id="build-use"></a>
 ## 构建与下载
 

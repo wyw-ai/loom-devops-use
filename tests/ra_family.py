@@ -162,7 +162,8 @@ def materialize(source, dest):
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=source).decode().split("\0")
     declared = [f.relative_to(source).as_posix() for f in (source / "deploy").rglob("deployment.yaml")]
     if source == DEV:
-        declared += ["catalog/loom.yaml"]
+        declared += ["catalog/loom.yaml", "catalog/official.json", "providers/store_host.py",
+                     "docs/spec/reference/app-center.md", "docs/spec/reference/store-nodes.md"]
         for folder in ("manager", "sdk", "web"):
             declared.extend(
                 f.relative_to(source).as_posix()

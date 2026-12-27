@@ -330,6 +330,9 @@ def interact(db, actor, action, args, request=None):
             Grant(db.site(), actor).check("discover", {})
         from sdk.documentation import lookup
         return lookup(args)
+    from manager import store
+    if store.handles(action, args):
+        return store.interact(db, actor, action, args)
     from manager import distribution, gateways, builds
     if builds.handles(action, args):
         return builds.interact(db, actor, action, args)

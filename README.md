@@ -1,5 +1,9 @@
 # Loom DevOps
 
+## 应用商店
+
+从「应用商店」查看应用、工具包和套件。从「设置 → 软件源管理」订阅更多来源。官方目录来自 [wyw-ai/loom-app-center](https://github.com/wyw-ai/loom-app-center)。选定环境或节点后先预览，确认会复用和安装哪些内容。详见[管理台与 Agent 操作](docs/spec/reference/app-center.md)和[节点接入](docs/spec/reference/store-nodes.md)。
+
 Loom DevOps 的目标是让人和 Agent 用同一套发布记录管理普通应用、Loom 服务和应用依赖。给定一个应用和目标环境，应当能解释当前运行的版本、谁可以改变它、下一次发布会影响谁，以及失败时如何恢复。
 
 **接入应用**　参考[应用部署约定](docs/application-deployment.md)。同一个仓库可以分别发布多个应用。用管理台「应用 → 添加应用 → 组合部署」或 `inspect(view="assembly")` 查看授权环境的依赖顺序和缺项。参见[本机空白 Agent 验收](docs/ra-evaluation.md)。

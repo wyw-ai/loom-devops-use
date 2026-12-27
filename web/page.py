@@ -28,6 +28,6 @@ def render() -> str:
     html = _insert(html, "/* theme.css */", css)
     catalog = json.dumps(SERVICES, ensure_ascii=False).replace("<", "\\u003c")
     html = _insert(html, "/* service catalog */", catalog)
-    for module in ("inventory.js", "distribution.js", "builds.js", "github.js", "fabric.js", "app.js"):
+    for module in ("inventory.js", "distribution.js", "builds.js", "store.js", "github.js", "fabric.js", "app.js"):
         html = _insert(html, f"/* {module} */", read(module))
     return html

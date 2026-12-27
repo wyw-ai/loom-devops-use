@@ -271,6 +271,21 @@ def serve(db, port, *, server=None, stopping=None, active=lambda: True, coordina
     server.worker.start()
     print("DevOps listening on 127.0.0.1", server.server_port, flush=True)
 
+    def store_jobs():
+        # Independent of the executor: a suite waits on regular child releases.
+        from manager.store import tick as store_tick
+        while not done.is_set():
+            try:
+                with closing(server.reopen()) as journal:
+                    while not done.is_set():
+                        busy = active() and store_tick(journal)
+                        done.wait(0.4 if busy else 2)
+            except (psycopg.Error, Refusal):
+                done.wait(3)
+
+    shop = threading.Thread(target=store_jobs, daemon=True, name="store-installs")
+    shop.start()
+
     def public_probes():
         while not done.is_set():
             try:
@@ -305,6 +320,7 @@ def serve(db, port, *, server=None, stopping=None, active=lambda: True, coordina
         server.signal.set()
         server.server_close()
         server.worker.join()
+        shop.join()
         if connector:
             connector.join()
         if network_enabled:

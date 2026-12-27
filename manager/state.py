@@ -192,6 +192,11 @@ class Store:
         with contextlib.closing(self.db.notifies(timeout=timeout, stop_after=1)) as bursts:
             return next(bursts, None) is not None
 
+    def store_pending(self):
+        return [key for key, in self.db.execute(
+            "SELECT id FROM loom_devops.documents WHERE site_id=%s AND kind='store_op' "
+            "AND data->>'status' IN ('queued','running') ORDER BY seq", (self.site_id,))]
+
     def pending(self):
         # The worker polls every two seconds. Keep completed history off that path.
         return {
