@@ -79,7 +79,7 @@ class _Proxy(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path not in ("/", "/health", "/edge/runtime.py"):
+        if self.path not in ("/", "/health", "/edge/runtime.py") and self.path.partition("?")[0] != "/github/callback":
             return self.send_error(404)
         self.forward()
 

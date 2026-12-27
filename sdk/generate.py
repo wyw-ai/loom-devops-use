@@ -73,7 +73,7 @@ TOOLS = {
         "预览变更，使用 options 的 ref。通常只传 ref，省略即沿用原清单。blocked 时按提示处理。"
         "用户要求实际执行且 ready、approval=approved 时才用 apply(plan_ref, confirm=true) 提交一次，仅预览则停止。",
         "ref", ref=string("候选引用，非部署 ID"), domain=string("需要新增的域名"),
-        repository=string("connect 用 GitHub HTTPS 仓库地址，私有仓库先登录自己的 github-use，勿传令牌"),
+        repository=string("connect 用 GitHub HTTPS 仓库地址。已绑定的仓库自动使用 GitHub App，其他私仓需个人授权。勿传令牌"),
         application=string("仅 connect，可选应用名"),
         branch=string("connect 用分支名，默认 HEAD"),
         build_provider=string("connect 默认 devops。github_actions 取固定提交已成功的工作流产物",

@@ -678,7 +678,7 @@ function fabricFields(intent,s,offer){
     field('display_name','应用名称',s.display_name||s.project);
     field('description','描述',s.description,{rows:4,optional:true});
   }else if(intent==='github_register'){
-    const repo=field('repository','GitHub 仓库地址','',{type:'url',hint:'https://github.com/owner/repo'});
+    const repo=field('repository','GitHub 仓库地址',s.repository||'',{type:'url',hint:'https://github.com/owner/repo'});
     githubBuildFields(repo.parentNode);
     readExtra=c=>Object.assign(c,githubSettings(namedFields()));
     field('application','应用标识（可选）','',{hint:'默认取自仓库名',optional:true});

@@ -203,6 +203,7 @@ function originView(o,compact=false){
   const build=run&&url?.hostname==='github.com'&&/^\d+$/.test(run)?
     link(o.repository.replace(/\/$/,'')+'/actions/runs/'+run,'#'+run):run;
   body.append(pairs({'来源':repo&&name,'引用':o.ref,'提交':o.commit,'源码树':o.tree,
+    '读取授权':o.authorization==='github_app'?'GitHub App':undefined,
     '构建方式':o.build_provider&&buildProvider(o.build_provider),'工作流':o.workflow,'制品':o.artifact,
     '平台':o.platform,'SHA-256':o.sha256,'位置':o.location,'构建记录':build}));
   if(o.dependencies&&Object.keys(o.dependencies).length)
@@ -238,8 +239,10 @@ function updateAdvice(source){
 function sourceCard(ds,source){
   const panel=node('div','update-source');
   const lead=node('div','source-lead');
-  const service=source.authorization==='github_app'||source.delivery==='github_use';
-  const type=service?'无人值守 · GitHub App':source.delivery==='ci_receipt'?'CI 签收':sourceTypes[source.kind]||source.kind;
+  const service=source.delivery==='github_use';
+  const appBound=source.authorization==='github_app';
+  const type=service?'无人值守 · GitHub App':appBound?'GitHub App':
+    source.delivery==='ci_receipt'?'CI 签收':sourceTypes[source.kind]||source.kind;
   const repo=repositoryLink(source.repository,null,true);
   const name=source.label===source.repository||source.label===source.location?type:source.label||type;
   lead.append(svg(source.kind==='image'?'box':'branch','ico directory-art'),
@@ -251,9 +254,9 @@ function sourceCard(ds,source){
   if(source.revision)lead.append(node('div','source-revision',node('small','','站点已登记'),node('b','',shortVersion(source.revision))));
   const note=node('div','source-instructions',node('p','source-guidance',updateAdvice(source)));
   panel.append(lead,note);
-  if(service||source.kind==='github'&&(!ds.length||!can('check_updates')))panel.append(githubAccessGuide());
+  if(service||appBound||source.kind==='github'&&(!ds.length||!can('check_updates')))panel.append(githubAccessGuide());
   if(!ds.length||!can('check_updates'))return panel;
-  if(!service&&source.kind==='github')panel.append(githubAccount());
+  if(!service&&!appBound&&source.kind==='github')panel.append(githubAccount());
   const chosen=node('select');
   chosen.setAttribute('aria-label','选择检查更新的部署');
   const names=ds.map(d=>[d.deployment,[d.environment,d.name].filter(Boolean).join(' / ')]);

@@ -92,6 +92,9 @@ class TestEdge(unittest.TestCase):
             client.close()
 
     def test_agent_install_and_callbacks_via_cluster(self):
+        self.assertEqual(self.fetch(path="/github/callback?code=test&state=test")[0], 200)
+        self.assertEqual(self.fetch(path="/github/callback/other")[0], 404)
+        self.assertFalse(read_only(b'{"action":"github_app.finish","input":{}}'))
         self.assertEqual(self.fetch(path="/edge/runtime.py")[0], 200)
         for path in ("/edge/enroll", "/edge/sync"):
             with closing(HTTPConnection(*self.pool.server_address, timeout=5)) as client:

@@ -52,7 +52,7 @@
 | 编辑已有应用 | `options(intent="app_edit", application=…)` | `preview(ref, changes={…})`。只有候选列出构建设置时才可修改。提交构建设置将读取并固定新快照，保留原仓库、端口和已运行的 Release。只改 `display_name`、`description` 无需访问 GitHub |
 | 发布已登记版本 | `options(intent="launch", application=…, environment=…)` | 以 `preview(ref, domain?)` 核对固定的 `revision`。已有成品用 `reuse`，更新已有部署先[检查来源](#updates) |
 
-`repository` 只接受 `https://github.com/owner/repo` 形式的仓库地址。未登录 GitHub 时可以读取公开仓库源码。读私有仓库或下载工作流产物前，由当前操作者通过 github-use 完成个人授权。不要传账号、令牌、设备码或本机路径。授权、分支或产物不可用时按返回的 `code` 和 `hint` 处理。没有匹配的成功运行时等待对应提交构建成功。
+`repository` 只接受 `https://github.com/owner/repo` 形式的仓库地址。公开仓库源码支持匿名读取。读私有仓库或下载工作流产物时，站点自动匹配已授权主体和仓库对应的 GitHub App，也支持当前操作者的个人连接。不要传账号、令牌、设备码或本机路径。授权、分支或产物不可用时按返回的 `code` 和 `hint` 处理。没有匹配的成功运行时等待对应提交构建成功。
 
 新应用的 `branch` 默认为 `HEAD`（仓库默认分支），`build_provider` 默认为 `devops`（DevOps 从源码构建）。选择 `github_actions` 时须指定 `workflow` 工作流文件名与 `artifact` 确切产物名。当前只读取指定提交已有的成功工作流产物，不触发工作流。编辑时未提交的字段沿用原设置。切回 `devops` 时省略 `workflow` 和 `artifact`，旧选择随提交清除。应用接入条件见[GitHub 来源与运行环境](projects.md#github)。
 
@@ -121,7 +121,7 @@ DevOps OIApp 在未指定页大小时分别取 4 条目录、6 条候选、5 条
 `update_source.authorization` 说明[哪种授权适用](projects.md#github-access)，不证明已取得权限。按来源和返回码处理。
 
 - `personal_or_public` 允许公开读取，`personal` 用于已知私有仓库或工作流产物。遇到 `github_login_required` 请当前操作者本人在已绑定的 RA 或管理台连接 GitHub，无需创建 GitHub App。
-- `github_app` 表示站点无人值守更新。`github_service_authorization_required` 或 `github_service_access_denied` 请仓库或组织管理员按安装向导核实 GitHub App 安装范围和权限，由站点管理员核对绑定。Agent 不选择服务、不索取凭据、不改用个人授权。
+- `github_app` 表示当前快照通过安装授权读取，或独立宿主配置了安装身份。请管理员在「设置 → GitHub App 绑定」核实安装范围和权限。独立宿主还需核对服务映射。Agent 不选择服务、不索取凭据、不代替用户完成授权。
 - `ci_receipt` 仅核对站点已签收的 CI 构建。安装授权尚未就绪时，支持 CI 交付的服务可由管理员另行配置该路径。
 - `github_build_pending` 表示后台已接收构建，当前运行版本未变更。稍后再次检查更新，等待明确的 `available` 结果再预览。
 

@@ -145,6 +145,11 @@ async function test(page){
   await $('overview').getByText('后台构建中',{exact:true}).waitFor();
   await $('overview').getByText(/请稍后再次检查更新，当前运行版本未变更/).waitFor();
   await fits();
+  app.update_source={...source,kind:'github',delivery:undefined,authorization:'github_app',build_provider:'devops'};
+  await $('reload').click();
+  await $('overview').getByText('GitHub App',{exact:true}).waitFor();
+  assert.equal(await $('overview').getByText('无人值守 · GitHub App',{exact:true}).count(),0);
+  assert.equal(await $('overview').locator('.github-login').count(),0);
   state='available';code=undefined;
   app.update_source=source;
   await $('reload').click();

@@ -82,9 +82,13 @@
 
 ### 如何取得 GitHub 授权
 
+在**设置 → GitHub App 绑定**可直接跳转 GitHub。首次创建时可以指定组织。回调页面在发起请求前移除查询参数，恢复原管理台会话，再通过 `github_app.finish` 完成校验。控制入口仅允许已认证的同源浏览器，会话由站点、主体、来源和会话引用共同确定。发起和回调不要求同一 Manager。状态、开始、完成和解除分别使用 `github_app.status`、`github_app.start`、`github_app.finish` 和 `github_app.disconnect`。这些操作不进入 Agent 工具目录。
+
+当前一个站点绑定一个安装，可覆盖多个仓库。`web_app.admins` 可管理和读取，`web_app.readers` 只能查看目录和读取。其他主体不会继承安装身份。按地址登记和从列表选择共用同一校验。服务端按主体和精确仓库选择安装身份，未命中时沿用个人或公开访问。已命中而授权失效时不切换其他身份重试。来源保留本次取件使用的授权类型。授权变更不隐式触发发布。
+
 | 使用场景 | 操作 |
 | --- | --- |
-| 自己登记、拉取或检查 GitHub 应用 | 公开源码仅需仓库 HTTPS 地址。私有仓库或工作流产物请本人在已绑定的 RA 或管理台连接 GitHub。管理台选择「连接 GitHub」后，在 GitHub 完成设备授权。无需自建 GitHub App。没有登录入口时，请站点管理员[为当前身份启用个人授权](../../update-sources.md#github-use)。连接或断开仅影响后续远程访问 |
+| 自己登记、拉取或检查 GitHub 应用 | 公开源码仅需仓库 HTTPS 地址。已获站点授权时直接选仓库。其他私有仓库或工作流产物可在已绑定的 RA 或管理台连接个人 GitHub。没有登录入口时，请站点管理员[为当前身份启用个人授权](../../update-sources.md#github-use)。连接或断开仅影响后续远程访问 |
 | 站点直接拉取已配置的无人值守更新来源 | 请仓库或组织管理员按 [github-use 的 GitHub App 安装向导](https://github.com/wyw-ai/loom-oi-apps/blob/main/apps/github-use/REGISTER.md) 创建并安装应用。只选需要的仓库，按交付要求授予读取权限，再由站点管理员绑定更新来源。个人登录不能替代安装授权 |
 | 现有服务支持 CI 交付，暂不安装 GitHub App | 请站点管理员与仓库维护者[接入主干 CI 签收](../../update-sources.md#server-ci)。站点只检查已签收的构建。签收后仍需另行确认发布 |
 

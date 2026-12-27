@@ -20,7 +20,7 @@ from sdk.contract import check, digest, fields, label, new, require
 ACTIONS = ("preview_github", "publish_github", "configure_environment")
 BUILD_FIELDS = ("build_provider", "branch", "workflow", "artifact")
 BUILD_HINT = ("登记前用 inspect(query=仓库地址) 查重，省略 view。公开源码可直接读取。"
-              "私仓或工作流产物请本人在已绑定的 RA 或管理台连接 GitHub，无需自建 GitHub App。"
+              "已授权仓库可直接读取，权限不足时在「设置 → GitHub App 绑定」核对，或连接个人 GitHub。"
               "branch 默认 HEAD。build_provider 默认 devops，选择 github_actions 时须填写 workflow"
               "（如 build.yml）和 artifact（精确产物名）。只读取对应提交的成功构建。")
 
@@ -407,7 +407,8 @@ def _snapshot(db, actor, target, port, pool, policy_hash):
                                  allow_dockerfile=pool.get("allow_dockerfile", False))
         origin = dict(kind="github", repository=target["repository"], commit=commit,
                       verified=True, ref="默认分支" if options["branch"] == "HEAD" else options["branch"],
-                      **options, **{k: provenance[k] for k in ("private", "run_id", "sha256") if k in provenance})
+                      **options, **{k: provenance[k] for k in
+                                    ("private", "run_id", "sha256", "authorization") if k in provenance})
         # One commit can yield different outputs for different workflows and reruns.
         # Preserve 40-character revision IDs for existing default-branch imports.
         revision = commit

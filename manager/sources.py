@@ -10,7 +10,7 @@ PUBLIC = ("kind", "label", "location", "artifact", "ref", "repository", "mode", 
           "build_provider", "workflow", "branch")
 ORIGIN = ("kind", "label", "location", "artifact", "ref", "repository", "commit", "tree",
           "sha256", "verified", "run_id", "dependencies", "platform", "build_provider",
-          "workflow", "branch", "private")
+          "workflow", "branch", "private", "authorization")
 MISSING = "请管理员登记仓库、工作区或制品源，再从应用详情更换来源。既有 Release 仍可按授权复用。"
 MANUAL = "仅登记了本地快照。请由发布方导入新制品或绑定可检查的持续来源。"
 SERVICE_ERRORS = {
@@ -43,12 +43,15 @@ def describe(source):
     if config["kind"]=="github":
         current = source.get("revisions", {}).get(source.get("current"), {})
         private = (current.get("origin") or {}).get("private") is True
-        if private or config.get("build_provider") == "github_actions":
+        if (current.get("origin") or {}).get("authorization") == "github_app":
+            view["authorization"] = "github_app"
+            view.setdefault("hint", "该版本通过 GitHub App 读取。后续检查会重新核对操作者和仓库范围，可在「设置 → GitHub App 绑定」查看。")
+        elif private or config.get("build_provider") == "github_actions":
             view["authorization"] = "personal"
-            view.setdefault("hint", "检查上游时使用当前操作者的个人 GitHub 授权。无需自建 GitHub App。")
+            view.setdefault("hint", "检查上游时优先使用已获准的 GitHub App 仓库，其余仓库按当前操作者的个人 GitHub 授权读取。")
         else:
             view["authorization"] = "personal_or_public"
-            view.setdefault("hint", "公开源码无需登录。私有仓库请在已绑定的 RA 或管理台连接自己的 GitHub 账号。")
+            view.setdefault("hint", "公开源码无需登录。私有仓库可在「设置 → GitHub App 绑定」授权或使用个人 GitHub 连接。")
     if config["kind"]=="github_release":
         if "github_service" in config:
             view["delivery"] = "github_use"

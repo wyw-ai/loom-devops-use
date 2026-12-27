@@ -108,7 +108,7 @@
           "repository": {
             "type": "string",
             "minLength": 1,
-            "description": "connect 用 GitHub HTTPS 仓库地址，私有仓库先登录自己的 github-use，勿传令牌"
+            "description": "connect 用 GitHub HTTPS 仓库地址。已绑定的仓库自动使用 GitHub App，其他私仓需个人授权。勿传令牌"
           },
           "application": {
             "type": "string",

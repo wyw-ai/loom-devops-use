@@ -348,6 +348,8 @@ def up(home, args):
             "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "SYSTEMDRIVE", "COMSPEC", "PATHEXT")}
         if cfg["external"]:
             env[EXTERNAL] = os.environ[EXTERNAL]
+        if os.getenv("LOOM_GITHUB_BINDINGS_FILE"):
+            env["LOOM_GITHUB_BINDINGS_FILE"] = os.environ["LOOM_GITHUB_BINDINGS_FILE"]
         spawn = (dict(creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
                  if os.name == "nt" else dict(start_new_session=True))
         proc = subprocess.Popen([exe, "-I", "-B", ROOT / "manager/local_site.py", home, instance],

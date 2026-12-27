@@ -17,18 +17,18 @@ EDITABLE = {
     "backup": "data",
     "restore": "data backup_id destination",
 }
-APP_SETUP = ("请联系仓库或组织管理员开启 github-use 的 GitHub App 安装向导"
+APP_SETUP = ("请管理员先在「设置 → GitHub App 绑定」检查可读仓库。若站点尚未启用，参考 github-use 安装向导"
              "（https://github.com/wyw-ai/loom-oi-apps/blob/main/apps/github-use/REGISTER.md），"
              "仅选择所需仓库，再由站点管理员绑定。支持 CI 交付的服务也可请管理员接入主干 CI 签收"
              "（loom-devops-use 的 docs/update-sources.md#server-ci）。请勿提供个人凭据。")
-PERSONAL_LOGIN = ("请本人在已绑定的 RA 或管理台连接 GitHub，无需自建 GitHub App。若无登录入口，"
+PERSONAL_LOGIN = ("请先在「设置 → GitHub App 绑定」确认仓库在可读列表中。也可在已绑定的 RA 或管理台连接个人 GitHub，无需自建 GitHub App。若无登录入口，"
                   "请站点管理员为当前身份启用 github-use 个人授权。勿向 Agent 提供令牌或设备码。")
 HINT = {
     "github_build_pending": "已接收，后台构建中。请稍后再次检查更新，当前运行版本未变更。",
     "github_login_required": PERSONAL_LOGIN,
     "github_login_expired": PERSONAL_LOGIN,
-    "github_configuration": "请站点管理员检查当前身份的 github-use 个人授权配置，勿向 Agent 提供凭据。",
-    "github_access_denied": "请核对个人 GitHub 账号对仓库和工作流产物的读取权限。需要时联系仓库管理员授权。",
+    "github_configuration": "请站点管理员检查 github-use 的站点绑定或个人授权配置，勿向 Agent 提供凭据。",
+    "github_access_denied": "请在「设置 → GitHub App 绑定」核对仓库授权和工作流产物读取权限。使用个人 GitHub 连接时请核对本人权限。",
     "github_not_authorized": "请核对个人 GitHub 账号的仓库权限。" + PERSONAL_LOGIN,
     "github_service_authorization_required": "无人值守更新缺少 GitHub App 安装授权。" + APP_SETUP,
     "github_service_access_denied": "请核对无人值守更新的 GitHub App 安装范围及仓库读取权限。" + APP_SETUP,

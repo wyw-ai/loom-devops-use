@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 REQUEST_HEADERS = ("Host", "Origin", "Sec-Fetch-Site", "X-Loom-Console", "Cookie",
                    "Authorization", "Content-Type", "Content-Length")
 RESPONSE_HEADERS = ("Content-Type", "Set-Cookie", "Cache-Control",
-                    "X-Content-Type-Options", "X-Frame-Options")
+                    "X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy")
 READS = {"browser_resume", "discover", "status", "inspect", "options", "get_operation",
          "history", "interaction.inspect", "interaction.options", "interaction.get_operation",
          "interaction.history"}
@@ -115,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path not in ("/", "/health", "/edge/runtime.py"):
+        if self.path not in ("/", "/health", "/edge/runtime.py") and self.path.partition("?")[0] != "/github/callback":
             return self.send_error(404)
         self.forward()
 

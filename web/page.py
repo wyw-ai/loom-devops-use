@@ -1,4 +1,4 @@
-"""Assemble the self-contained console served through the site's single GET route."""
+"""Assemble the self-contained console for normal navigation and OAuth returns."""
 
 from base64 import b64encode
 from pathlib import Path

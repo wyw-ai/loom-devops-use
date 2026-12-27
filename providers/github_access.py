@@ -10,30 +10,47 @@ from urllib.parse import urlsplit
 from sdk.contract import Refusal, loads, require
 
 
-def binding(subject, *, service=False):
+def configuration():
     filename = os.environ.get("LOOM_GITHUB_BINDINGS_FILE")
-    if not filename or not subject:
-        return None
+    if not filename:
+        return {}
     try:
         path = Path(filename)
         require(path.is_absolute() and path.stat().st_size < 1 << 20, "github_configuration")
         cfg = loads(path.read_bytes())
-        name = "services" if service else "actors"
-        entry = cfg.get(name, {}).get(subject)
-        if entry is None:
-            return None
+        require(isinstance(cfg, dict), "github_configuration")
+        return cfg
+    except (OSError, TypeError, ValueError):
+        raise Refusal("github_configuration") from None
+
+
+def endpoint(cfg, filename, interactive=False):
+    try:
         url = urlsplit(cfg["base_url"])
         require(url.scheme in ("https", "http") and url.hostname
                 and (url.scheme == "https" or url.hostname in ("127.0.0.1", "::1"))
                 and not url.username and not url.password and not url.query and not url.fragment
                 and url.path in ("", "/"), "github_configuration")
-        key = Path(entry["key_file"])
+        key = Path(filename)
         require(key.is_absolute() and key.stat().st_size <= 256, "github_configuration")
         token = key.read_text(encoding="ascii").strip()
         require(re.fullmatch("[a-zA-Z0-9_-]{32,128}", token), "github_configuration")
-        return url, token, entry.get("interactive") is True and not service
+        return url, token, interactive
     except (AttributeError, KeyError, OSError, TypeError, ValueError):
         raise Refusal("github_configuration") from None
+
+
+def binding(subject, *, service=False):
+    if not subject:
+        return None
+    cfg = configuration()
+    entries = cfg.get("services" if service else "actors", {})
+    require(isinstance(entries, dict), "github_configuration")
+    entry = entries.get(subject)
+    if entry is None:
+        return None
+    require(isinstance(entry, dict), "github_configuration")
+    return endpoint(cfg, entry.get("key_file"), entry.get("interactive") is True and not service)
 
 
 def invoke(bound, action, args, *, limit=65536, deadline=None):
@@ -86,9 +103,9 @@ def invoke(bound, action, args, *, limit=65536, deadline=None):
         conn.close()
 
 
-def metadata(bound, action, args, *, deadline=None):
+def metadata(bound, action, args, *, deadline=None, limit=65536):
     try:
-        reply = loads(invoke(bound, action, args, deadline=deadline)[0])
+        reply = loads(invoke(bound, action, args, deadline=deadline, limit=limit)[0])
     except (ValueError, RecursionError):
         raise Refusal("github_unavailable") from None
     require(isinstance(reply, dict), "github_unavailable")

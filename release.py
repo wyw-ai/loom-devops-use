@@ -72,6 +72,7 @@ def build(output):
         "providers/local_bundle.py",
         "providers/github.py",
         "providers/github_access.py",
+        "providers/github_app.py",
         "providers/server_recipes.py",
         "web/github.js",
         "manager/ingress.py",

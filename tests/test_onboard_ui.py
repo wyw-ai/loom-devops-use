@@ -15,6 +15,8 @@ class OnboardUI(unittest.TestCase):
         script = Path(__file__).with_suffix(".cjs")
         if scenario == "sources":
             script = script.with_name("test_source_ui.cjs")
+        if scenario == "binding":
+            script = script.with_name("test_github_binding_ui.cjs")
         module = os.getenv("LOOM_PLAYWRIGHT_MODULE", "playwright")
         if not node or subprocess.run(
             [node, "-e", "require.resolve(process.argv[1])", module],
@@ -50,3 +52,6 @@ class OnboardUI(unittest.TestCase):
 
     def test_application_offers_across_environments(self):
         self.run_browser("offers")
+
+    def test_github_app_binding(self):
+        self.run_browser("binding")

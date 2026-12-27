@@ -132,6 +132,8 @@ class Supervision(unittest.TestCase):
 
     def test_edge_download_and_callbacks_share_the_stable_ingress(self):
         self.assertEqual(self.fetch("/edge/runtime.py")[0], 200)
+        self.assertEqual(self.fetch("/github/callback?code=fixture&state=fixture")[0], 200)
+        self.assertEqual(self.fetch("/github/callback/extra")[0], 404)
         for path in ("/edge/enroll", "/edge/sync"):
             status, _, item = self.fetch(path, "{}", {"Authorization": "Bearer test"})
             self.assertEqual(status, 200)

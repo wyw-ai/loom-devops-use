@@ -14,7 +14,8 @@ from manager.api import call
 from manager.maintenance import tick
 from manager.state import Grant
 from manager.supervision import tick as supervise
-from sdk.contract import Refusal, compact, fields, loads, require
+from providers import github_app
+from sdk.contract import Refusal, compact, digest, fields, loads, require
 from web import sessions
 from web.page import render
 
@@ -33,6 +34,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", cookie)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         # Navigation or a tab close can cancel in-flight status reads.
         with suppress(ConnectionError):
             self.end_headers()
@@ -43,7 +45,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_result(200, edge_control.runtime_source(), "application/octet-stream")
         if self.path == "/health":
             return self.health()
-        if self.path == "/":
+        # Never consume a code on GET. The page cleans its URL and resumes
+        # the same Strict-cookie browser session before the authenticated POST.
+        if self.path == "/" or self.path.partition("?")[0] == "/github/callback":
             return self.send_result(200, render().encode("utf-8"), "text/html")
         self.send_result(404, {})
 
@@ -98,6 +102,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.connections.release()
             fields(req, "action input", "request_id")
             linked_status = req["action"] == "official_status"
+            github_control = req["action"] in github_app.ACTIONS
             if not self.server.connections.acquire(blocking=False):
                 return self.send_result(503, dict(error="manager_busy"))
             try:
@@ -108,7 +113,11 @@ class Handler(BaseHTTPRequestHandler):
                             db, site, self.headers, req["action"], req["input"])
                         return self.send_result(200, result, cookie=cookie)
                     actor = sessions.authenticate(db, site, self.headers)
-                    if req["action"] in ("github.status", "github.login", "github.logout", "github.poll"):
+                    if github_control:
+                        require(not self.headers.get("Authorization"), "denied")
+                        origin = sessions.origin(self.headers)
+                        session = digest([str(db.site_id), actor, origin, self.headers["X-Loom-Console"]])
+                    elif req["action"] in ("github.status", "github.login", "github.logout", "github.poll"):
                         from providers.github_access import account
                         require(self.headers.get("X-Loom-Console") and not self.headers.get("Authorization"), "denied")
                         result = account(actor, req["action"].split(".")[1], req["input"])
@@ -126,7 +135,11 @@ class Handler(BaseHTTPRequestHandler):
                         )
             finally:
                 self.server.connections.release()
-            if linked_status:
+            if github_control:
+                # The same broker handles both replicas. Never hold a DB slot
+                # or wake a deployment worker while GitHub answers.
+                result = github_app.call(actor, origin, session, req["action"], req["input"])
+            elif linked_status:
                 # Host probes must not hold a database slot or wake the executor.
                 if not self.server.probes.acquire(blocking=False):
                     return self.send_result(503, dict(error="manager_busy"))

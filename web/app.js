@@ -15,6 +15,7 @@ const paths = {
   folder:'M2 7q0-3 3-3h5l2 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2zM2 10h20',
   server:'M3 3h18v7H3zM3 14h18v7H3zM7 6.5h.1M7 17.5h.1',
   logout:'M10 4H5Q3 4 3 6v12q0 2 2 2h5M9 12h12m-5-5 5 5-5 5',
+  settings:'M10 2h4l.6 2.5 2.4 1.4 2.5-.7 2 3.5-1.8 1.9v2.8l1.8 1.9-2 3.5-2.5-.7-2.4 1.4L14 22h-4l-.6-2.5L7 18.1l-2.5.7-2-3.5 1.8-1.9v-2.8L2.5 8.7l2-3.5 2.5.7 2.4-1.4zM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
   panel:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2zm4 0v16',
   search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM16 16l5 5',
   moon:'M21 14A9.5 9.5 0 0 1 10 3 9.2 9.2 0 1 0 21 14Z',
@@ -131,17 +132,17 @@ Object.assign(errorText,{
   invalid_build_options:'使用 GitHub Actions 时请填写工作流文件名和确切的产物名。',
   invalid_github_branch:'请检查分支名，例如 main 或 release/v1。使用默认分支时可留空。',
   github_edit_required:'请先到应用详情的「编辑构建设置」修改构建方式或分支。',
-  github_login_required:'请连接自己的 GitHub 账号，无需自建 GitHub App。若无登录入口，请站点管理员启用个人授权。',
+  github_login_required:'请在「设置」中核对 GitHub App 可读仓库，或连接有权限的个人 GitHub 账号。',
   github_login_expired:'个人授权已过期，请重新连接自己的 GitHub 账号。',
-  github_configuration:'请站点管理员检查当前身份的 github-use 个人授权配置。',
+  github_configuration:'请站点管理员检查 GitHub App 绑定服务或个人授权配置。',
   github_build_pending:'已接收，后台构建中。请稍后再次检查更新，当前运行版本未变更。',
   github_not_authorized:'请核对个人 GitHub 账号的仓库权限，重新连接后再试。',
-  github_service_authorization_required:'无人值守更新缺少 GitHub App 安装授权。请联系仓库管理员按安装向导授权，或请站点管理员接入主干 CI 签收。',
+  github_service_authorization_required:'请在「设置 → GitHub App 绑定」检查仓库授权。若需审批，请联系仓库管理员按安装向导授权。',
   github_service_access_denied:'请联系仓库管理员核对 GitHub App 的安装范围和读取权限，由站点管理员确认绑定。',
   github_service_configuration:'请站点管理员检查无人值守更新使用的 github-use 绑定与 GitHub App 配置。',
   github_service_source_unavailable:'请管理员核对仓库、分支、产物及 GitHub App 安装范围。',
-  github_access_denied:'当前 GitHub 账号没有读取权限，请核对仓库和工作流的访问授权。',
-  github_not_found:'请检查仓库地址、分支，以及个人 GitHub 账号的读取权限。',
+  github_access_denied:'当前授权无法读取该内容，请核对 GitHub App 或个人账号的仓库和工作流权限。',
+  github_not_found:'请检查仓库地址、分支，以及 GitHub App 或个人账号的读取权限。',
   github_no_matching_run:'该提交还没有成功的工作流运行。请核对分支和工作流，构建成功后再试。',
   github_artifact_not_found:'未找到该提交的工作流产物，请核对产物名称和有效期。',
   github_workflow_not_found:'未找到工作流，请填写仓库内的工作流文件名，例如 build.yml。',
@@ -149,7 +150,7 @@ Object.assign(errorText,{
   github_rate_limited:'GitHub 请求次数已达上限，请稍后重试。',
   bad_reference:'请检查应用名或环境名。仓库名不适用时，请在可选设置中指定应用名。',
   invalid_github_revision:'未能确认仓库的提交号，请稍后重新预览。',
-  github_unavailable:'暂时无法读取 GitHub 仓库，请检查地址、分支和个人授权后重试。',
+  github_unavailable:'暂时无法读取 GitHub 仓库，请检查地址、分支和读取授权后重试。',
   unsupported_github_project:'请确认源码或工作流产物的根目录有 index.html 或站点支持的 Dockerfile。',
   github_dockerfile_disabled:'此环境不允许构建这个 Dockerfile，请检查仓库授权或切换环境。',
   unsupported_dockerfile:'此 Dockerfile 使用了站点不支持的构建选项，请检查构建文件。',
@@ -248,7 +249,7 @@ async function call(action,input,credential){
   if(!loginRef&&!['browser_login','browser_resume'].includes(action))throw stale;
   const headers={'Content-Type':'application/json','X-Loom-Console':loginRef||'1'};
   if(credential)headers.Authorization='Bearer '+credential;
-  const timeout=['preview_github','interaction.preview','check_updates'].includes(action)?120000:30000;
+  const timeout=['preview_github','interaction.preview','check_updates'].includes(action)||action.startsWith('github_app.')?120000:30000;
   const id=epoch,controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
   let r,data;
   try{
@@ -280,6 +281,7 @@ function nav(open){
 }
 $('toggle').onclick=()=>{if(!mobile())$('app').classList.toggle('fold');nav(true)};
 $('scrim').onclick=()=>nav(false);
+$('settings').onclick=safe(()=>githubAppDialog());
 matchMedia('(max-width:800px)').onchange=()=>nav(false);
 $('theme').onclick=()=>{
   const dark=document.documentElement.classList.toggle('dark');
@@ -343,17 +345,22 @@ async function connect(resume=false){
     if(!resume&&!credential)throw Error('请填写管理凭据');
     const auth=resume?await call('browser_resume',{}):
       await call('browser_login',{remember:$('remember').checked},credential);
-    if(!auth.authenticated)return;
+    if(!auth.authenticated){
+      if(githubReturn)notice('管理台登录已过期。登录后请到「设置」重新绑定 GitHub App。',true);
+      return;
+    }
     loginRef=auth.ref;
     if(!resume)sessionChanges?.postMessage({login:loginRef});
     scheduleExpiry(auth.expires_at);
     const index=await discover();
     notice('');$('welcome').hidden=true;$('app').hidden=false;
     install(index);await restoreView();
+    if(resume&&githubReturn)githubAppDialog({callback:githubReturn});
   }catch(e){
     if(id===epoch)signout();
     throw e;
   }finally{
+    githubReturn=null;
     form.classList.remove('busy');
     $('credential').disabled=form.querySelector('button').disabled=false;
     form.hidden=false;
@@ -439,7 +446,7 @@ function addApplication(){
     const b=itemName(title,subtitle,svg(icon,'directory-art'),()=>{$('picker').close();run()},'resource');
     b.append(svg('right'));body.append(b);
   }
-  choice('repository','GitHub 仓库','粘贴仓库地址，单独登记来源。',()=>networkEditor('github_register'));
+  choice('repository','GitHub 仓库','从已授权仓库中选择，或粘贴仓库地址。',()=>networkEditor('github_register'));
   choice('cluster','从模板选择','查找官方应用和基础服务。可预览并一键拉起。',()=>discoverServices());
   if((choices.sources||[]).some(s=>!s.registered&&!s.official))
     choice('machines','站点已授权来源','从当前站点提供的来源中选择。',registerApp);
@@ -1728,14 +1735,16 @@ function startIntake(focus){
   focus.focus({preventScroll:true});
 }
 function githubAccount(){
-  const login=node('div','github-login','公开仓库可直接添加，私有仓库请连接 GitHub。');
+  const login=node('div','github-login','正在检查个人 GitHub 连接…');
   login.setAttribute('aria-live','polite');
   window.githubLogin?.(login);
   return node('div','github-access',login,githubAccessGuide());
 }
 function githubBuildFields(after,source={}){
-  after.after(githubAccount(),$('githubBuildFields').content.cloneNode(true));
+  const account=githubAccount();
+  after.after(account,$('githubBuildFields').content.cloneNode(true));
   const f=namedFields();
+  if(f.repository&&!f.repository.readOnly)githubRepositoryChooser(f.repository,account);
   f.build_provider.value=source.build_provider||'devops';
   f.branch.value=source.branch==='HEAD'?'':source.branch||'';
   f.workflow.value=source.workflow||'';
@@ -1744,7 +1753,7 @@ function githubBuildFields(after,source={}){
     const actions=f.build_provider.value==='github_actions';
     f.workflow.disabled=f.artifact.disabled=$('workflowFields').hidden=!actions;
     $('buildHint').textContent=actions?
-      '需个人 GitHub 授权。仅读取该提交的成功构建，不会触发工作流。产物根目录需包含 index.html 或获准的 Dockerfile。':
+      '需要 Actions 读取权限。仅读取该提交的成功构建，不会触发工作流。产物根目录需包含 index.html 或获准的 Dockerfile。':
       'DevOps 会固定源码提交，发布时从源码构建。';
   }
   f.build_provider.onchange=refresh;
@@ -1767,6 +1776,7 @@ function githubSettings(f,editing=false){
 function githubBuildDetails(source){
   const proof=source.candidate_origin||source;
   return {'构建方式':buildProvider(proof.build_provider),'分支':branchName(proof.branch),
+    '读取授权':proof.authorization==='github_app'?'GitHub App':undefined,
     '仓库可见性':proof.private?'私有仓库，本站获准的操作者可复用此快照':undefined,
     '工作流':proof.workflow,'产物':proof.artifact,'构建记录':proof.run_id&&'#'+proof.run_id,
     '应用类型':buildKind(source.kind),'服务端口':source.port};
@@ -1775,7 +1785,7 @@ function githubEditor(project,service){
   const f=intakeForm('githubFields','publish_github',service?'从 GitHub 更新':'从 GitHub 部署',
     project?.project||'添加仓库',service?'按应用的构建设置检查更新。新填的域名会新增一个地址，保留已有入口。':
       project?'使用已登记的固定版本。需要变更分支或构建方式时，请先在应用详情中编辑构建设置。':
-      '公开仓库可直接添加，私有仓库请先连接自己的 GitHub 账号。核对版本后再上线。');
+      '选择 GitHub App 已授权的仓库，或填写仓库地址。核对版本后再上线。');
   if(project){
     f.repository.value=project.repository;
     f.project.value=project.project;

@@ -90,7 +90,8 @@ APPS.update({
     "loom-chat-gateway": App("loom-chat", "oiapp/gateway", "python", ("worker.py",), shared=("requirements.txt",)),
     "loom-devops": App("loom-devops-use", "app", "python", ("worker.py",)),
     "github-use": App("loom-oi-apps", "apps/github-use", "python",
-                      ("worker.py", "github_read.py", "broker.py", "register.py", "requirements.txt")),
+                      ("worker.py", "github_read.py", "broker.py", "register.py", "web_app.py",
+                       "web_manifest.py", "requirements.txt")),
     EVAL: App(EVAL, "app", "python", ("worker.py",)),
     "memory-use": App("loom-memory", ".", "python", (
         "memory_use.py", "memorylib/schema.sql", *(f"memorylib/{name}.py" for name in MEMORY_LIB))),

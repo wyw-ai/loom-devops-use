@@ -15,7 +15,7 @@ import time
 import zlib
 import zipfile
 
-from providers import github_access
+from providers import github_access, github_app
 
 from sdk.contract import Refusal, compact, label, require
 from sdk.manifest import manifest, snapshot
@@ -207,11 +207,12 @@ def fetch(url, destination, *, revision=None, actor=None, branch="HEAD", build_p
     slug = canonical(url).removeprefix("https://github.com/")
     validate_options(build_provider, branch, workflow, artifact)
     proof = {} if provenance is None else provenance
-    bound = github_access.binding(service or actor, service=bool(service))
+    app = None if service else github_app.reader(actor, slug)
+    bound = app or github_access.binding(service or actor, service=bool(service))
     if service:
         require(bound and github_access.metadata(bound, "status", {}).get("mode") == "installation",
                 "github_service_authorization_required")
-    elif bound:
+    elif bound and not app:
         try:
             status = github_access.metadata(bound, "status", {})
             require(status.get("mode") != "installation", "github_access_denied")
@@ -236,6 +237,8 @@ def fetch(url, destination, *, revision=None, actor=None, branch="HEAD", build_p
             root.mkdir(mode=0o700)
             if bound:
                 sha = _broker_snapshot(bound, slug, root, revision, branch, workflow, artifact, proof, deadline)
+                if app or service:
+                    proof["authorization"] = "github_app"
             else:
                 with tempfile.TemporaryFile(dir=tmp) as data, tempfile.TemporaryFile(dir=tmp) as raw:
                     ref = revision or (None if branch == "HEAD" else "refs/heads/" + branch)
