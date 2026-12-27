@@ -254,6 +254,15 @@ class Handler(socketserver.StreamRequestHandler):
         self.wfile.write(json.dumps(outcome).encode()+b"\n")
 
 
+def serve(server, site, home):
+    """Both socket activation and the native host use the same import queue."""
+    server.site = checked_dir(site)
+    server.home = checked_dir(home)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        server.imports = Imports(pool, server.site, server.home)
+        server.serve_forever()
+
+
 def run():
     parser=argparse.ArgumentParser()
     parser.add_argument("--site",type=Path,required=True)
@@ -263,11 +272,7 @@ def run():
     with socketserver.UnixStreamServer("",Handler,bind_and_activate=False) as server:
         server.socket.close()
         server.socket=socket.socket(fileno=3)
-        server.site=checked_dir(args.site)
-        server.home=checked_dir(args.home)
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            server.imports = Imports(pool, server.site, server.home)
-            server.serve_forever()
+        serve(server, args.site, args.home)
 
 
 if __name__=="__main__":

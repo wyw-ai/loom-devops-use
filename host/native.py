@@ -96,15 +96,14 @@ def database(home):
 def serve_feeds(site, home):
     """Dedicated importer for a host-owned socket, separate from the Managers."""
     import socketserver
-    from host.feeds import Handler
+    from host.feeds import Handler, serve
     path = home / "feeds.sock"
     require(read(site / "site.json").get("source_socket") == str(path), "source_socket_changed")
     with lock(home / ".feeds.lock"):
         if path.is_socket() and not path.is_symlink():
             path.unlink()
         with socketserver.UnixStreamServer(str(path), Handler) as server:
-            server.site, server.home = site, home
-            server.serve_forever()
+            serve(server, site, home)
 
 
 def stage_adoption(db, home, args, data):
