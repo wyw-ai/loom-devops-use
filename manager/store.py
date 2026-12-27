@@ -32,6 +32,12 @@ def _items(src):
                           official=src["official"]) for i in src["items"]}
 
 
+def _install_order(row):
+    # Surface complete install paths before their individual components.
+    # A stable sort retains source order within each kind, including on paging.
+    return {"suite": 0, "toolkit": 1}.get(row.get("kind"), 2)
+
+
 def _rows(db, actor):
     site = db.site()
     grant = Grant(site, actor)
@@ -64,11 +70,13 @@ def search(db, actor, args):
             for item in _items(src).values():
                 if _matches(item, q):
                     items.append(dict(item, installed=installed.get(item["key"], [])))
+        items.sort(key=_install_order)
         result = _page(items, actor, args)
         result.update(sources=[repos.headers(s) for s in sources.values() if not s.get("removed")], environments=envs,
                       can_manage=repos.administrative(grant), count=len(items))
     result["nodes"] = store_install.targets(db, actor, env)
-    result["hint"] = "用 options(intent=install,item=条目 key,environment=目标环境) 选安装，工具包可指定 node。"
+    result["hint"] = ("整套安装优先选 suite，节点工具选 toolkit。用 options(intent=install,item=条目 key,environment=目标环境)，"
+                      "工具包可指定 node。同一环境的安装须逐项执行，等上一个操作结束再提交下一个。")
     return result
 
 
@@ -121,6 +129,8 @@ def options(db, actor, args):
                                             parameter="changes", optional=["mode"] + (["allow_partial"] if item["kind"] == "suite" else [])
                                             + (["node"] if item["kind"] != "app" and not node else []),
                                             **({"node":node} if node else {})))
+        if intent == "install":
+            choices.sort(key=_install_order)
         scope = _scope(rows)
         for choice in choices:
             choice["ref"] = "store-choice-" + digest([actor, choice, scope])[:40]
@@ -128,7 +138,7 @@ def options(db, actor, args):
         for choice in result["items"]:
             db.put("store_choice", choice["ref"], dict(choice, actor=actor, scope=scope, expires=now()+TTL))
     result.update(next="preview" if choices else "stop", hint=(
-        "核对目标后用 preview(ref)。默认复用健康项。明确升级或修复时传 changes.mode=update 或 repair。"
+        "核对目标后用 preview(ref)。同一环境可并行预览，安装请串行提交。默认复用健康项。明确升级或修复时传 changes.mode=update 或 repair。"
         "缺少必要输入时停止。仅对套件且用户允许跳过缺项时传 changes.allow_partial=true。工具包和单应用省略该字段。"
         if choices and intent=="install" else "添加用 changes.url，固定分支或完整提交用 changes.revision。"
         if choices else "请用 inspect(view=store) 核对软件源、条目和目标环境。"))
@@ -208,7 +218,7 @@ def _receipt(row):
     result["steps"] = _steps(row.get("steps", []))
     if row["status"] in ("queued","running"):
         result.update(next="get_operation", next_input={"operation_id": row["operation_id"]},
-                      hint="仅用 operation_id 继续查询。读取超时仍用同一操作号，不加其他参数，不重新提交。")
+                      hint="仅用 operation_id 继续查询。读取超时仍用同一操作号，不加其他参数，不重新提交。等本次完成再提交同一环境的下一项。")
     elif row.get("partial"):
         result.update(hint="已按批准的范围处理可安装项。仍有跳过项，整套未完成。")
     return result

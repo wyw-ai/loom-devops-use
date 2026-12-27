@@ -259,7 +259,9 @@ def setup(root, db, stack):
         },
     )
     actions = [a for a, group in ACTION_GROUP.items() if group == "devops-observe"]
-    actions.extend(["build", "publish", "deploy", "save_project"])
+    # Let the lab agent verify the deployments it just installed. This grant
+    # is scoped to the disposable environment and its listed deployments.
+    actions.extend(["build", "publish", "deploy", "save_project", "healthcheck"])
     grant = dict(
         actions=actions,
         approvals=actions,

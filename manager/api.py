@@ -72,6 +72,17 @@ def accept(db, site, grant, action, args, request):
         require(plan["expires_at"] >= now(), "plan_expired")
         recheck(db, site, grant, plan)
     for prior in db.pending().values():
+        # Independent probes only record observations on their own deployment.
+        # Keep same-project, mutation and uncertain-outcome fences intact.
+        if (
+            action == prior.get("action") == "healthcheck"
+            and prior["status"] in ("queued", "running")
+            and not prior.get("network_change")
+            and prior.get("deployment")
+            and prior["deployment"] != plan["deployment"]
+            and prior["project"] != plan["project"]
+        ):
+            continue
         if (
             (prior.get("network_change") and "network" in plan["bound"])
             or prior["project"] == plan["project"]

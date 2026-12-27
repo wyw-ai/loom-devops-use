@@ -4,6 +4,8 @@
 
 用 `inspect(view="store", query="Windows")` 查看已启用源的条目、授权环境和可用节点。查全部时省略 query，按 cursor 翻页。条目的 key 由软件源标识和条目标识组成。同名必须按完整 key 区分。商店负责发现与一次安装的进度，日常运行、发布、回滚仍在应用和环境中进行。
 
+整套安装优先选套件，节点准备优先选工具包。商店列表和安装候选先列套件，再列工具包和单项应用。同一环境可以并行预览，但提交安装时要先等上一项结束。若收到 `store_target_busy`，先查进行中的操作，完成后再使用仍有效的计划。
+
 1. 用 `options(intent="install",item="loom/windows-builder",environment="lab",node="win")` 获取候选。运行节点用 `loom/docker-host`，套件用 `loom/loom-full`。环境与节点使用当前可见的标识。环境只有一个满足平台条件的节点时可省略 node。
 2. 用 `preview(ref=候选引用)` 查安装、复用、等待和阻塞项。已有健康部署默认复用。明确升级或修复时传 `changes.mode` 为 `update` 或 `repair`。修复不切换应用版本。工具包只补足缺项。不自动重绑共享数据库、事件通道和 OIS。
 3. `no_change` 表示已满足。默认任何必要条件缺失都会阻塞整套。只有用户明确同意部分安装才可在套件预览中传 `changes.allow_partial=true`，重新检查 skipped 列表与依赖，再决定是否执行。缺镜像、挂载、可用位置、宿主授权或目标不明确时，按返回的缺项处理。

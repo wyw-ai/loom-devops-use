@@ -88,6 +88,11 @@ class TestStore(unittest.TestCase):
     def test_inspect_paging_scope_and_offline_catalog(self):
         page = self.inspect(limit=3)
         self.assertEqual(len(page["items"]), 3)
+        self.assertEqual(page["items"][0]["kind"], "suite")
+        self.assertIn("toolkit", {item["kind"] for item in self.inspect()["items"]})
+        self.assertIn("同一环境", page["hint"])
+        choices = self.ask("options", intent="install", limit=3)
+        self.assertEqual([i["item"] for i in choices["items"]], [i["key"] for i in page["items"]])
         self.assertEqual(page["environments"], ["team"])
         self.assertEqual(page["sources"][0]["url"], repos.OFFICIAL)
         self.assertNotIn("items", page["sources"][0])
@@ -325,6 +330,7 @@ class TestStore(unittest.TestCase):
         receipt = self.apply(first)
         self.assertEqual(self.apply(first), receipt)
         self.assertEqual(receipt["status"], "queued")
+        self.assertIn("同一环境", receipt["hint"])
         with self.assertRaisesRegex(Refusal, "store_target_busy"):
             self.apply(second)
         result = self.finish(first)

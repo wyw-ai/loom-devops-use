@@ -257,6 +257,39 @@ class Trial(unittest.TestCase):
         self.assertEqual(probe()["status"], "succeeded")
         self.assertEqual(len(self.db.all("operation")), 3)
 
+    def test_independent_probes_in_one_environment(self):
+        self.start()
+        # The manager must accept the full batch before an executor starts.
+        others = [f"probe-{i}" for i in range(12)]
+        with self.db.atomic():
+            for ref in others:
+                self.db.put("deployment", ref, dict(
+                    deployment=ref, project=ref, environment="team", state="running"
+                ))
+        with self.assertRaisesRegex(Refusal, "denied"):
+            self.ask("healthcheck", {"deployment": others[0]})
+        for ref in others:
+            self.assertEqual(self.ask("healthcheck", {"deployment": ref}, "@local")["status"], "queued")
+        probe = self.ask("healthcheck", self.target)
+        self.assertEqual(len(self.db.pending()), 13)
+        with self.assertRaisesRegex(Refusal, "busy"):
+            self.ask("healthcheck", self.target)
+        self.assertEqual(probe["status"], "queued")
+
+    def test_probe_respects_environment_mutations_and_uncertain_results(self):
+        self.start()
+        for action, status, code in [
+            ("publish", "running", "busy"),
+            ("healthcheck", "unknown", "outcome_unknown"),
+        ]:
+            with self.subTest(action=action), self.db.atomic():
+                self.db.put("operation", "other", dict(
+                    action=action, status=status, deployment="other",
+                    project="other", environment="team", operation_id="other"
+                ))
+            with self.assertRaisesRegex(Refusal, code):
+                self.ask("healthcheck", self.target)
+
     def test_authority(self):
         self.start()
         q = dict(action="undeploy", input=self.target)
