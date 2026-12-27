@@ -237,6 +237,9 @@ DIRECTORY_FIELDS = frozenset("""
 
 def directory_entry(row):
     entry = {k: v for k, v in public_names(row).items() if k in DIRECTORY_FIELDS}
+    if "consistency" in entry:
+        entry["consistency"] = {k: entry["consistency"][k] for k in ("state", "blockers")
+                                if k in entry["consistency"]}
     if row.get("domains"):
         entry["domains"] = row["domains"][:2]
         if len(row["domains"]) > 2:
@@ -261,7 +264,9 @@ def observe(db, actor, action, args):
         return public_names(data)
     fields(args, "", "updates")
     if "updates" in args:
-        require(type(args["updates"]) is bool and "deployment" in target)
+        require(type(args["updates"]) is bool)
+        require("deployment" in target, "deployment_required",
+                hint="请用 inspect(query=应用名) 找 kind=deployment 行，再传 deployment 和 updates=true。")
     if args.get("updates"):
         return api.call(db, actor, "check_updates", target)
     return public_names(api.call(db, actor, "status", dict(target=target)))

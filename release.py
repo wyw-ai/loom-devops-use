@@ -64,6 +64,7 @@ def build(output):
         "manager/sources.py",
         "manager/adoption.py",
         "manager/unit_handoff.py",
+        "manager/compose_handoff.py",
         "manager/source_binding.py",
         "providers/live_inventory.py",
         "manager/distribution.py",

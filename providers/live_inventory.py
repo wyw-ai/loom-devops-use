@@ -5,7 +5,7 @@ rollback_verified concerns the *current artifact*, not the safety of a rollout.
 """
 
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from manager.provenance import unit_digests
 from manager.units import slot_for
@@ -236,6 +236,84 @@ def _available(image):
         return False
 
 
+def _bound_file(value, mounts):
+    """Hash only an executor-visible host file exposed by a read-only bind."""
+    require(isinstance(value, str) and value, "invalid_path")
+    path = Path(value)
+    require(path.is_absolute() and ".." not in path.parts, "invalid_path")
+    visible = False
+    for dest, mount in mounts.items():
+        if mount["Type"] != "bind":
+            continue
+        root = Path(mount["Source"])
+        if not path.is_relative_to(root):
+            continue
+        require(mount["RW"] is False, "invalid_mount")
+        target = PurePosixPath(dest).joinpath(*path.relative_to(root).parts)
+        # A nested volume can hide the file from the running application.
+        if not any(other != dest and target.is_relative_to(other) and PurePosixPath(other).is_relative_to(dest)
+                   for other in mounts):
+            visible = True
+    require(visible, "invalid_mount")
+    require(path.resolve(strict=True) == path and path.is_file() and not path.is_symlink(), "invalid_path")
+    before = path.stat()
+    value = file_sha(path)
+    after = path.stat()
+    require(path.resolve(strict=True) == path and before.st_dev == after.st_dev
+            and before.st_ino == after.st_ino and before.st_size == after.st_size
+            and before.st_mtime_ns == after.st_mtime_ns and before.st_ctime_ns == after.st_ctime_ns,
+            "source_changed")
+    return value
+
+
+def capture_container(project, service, *, peer=None, source_files=None, local=None):
+    """Observe an existing Compose service. Its identity alone cannot authorize a rebuild."""
+    try:
+        row = _containers(label(project), label(service))
+        require(row is not None, "not_installed")
+        require(not row.get("ambiguous"), "ambiguous_instance")
+        require(row["running"] is True, "health_failed")
+        require(_SHA.fullmatch(row["hash"] or ""), "configuration_unverified")
+        require(_available(row["image"]), "image_unavailable")
+        mode = row["mode"]
+        if peer is not None:
+            require(label(peer) != service, "unknown_network_owner")
+            owner = _containers(project, peer)
+            require(owner and owner.get("running") is True and owner["id"] != row["id"]
+                    and mode == "container:" + owner["id"], "network_changed")
+        else:
+            require(mode and not mode.startswith("container:"), "network_changed")
+        if row["health"] is None:
+            require(isinstance(local, dict), "health_unverified")
+            local_oic._check_status(local_oic._cli(local, "status"), local)
+        else:
+            require(row["health"] == "healthy", "health_failed")
+        paths = [] if source_files is None else source_files
+        require(isinstance(paths, list) and len(set(paths)) == len(paths), "invalid_path")
+        mounts = {m["Destination"]: m for m in row["mounts"]}
+        require(len(mounts) == len(row["mounts"]), "invalid_mount")
+        files = [_bound_file(path, mounts) for path in paths]
+        networks = {name: [net.get("NetworkID"), sorted(net.get("Aliases") or [])]
+                    for name, net in (row["networks"] or {}).items()}
+        identity = digest([project, service, row["id"], row["name"], row["hash"], row["image"],
+                           row["ports"], mode, networks, mounts, peer, paths, files])
+        return _result("match", "verified", ready=True, digest=row["image"], identity=identity, files=files)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+        raise Refusal("provider_unavailable") from None
+
+
+def _observed_container(name, observation, expected):
+    current = capture_container(observation["project"], name, peer=observation.get("peer"),
+                                source_files=observation.get("source_files"), local=observation.get("local"))
+    if current["digest"] != expected:
+        return _result("drift", "image_changed", digest=current["digest"])
+    if current["files"] != observation["files"]:
+        return _result("drift", "source_changed", digest=current["digest"])
+    if current["identity"] != observation["identity"]:
+        return _result("drift", "identity_changed", digest=current["digest"])
+    return current
+
+
 def _config_hashes(root, doc, roll):
     """Use the local Compose implementation for its own service hashes.
 
@@ -386,6 +464,9 @@ def observe(site, deployment, release):
             if unit["provider"] == "oic" and conf.get("local"):
                 package = doc["artifacts"][unit["artifact"]]["package"]
                 result[name] = _local_app(conf, package, pins[name], deployment.get("replicas", 1))
+            elif unit["provider"] == "docker" and "observation" in conf:
+                require("members" not in conf and deployment.get("replicas", 1) == 1, "topology_changed")
+                result[name] = _observed_container(name, conf["observation"], pins[name])
             elif unit["provider"] == "docker" and "members" in conf:
                 result[name] = _replicas(site, deployment, doc, name, conf, pins[name])
             else:
@@ -400,6 +481,9 @@ def observe(site, deployment, release):
                 "foreign_container": "identity_changed",
                 "topology_changed": "topology_changed",
                 "health_failed": "not_ready",
+                "network_changed": "network_changed",
+                "ambiguous_instance": "ambiguous_instance",
+                "invalid_mount": "mounts_changed",
             }.get(code)
             result[name] = _result("drift", reason) if reason else _result("unknown", "provider_unavailable")
     return {"units": result}

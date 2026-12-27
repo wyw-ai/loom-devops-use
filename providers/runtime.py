@@ -319,6 +319,8 @@ def config_for(env, ref, release):
         if unit["provider"] == "docker" and "members" in conf:
             from providers import replicas
             replicas.validate(conf, _shape(doc, name))
+        elif unit["provider"] == "docker" and "observation" in conf:
+            require(slot.get("adopt_only"), "adoption_blocked")
         elif unit["provider"] == "docker":
             require(
                 conf.get("url")
@@ -398,6 +400,7 @@ def action(site, slot, dep, release, name, intent, key):
         return
     unit = spec["document"]["units"][name]
     conf = slot["units"][name]
+    require("observation" not in conf, "adoption_blocked")
     files = slot.get("_binding_files", {}).get(name, {})
     artifact = release["artifacts"][unit["artifact"]]
     if unit["provider"] == "docker" and "members" in conf:

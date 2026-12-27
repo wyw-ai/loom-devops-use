@@ -55,6 +55,9 @@ def describe(db, site, grant, dep, *, summary=False):
     model = db.get("project", dep["project"])
     binding = source_binding.suggest(site, model, release, grant=grant)
     blockers = []
+    observed = any("observation" in unit for unit in slot_for(site, dep).get("units", {}).values())
+    if observed:
+        blockers.append("observed_container")
     age = now() - record["at"]
     if record["scope"] != scope(site, dep, release):
         blockers.append("release_changed")
@@ -87,8 +90,13 @@ def describe(db, site, grant, dep, *, summary=False):
         state = "verified"
         hint = ("尚未验证当前制品可用于回退，请先核准回退包。" if "rollback_unverified" in blockers
                 else binding["hint"] if blockers else "实测符合登记。发布前还会重新核对运行实例。")
+        if observed:
+            hint = "已核对原容器和依赖。单实例未登记可无中断接替的副本和恢复方案，禁止直接替换或重启。"
     result = dict(state=state, observed_at=record["at"] // 1000, blockers=blockers,
                   unit_count=len(rows), hint=hint, source_binding=binding)
+    if summary:
+        # A receipt renewal without a state change must not invalidate discovery cursors.
+        result.pop("observed_at")
     if not summary and all(grant.has("sources", k) for k in (model["source"], release["source"])):
         result["units"] = rows
     return result
@@ -304,13 +312,18 @@ def main():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--release-id", help="Reconcile only a matching, previously used release")
     mode.add_argument("--separate", nargs="+", metavar="UNIT", help="Split independent local OIC packages")
+    mode.add_argument("--compose-group", type=Path, help="Observe an existing Compose group from a reviewed JSON map")
     mode.add_argument("--refresh", action="store_true", help="Recheck an enrolled deployment")
     p.add_argument("--apply", metavar="REVIEWED_FINGERPRINT")
     args = p.parse_args()
     try:
         require((args.site / "site.id").is_file(), "site_not_registered")
         with closing(Store(args.site)) as db:
-            if args.refresh:
+            if args.compose_group:
+                from manager.compose_handoff import transfer
+                from sdk.contract import loads
+                result = transfer(db, label(args.deployment), loads(args.compose_group.read_bytes()), apply=args.apply)
+            elif args.refresh:
                 require(not args.apply, "invalid_fields")
                 result = refresh(db, label(args.deployment))
             elif args.separate:

@@ -102,6 +102,9 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
     if existing:
         require(dep and grant.sees(dep), "not_found")
         require(not dep.get("handed_off"), "group_frozen")
+        slot = site["environments"][dep["environment"]].get("slots", {}).get(dep["name"], {})
+        require(not any("observation" in u for u in slot.get("units", {}).values()),
+                "adoption_blocked", blockers=["observed_container"])
     if dep and action != "set_ingress":
         require(not ingress.infrastructure(site, dep), "infrastructure_managed")
     project = dep["project"] if dep else args["project"]

@@ -220,6 +220,10 @@ class Store:
         if handoffs:
             from manager.adoption import materialize as attach
             attach(site, handoffs)
+        containers = self.all("compose_handoff")
+        if containers:
+            from manager.compose_handoff import materialize
+            materialize(site, containers)
         return site
 
     def site(self):

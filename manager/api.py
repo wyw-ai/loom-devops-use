@@ -385,6 +385,10 @@ def query(db, site, grant, action, args):
         add_consistency(db, site, grant, dep, result)
         if result.get("consistency", {}).get("blockers"):
             result.update(change=False, update_state="blocked", hint=result["consistency"]["hint"])
+            if "observed_container" in result["consistency"]["blockers"]:
+                result["dependencies"] = {name: item["ref"] for name, item in dep["bindings"].items()
+                                          if grant.has("deployments" if item["mode"] == "shared" else "resources",
+                                                       item["ref"])}
         return result
     target = args["target"]
     kind, key = next(iter(target.items()))
@@ -469,7 +473,12 @@ def query(db, site, grant, action, args):
             if grant.sees(v)
             and any(key in (d.get("ref"), d.get("provider")) for d in v["bindings"].values())
         ]
-        answer["stale"] = now() - answer["observed_at"] > 60000
+        review = answer.get("consistency")
+        if review and "observed_at" in review:
+            answer["observed_at"] = review["observed_at"] * 1000
+            answer["stale"] = review["state"] != "verified"
+        else:
+            answer["stale"] = now() - answer["observed_at"] > 60000
     answer["pending"] = [
         oid for oid, v in db.pending().items() if v.get(kind) == key and grant.sees(v)
     ]

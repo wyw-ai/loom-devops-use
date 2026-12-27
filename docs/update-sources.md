@@ -1,5 +1,12 @@
 # 为已有部署接入更新来源
 
+## 原地拆分已有 Compose 组合
+
+在执行器用 `python -m manager.adoption --site <目录> --deployment <原部署> --compose-group <映射.json>` 只读核对实际容器。
+映射的 `services` 包含组合全部服务名。逐项填运行镜像 ID `image`、仓库 `repository` 和有证据的完整 `commit`。用 `needs` 引用同组服务，用 `peer` 指明共享网络的所有者。已有数据服务在顶层 `resources` 登记名称与能力，服务的 `resources` 数组引用名称，不分配新库。只读挂载源码需提供 `source_files` 和对应的 `file_sha256`。没有健康检查的 OIC 需通过 `probe_slot` 和 `probe_unit` 引用原本机控制通道。
+
+确认所有管理器、执行器和固定宿主都支持此格式，备份并复查依赖后追加 `--apply <fingerprint>`。重新采样必须与预览一致。项目、部署、来源和依赖在同一事务登记，旧组合保留历史。原容器、挂载和网络保持原样。当前镜像及 Git 提交用于追溯，单独的容器身份记录不能证明有无中断发布和回滚能力。未建立替换副本和恢复路径前，系统会阻止重建、直接发布及停机。
+
 管理员先核对应用、运行 Release、已授权来源和回滚所需的旧快照。仅需查看或更新时，直接用[八个 Action 中的来源检查流程](spec/reference/actions.md#updates)。检查只刷新候选，CI 不直接上线。
 
 <a id="github-use"></a>
