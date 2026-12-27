@@ -453,7 +453,7 @@ def _snapshot(db, actor, target, port, pool, policy_hash, *, implicit=False):
             revision += "-" + digest([options, origin.get("run_id"), artifact, version["digest"]])[:24]
         version.update(commit=commit, revision=revision, origin=origin)
         with db.atomic():
-            site = db.base_site()
+            site = db.before_intake()
             require(policy_hash == digest(site), "stale_plan")
             data = _catalog(db)
             _expire(db, cache, data)
@@ -498,7 +498,7 @@ def preview_registration(db, actor, changes, *, edit=None):
     from providers import github
 
     with db.atomic():
-        base = db.base_site()
+        base = db.before_intake()
         data = _catalog(db)
         if edit:
             app = edit["application"]
@@ -553,7 +553,7 @@ def register(db, actor, args):
         if db.get("plan", ref, False):
             return operation(db, grant, dict(plan_ref=ref))
         require(saved["expires_at"] >= now(), "plan_expired")
-        site, data = db.base_site(), _catalog(db)
+        site, data = db.before_intake(), _catalog(db)
         require(saved["policy_hash"] == digest(site), "stale_plan")
         require(not db.pending(), "busy")
         record = _registration(db, site, data, actor, saved["target"], saved["version"])
@@ -607,7 +607,7 @@ def preview(db, actor, args, *, expected_revision=None):
     if "release_id" in args:
         target["release_id"] = label(args["release_id"])
     with db.atomic():
-        base, data = db.base_site(), _catalog(db)
+        base, data = db.before_intake(), _catalog(db)
         _, pool = _authorize(base, data, actor, target)
         policy_hash = digest(base)
         app = target["project"]
@@ -664,7 +664,7 @@ def publish(db, actor, args):
         if db.get("plan", ref, False):
             return operation(db, Grant(db.site(), actor), args)
         require(saved["expires_at"] >= now(), "plan_expired")
-        site, data = db.base_site(), _catalog(db)
+        site, data = db.before_intake(), _catalog(db)
         require(saved["policy_hash"] == digest(site), "stale_plan")
         require(not db.pending(), "busy")
         expanded, record, plan, _ = _allocate(

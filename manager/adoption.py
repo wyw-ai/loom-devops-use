@@ -199,11 +199,13 @@ def materialize(site, records):
     return site
 
 
-def refresh(db, key):
+def refresh(db, key, *, expected=None):
     """Refresh facts for a previously reviewed identity. Do not adopt a new one."""
     with db.atomic():
         site, dep, model, target, stamp = _baseline(db, key, None)
         prior = db.get("adoption", key)
+        if expected is not None:
+            require(expected == stamp, "stale_observation")
         require(prior["scope"] == scope(site, dep, target), "release_changed")
     facts = live_inventory.observe(site, dep, target)["units"]
     rows = _units(target, facts)
@@ -217,6 +219,28 @@ def refresh(db, key):
                    previous=dep["release_id"], target=dep["release_id"]))
         db.put("adoption", key, receipt)
     return dict(deployment=key, changed=changed, units=rows)
+
+
+def renew_one(db, node):
+    """One enrolled deployment per idle tick on the first healthy eligible executor."""
+    from manager import fabric
+    due = now() - MAX_AGE_MS // 2
+    rows = db.all("adoption")
+    for key, row in sorted(rows.items(), key=lambda pair: pair[1]["at"]):
+        if row["at"] > due or db.pending():
+            return
+        try:
+            site, dep, _, target, stamp = _baseline(db, key, None)
+            if dep.get("handed_off") or row["scope"] != scope(site, dep, target):
+                continue
+            pool = fabric.executor_pool(site["environments"][dep["environment"]])
+            if node not in pool:
+                continue
+            live = fabric.live_executors(db, pool)
+            if next((n for n in pool if n in live), None) == node:
+                return refresh(db, key, expected=stamp)
+        except Refusal:
+            continue
 
 
 def separate(db, key, units, *, apply=None):

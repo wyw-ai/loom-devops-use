@@ -1,5 +1,8 @@
 """One target's executor. Commands are selected by a trusted host binding only."""
 import socket
+import threading
+import time
+from contextlib import closing
 
 from executor import jobs
 from manager import fabric
@@ -64,10 +67,36 @@ def _job(db, op, resume):
     return state if state in ("succeeded", "failed") else "unknown"
 
 
+def _renew(db, target):
+    from manager.adoption import renew_one
+    try:
+        with closing(db.reopen()) as reader:
+            renew_one(reader, target)
+    except Exception as error:
+        # A failed probe must never terminate dispatch or extend the receipt.
+        print("Deployment verification deferred:", type(error).__name__, flush=True)
+
+
+def _idle(db, target):
+    # The generation has one dispatch loop. Never wait for OIC or Docker on it.
+    if time.monotonic() < getattr(db, "_next_review", 0):
+        return
+    db._next_review = time.monotonic() + 10
+    thread = getattr(db, "_review_thread", None)
+    if thread is not None and thread.is_alive():
+        return
+    if not db.db.execute("SELECT 1 FROM loom_devops.documents WHERE site_id=%s AND kind='adoption' LIMIT 1",
+                         (db.site_id,)).fetchone():
+        return
+    db._review_thread = threading.Thread(target=_renew, args=(db, target), daemon=True)
+    db._review_thread.start()
+
+
 def tick(db, target, root, home):
     with db.atomic():
         item = _next(db, target)
         if not item:
+            _idle(db, target)
             return
         key, oid, artifact, verb, owner, epoch, expired, payload, prior = item
         if not fabric.current(db, owner, epoch):

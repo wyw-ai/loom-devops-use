@@ -213,12 +213,17 @@ class Store:
         require(site.get("version") == 1, "invalid_site")
         return site
 
-    def site(self):
+    def before_intake(self):
+        """Include transferred units when previewing a new GitHub catalog."""
         site = self.base_site()
         handoffs = self.all("unit_handoff")
         if handoffs:
             from manager.adoption import materialize as attach
             attach(site, handoffs)
+        return site
+
+    def site(self):
+        site = self.before_intake()
         if site.get("github"):
             from manager.intake import materialize, _catalog
             return materialize(site, _catalog(self))

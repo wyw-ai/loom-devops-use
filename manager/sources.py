@@ -155,7 +155,7 @@ def github_refresh(db, actor, key, model, policy):
     from manager import intake
     from sdk.manifest import snapshot
     with db.atomic():
-        site=db.base_site()
+        site=db.before_intake()
         entry=intake._catalog(db)["projects"][model["project"]]
         pool=site["github"][entry["host"]]
         require(intake._enabled(Grant(site,actor),entry["host"]), "denied")

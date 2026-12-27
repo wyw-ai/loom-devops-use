@@ -87,6 +87,16 @@ class Takeover(TestCase):
         self.assertEqual(self.inspect()["health"], "unknown")
         self.assertEqual(self.inspect()["registered_health"], "healthy")
 
+    def test_idle_refresh_is_scoped_and_preserves_unchanged_fingerprint(self):
+        recorded = self.record()
+        with patch.object(adoption, "now", return_value=adoption.now() + 500000), \
+                patch("manager.fabric.executor_pool", return_value=["a", "b"]), \
+                patch("manager.fabric.live_executors", return_value={"b", "a"}):
+            self.assertIsNone(adoption.renew_one(self.db, "b"))
+            self.assertFalse(adoption.renew_one(self.db, "a")["changed"])
+            self.assertIsNone(adoption.renew_one(self.db, "a"))
+        self.assertEqual(self.db.get("adoption", self.key)["fingerprint"], recorded["fingerprint"])
+
     def test_executor_rechecks_physical_identity_after_acceptance(self):
         self.record()
         plan = self.t.plan("change_runtime", intent="restart", **self.t.target)
@@ -152,6 +162,12 @@ class IndependentUnits(TestCase):
         self.assertEqual(len(db.all("deployment")), 3)
         self.assertEqual(len(db.site()["sources"]), 3)
         self.assertEqual(len(db.base_site()["sources"]), 1)
+        from manager import intake
+        f.site["github"] = {"pool": {}}
+        (db.path / "site.json").write_text(compact(f.site))
+        expected = intake.materialize(db.before_intake(), intake._catalog(db))
+        self.assertEqual(expected, db.site())
+        self.assertEqual(len(expected["sources"]), 3)
         info = api.call(db, "@local", "interaction.inspect", dict(deployment=key))
         self.assertEqual(info["services"], ["legacy"])
         self.assertEqual(info["consistency"]["blockers"][0], "group_frozen")
