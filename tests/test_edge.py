@@ -13,6 +13,16 @@ from unittest.mock import patch
 from host.edge import Edge, read_only
 
 
+class TestEdgeReads(unittest.TestCase):
+    def test_inspect_is_retryable_only_without_update_checks(self):
+        cases = (({}, True), ({"updates": False}, True), ({"updates": True}, False))
+        for action in ("inspect", "interaction.inspect"):
+            for args, retryable in cases:
+                with self.subTest(action=action, args=args):
+                    request = {"action": action, "input": {"deployment": "demo", **args}}
+                    self.assertEqual(read_only(json.dumps(request).encode()), retryable)
+
+
 class Backend(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass

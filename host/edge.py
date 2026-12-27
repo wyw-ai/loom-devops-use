@@ -30,7 +30,14 @@ def read_only(data):
     # A duplicate action key must never turn a write into a retryable request.
     try:
         req = json.loads(data, object_pairs_hook=_unique)
-        return isinstance(req, dict) and req.get("action") in READS
+        if not isinstance(req, dict) or req.get("action") not in READS:
+            return False
+        if req["action"] in ("inspect", "interaction.inspect"):
+            # An update check may fetch and register a release. Give it the
+            # normal mutation timeout and never replay it on a second Manager.
+            args = req.get("input", {})
+            return isinstance(args, dict) and args.get("updates", False) is False
+        return True
     except (ValueError, TypeError, RecursionError):
         return False
 
