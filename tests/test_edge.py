@@ -1,16 +1,19 @@
 """HA entrypoint. Exercise real sockets, including requests lost after delivery."""
 
-from contextlib import closing
+from contextlib import closing, nullcontext
+import hashlib
 import json
 import socket
 import threading
 import time
 import unittest
-from http.client import HTTPConnection
+from http.client import HTTPConnection, IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from host.edge import Edge, read_only
+from host.supervisor import _Gateway
 
 
 class TestEdgeReads(unittest.TestCase):
@@ -53,6 +56,33 @@ class Backend(BaseHTTPRequestHandler):
             self.server.outcome = 200
             return self.reply(503, dict(error="manager_busy"))
         self.reply(self.server.outcome, dict(id=self.server.server_port))
+
+
+class FileBackend(Backend):
+    data = bytes(range(256)) * 4097
+    sha = hashlib.sha256(data).hexdigest()
+
+    def do_GET(self):
+        if self.path == "/health":
+            return super().do_GET()
+        self.server.seen.append((self.command, self.path, dict(self.headers)))
+        if self.path.startswith("/artifacts/") and self.headers.get("X-Loom-Console") != "ref":
+            return self.reply(404, {})
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(self.server.size))
+        self.send_header("Content-Disposition", 'attachment; filename="pie.exe"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Artifact-SHA256", self.sha)
+        self.end_headers()
+        if self.server.size != len(self.data):
+            return
+        self.wfile.write(self.data[:1024])
+        if not self.path.endswith("/partial.exe") and self.server.resume.wait(6):
+            self.wfile.write(self.data[1024:])
+
+    do_POST = do_GET
 
 
 class TestEdge(unittest.TestCase):
@@ -104,6 +134,63 @@ class TestEdge(unittest.TestCase):
             return reply.status, reply.headers, reply.read()
         finally:
             client.close()
+
+    def download_edge(self):
+        self.a.RequestHandlerClass = FileBackend
+        self.a.resume = threading.Event()
+        self.a.size = len(FileBackend.data)
+        slot = SimpleNamespace(port=self.a.server_port)
+        host = self.serve(_Gateway(("127.0.0.1", 0), SimpleNamespace(lease=lambda: nullcontext(slot))))
+        front = self.edge(self.name(host))
+        self.wait_for(front, 1)
+        self.addCleanup(self.a.resume.set)
+        return front
+
+    def test_streaming_through_edge_and_host(self):
+        pool = self.download_edge()
+        shared = "/downloads/link-1/rel-1/pie.exe"
+        private = "/artifacts/rel-1/pie.exe"
+        with closing(HTTPConnection(*pool.server_address, timeout=4)) as client:
+            client.request("GET", shared)
+            reply = client.getresponse()
+            self.assertEqual(reply.status, 200)
+            self.assertEqual(reply.getheader("Content-Disposition"), 'attachment; filename="pie.exe"')
+            self.assertEqual(reply.getheader("X-Artifact-SHA256"), FileBackend.sha)
+            self.assertEqual(reply.getheader("Content-Length"), str(len(FileBackend.data)))
+            self.assertEqual(reply.getheader("Cache-Control"), "no-store")
+            self.assertEqual(reply.getheader("X-Content-Type-Options"), "nosniff")
+            # No hop may wait for the entire file before forwarding the first bytes.
+            first = reply.read(1024)
+            self.a.resume.set()
+            self.assertEqual(first + reply.read(), FileBackend.data)
+        self.assertEqual(self.fetch(pool=pool, path=private)[0], 404)
+        headers = {"Origin": "https://example.test", "Cookie": "test=session",
+                   "Sec-Fetch-Site": "same-origin", "X-Loom-Console": "ref"}
+        with closing(HTTPConnection(*pool.server_address, timeout=5)) as client:
+            client.request("POST", private, headers=headers)
+            reply = client.getresponse()
+            self.assertEqual(reply.status, 200)
+            self.assertEqual(reply.read(), FileBackend.data)
+        method, path, supplied = self.a.seen[-1]
+        self.assertEqual((method, path, supplied["Content-Length"]), ("POST", private, "0"))
+        self.assertEqual({key: supplied[key] for key in headers}, headers)
+
+    def test_invalid_file_requests_and_truncated_responses(self):
+        pool = self.download_edge()
+        for path in ("/artifacts/", "/artifacts/../file", "/downloads/link/file",
+                     "/downloads/link/rel/file/path", "/downloads/link/rel/file?query"):
+            self.assertEqual(self.fetch(pool=pool, path=path)[0], 404)
+        for path, body in (("/v1/call", None), ("/artifacts/rel/pie.exe", b"{}"),
+                           ("/downloads/link/rel/pie.exe", b"{}")):
+            with closing(HTTPConnection(*pool.server_address, timeout=5)) as client:
+                client.request("POST", path, body)
+                self.assertIn(client.getresponse().status, (400, 404))
+        self.assertEqual(self.a.seen, [])
+        with self.assertRaises(IncompleteRead):
+            self.fetch(pool=pool, path="/downloads/link/rel/partial.exe")
+        self.assertEqual(len(self.a.seen), 1)
+        self.a.size = (2 << 30) + 1
+        self.assertEqual(self.fetch(pool=pool, path="/downloads/link/rel/pie.exe")[0], 502)
 
     def test_agent_install_and_callbacks_via_cluster(self):
         self.assertEqual(self.fetch(path="/github/callback?code=test&state=test")[0], 200)

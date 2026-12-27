@@ -17,6 +17,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Callable
 
+from host.edge import file_request, stream_file
+
 
 def _digest(value):
     if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
@@ -79,7 +81,9 @@ class _Proxy(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path not in ("/", "/health", "/edge/runtime.py") and self.path.partition("?")[0] != "/github/callback":
+        if (self.path not in ("/", "/health", "/edge/runtime.py")
+                and self.path.partition("?")[0] != "/github/callback"
+                and not file_request("GET", self.path)):
             return self.send_error(404)
         self.forward()
 
@@ -98,7 +102,8 @@ class _Proxy(BaseHTTPRequestHandler):
         if not re.fullmatch("[0-9]{1,6}", raw_length):
             return self.send_error(400)
         length = int(raw_length)
-        if not (0 < length <= 262144 if self.command == "POST" else length == 0):
+        download = file_request(self.command, self.path)
+        if not (0 < length <= 262144 if self.command == "POST" and not download else length == 0):
             return self.send_error(400)
         headers = {k: self.headers[k] for k in keys if k in self.headers}
         with self.server.supervisor.lease() as slot:
@@ -112,11 +117,13 @@ class _Proxy(BaseHTTPRequestHandler):
                     return self.send_error(400)
                 # Consume the bounded POST before closing an unknown route so
                 # the TCP close cannot reset the client before it reads the 404.
-                if self.command == "POST" and self.path not in ("/v1/call", "/edge/enroll", "/edge/sync"):
+                if self.command == "POST" and not download and self.path not in ("/v1/call", "/edge/enroll", "/edge/sync"):
                     return self.send_error(404)
                 # Exactly one attempt, including when a POST loses its response.
                 conn.request(self.command, self.path, body, headers)
                 response = conn.getresponse()
+                if download and response.status == 200:
+                    return stream_file(self, response)
                 data = response.read()
             except (OSError, HTTPException, ValueError):
                 return self.send_error(502)

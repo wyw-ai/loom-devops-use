@@ -14,10 +14,44 @@ REQUEST_HEADERS = ("Host", "Origin", "Sec-Fetch-Site", "X-Loom-Console", "Cookie
                    "Authorization", "Content-Type", "Content-Length")
 RESPONSE_HEADERS = ("Content-Type", "Set-Cookie", "Cache-Control",
                     "X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy")
+FILE_HEADERS = ("Content-Type", "Content-Disposition", "X-Artifact-SHA256", "Cache-Control",
+                "X-Content-Type-Options", "Referrer-Policy")
+FILE_LABEL = r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,126}"
+FILE_PATH = re.compile(rf"/(?:downloads/{FILE_LABEL}|artifacts)/{FILE_LABEL}/{FILE_LABEL}")
+MAX_FILE = 2 << 30  # Same upper bound as executor.packages, independent of the active manager.
 READS = {"browser_resume", "discover", "status", "inspect", "options", "get_operation",
          "docs", "interaction.docs",
          "history", "interaction.inspect", "interaction.options", "interaction.get_operation",
          "interaction.history"}
+
+
+def file_request(method, path):
+    return ((method == "GET" or method == "POST" and path.startswith("/artifacts/"))
+            and FILE_PATH.fullmatch(path) is not None)
+
+
+def stream_file(handler, response, upstream=None):
+    """Relay a verified file without retaining it or retrying a partial transfer."""
+    length = response.getheader("Content-Length", "")
+    handler.close_connection = True
+    with suppress(OSError, HTTPException):
+        if (response.getheader("Transfer-Encoding") is not None
+                or not re.fullmatch("[1-9][0-9]{0,9}", length) or int(length) > MAX_FILE
+                or response.getheader("Content-Type") != "application/octet-stream"
+                or not re.fullmatch("[0-9a-f]{64}", response.getheader("X-Artifact-SHA256", ""))):
+            return handler.send_error(502, "Invalid artifact response")
+        handler.send_response_only(200)
+        if upstream:
+            handler.send_header("X-DevOps-Upstream", upstream)
+        for key in FILE_HEADERS:
+            if key in response.headers:
+                handler.send_header(key, response.getheader(key))
+        handler.send_header("Content-Length", length)
+        handler.end_headers()
+        # A broken pipe or truncated upstream must close the transfer, not append
+        # an error response or a second replica's bytes to an existing download.
+        while block := response.read1(256 * 1024):
+            handler.wfile.write(block)
 
 
 def _unique(pairs):
@@ -123,7 +157,9 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path not in ("/", "/health", "/edge/runtime.py") and self.path.partition("?")[0] != "/github/callback":
+        if (self.path not in ("/", "/health", "/edge/runtime.py")
+                and self.path.partition("?")[0] != "/github/callback"
+                and not file_request("GET", self.path)):
             return self.send_error(404)
         self.forward()
 
@@ -138,15 +174,16 @@ class Handler(BaseHTTPRequestHandler):
         if not re.fullmatch("[0-9]{1,6}", size):
             return self.send_error(400)
         post = self.command == "POST"
-        if not (0 < int(size) <= 262144 if post else int(size) == 0):
+        download = file_request(self.command, self.path)
+        if not (0 < int(size) <= 262144 if post and not download else int(size) == 0):
             return self.send_error(400)
         body = self.rfile.read(int(size))
         headers = {k: self.headers[k] for k in REQUEST_HEADERS if k in self.headers}
         if len(body) != int(size) or any("\r" in v or "\n" in v for v in headers.values()):
             return self.send_error(400)
-        if post and self.path not in ("/v1/call", "/edge/enroll", "/edge/sync"):
+        if post and not download and self.path not in ("/v1/call", "/edge/enroll", "/edge/sync"):
             return self.send_error(404)
-        retry = not post or read_only(body)
+        retry = not post or download or read_only(body)
         choices = self.server.candidates()
         busy_retries = 0
         for index, (name, entry) in enumerate(choices):
@@ -154,11 +191,13 @@ class Handler(BaseHTTPRequestHandler):
             sending = False
             try:
                 conn.connect()
-                conn.sock.settimeout(3 if retry else 120)
+                conn.sock.settimeout(3 if retry and not download else 120)
                 # Even the first write of a request can partially succeed.
                 sending = True
                 conn.request(self.command, self.path, body, headers)
                 reply = conn.getresponse()
+                if download and reply.status == 200:
+                    return stream_file(self, reply, name)
                 data = reply.read()
             except (OSError, HTTPException):
                 self.server.failed(name, entry)

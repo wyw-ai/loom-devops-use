@@ -31,6 +31,12 @@ docker compose -p loom-ops exec -T devops cat /state/console.token > "$HOME/.loo
 
 维护者可在仓库根目录执行 `python -B ci/vendor_github_use.py ../loom-oi-apps --check`，按 `vendor/github_use/ORIGIN.json` 的提交核对快照。升级时先核准上游提交和许可，改用 `--commit <完整提交号>` 导出固定清单，复核差异并运行 `python -B -m unittest discover -s tests -p "test_server_build*.py"`。当前上游未附独立许可证，来源记录中的 `NOASSERTION` 表示未声明许可。
 
+### 下载入口
+
+下载中心依赖固定宿主和入口转发文件。已有站点先确认 [集群入口](../host/edge.py) 和 [宿主](../host/supervisor.py) 均已包含文件路由。两者随宿主一起安装，单独更新管理器包不会更新它们。逐台更新宿主时先将该节点从入口摘下，等待在途请求结束，保留原版供回退。入口本身只有一台时，先准备平行入口并验证新链路，再换流量。使用[独立 Nginx 入口](../services/entry/image/default.conf)或外部网关的站点也须同步文件路径。
+
+将公开链接的 GET /downloads/ 和私有文件的 GET 或空请求体 POST /artifacts/ 原样送达管理器。保留 Origin、Cookie 和 X-Loom-Console，关闭文件缓存、响应缓冲与链接访问日志。转发 Content-Length、Content-Disposition 和 X-Artifact-SHA256。每个文件上限 2 GiB。验证时经实际入口分别下载公开文件和已登录的私有文件，比对字节数与 SHA-256，撤销公开后原链接应返回 404。传输中断后应重新下载，代理不会在部分内容后续接其他副本。
+
 ## 发布新版本
 
 已[接入更新来源](update-sources.md)的站点可以先在管理台检查管理器部署，核对 `manager.zip` 的提交和摘要，再按[常规流程](spec/reference/actions.md#updates)预览和确认。CI 交付和候选暂存都不会切流。需要手工交付时使用下面的步骤。

@@ -84,6 +84,8 @@ class ServerBuild(unittest.TestCase):
                         self.assertIn(b"unix:/run/loom/manager.sock:", conf)
                         self.assertIn(b"unix:/run/loom/registry.sock:", conf)
                         self.assertIn(b"limit_except POST", conf)
+                        self.assertIn(b"downloads/[^/]+|artifacts", conf)
+                        self.assertIn(b"proxy_buffering off", conf)
                     else:
                         self.assertIn(b"location = /health", archive.read("site/default.conf"))
                         self.assertIn(b'<!--#echo var="hostname" -->', archive.read("site/index.html"))
