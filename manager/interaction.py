@@ -214,13 +214,13 @@ def public_names(row):
     if out.get("deployed") is False and out.get("release_id"):
         out.update(next="await_digest_approval",
                    hint="仅构建完成。待制品获批后用 options(intent=reuse) 选择此 release_id 和原位置，再预览。")
-    if out.get("operation_id") and out.get("action") == "publish":
-        if out.get("status") in ("queued", "running"):
-            out.update(next="get_operation",
-                       hint="滚动发布会等待副本交接。继续用原 operation_id 查询，不需日志或重复提交。")
-        elif out.get("status") == "succeeded" and out.get("deployment") and out.get("deployed") is not False:
-            out.update(next="inspect",
-                       hint="用 inspect(deployment=部署标识) 查看运行详情，核对 Release、来源和健康。")
+    if out.get("operation_id") and out.get("status") in ("queued", "running"):
+        out.update(next="get_operation",
+                   hint="操作已受理。用原 operation_id 调 get_operation 等待至终态。每轮一次，不循环、不重复提交。")
+    elif (out.get("action") == "publish" and out.get("status") == "succeeded"
+          and out.get("deployment") and out.get("deployed") is not False):
+        out.update(next="inspect",
+                   hint="用 inspect(deployment=部署标识) 查看运行详情，核对 Release、来源和健康。")
     if out.get("kind") == "project":
         out["kind"] = "application"
     return out
@@ -272,6 +272,55 @@ def observe(db, actor, action, args):
     return public_names(api.call(db, actor, "status", dict(target=target)))
 
 
+def manager_overview(db, site, grant):
+    """The managed deployment is authoritative, even without a local host binding."""
+    from manager.units import cluster_snapshot
+    grant.check("status", {})
+    key = site.get("self_deployment_ref")
+    dep = db.get("deployment", key, False) if key else None
+    if not dep or not grant.sees(dep) or dep.get("state") == "removed":
+        return dict(state="not_visible", next="inspect",
+                    hint="当前权限内未找到自管理部署。可用 inspect(query=应用名) 查受管应用。"
+                         "只有首次初始化或接管宿主才需要 view=system。")
+    result = dict(state="managed", self_deployment=key, application=dep["project"],
+                  environment=dep["environment"], status=dep["state"], health=dep.get("health", "unknown"),
+                  release_id=dep.get("release_id"), next="inspect",
+                  hint="更新前用 inspect(deployment=self_deployment 的值, updates=true) 核对候选。"
+                       "用 view=replicas 和 deployment 查副本。不需要接入宿主。")
+    if snapshot := cluster_snapshot(db, site, dep):
+        result.update(snapshot[1])
+    return result
+
+
+def package_receipt(db, actor, result):
+    """Offer only files in this release. Sharing remains a separate approved action."""
+    from manager import builds
+    rid, app = result["release_id"], result["application"]
+    with db.atomic():
+        site = db.site()
+        grant = Grant(site, actor)
+        if not grant.has("actions", "history"):
+            return result
+        files = list(builds._files(db, site, grant, app, rid))
+        if not files:
+            return result
+        refs = {r["name"]: r["ref"] for r in
+                builds._choices(db, site, grant, "share_artifact", app, release_id=rid)}
+        items = []
+        for row in files[:5]:
+            item = {k: row[k] for k in ("name", "size", "sha256", "published", "public_url") if k in row}
+            if row["name"] in refs:
+                item["share_ref"] = refs[row["name"]]
+            items.append(item)
+    result.update(artifacts=items, artifact_count=len(files),
+                  hint="文件已构建，无需部署。已公开文件直接使用 public_url。")
+    if refs:
+        result["hint"] += ("仅在用户要求公开下载时，继续用对应文件的 share_ref 调 preview(ref)，"
+                           "核对名称和 release_id 后按审批结果 apply，返回 public_url。"
+                           "完整候选用 options(intent=share_artifact, release_id=本次版本)。")
+    return result
+
+
 def interact(db, actor, action, args, request=None):
     require(action in TOOLS, "unknown_action")
     schema = TOOLS[action]["input_schema"]
@@ -301,6 +350,9 @@ def interact(db, actor, action, args, request=None):
         with db.atomic():
             site = db.site()
             grant = Grant(site, actor)
+            if args["view"] == "manager":
+                fields(args, "view")
+                return manager_overview(db, site, grant)
             if args["view"] == "assembly":
                 from manager import assembly
                 return assembly.inspect(db, site, grant, args)
@@ -380,4 +432,8 @@ def interact(db, actor, action, args, request=None):
         return public_names(apply(db, actor, args))
     if action in ("history", "inspect"):
         return observe(db, actor, action, args)
-    return public_names(api.call(db, actor, action, args, request))
+    result = public_names(api.call(db, actor, action, args, request))
+    if (action == "get_operation" and result.get("action") == "build" and result.get("status") == "succeeded"
+            and result.get("application") and result.get("release_id")):
+        return package_receipt(db, actor, result)
+    return result

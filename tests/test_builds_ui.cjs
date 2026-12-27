@@ -16,7 +16,7 @@ const win={application,target:'win',platform,commit,revision,recipe:'desktop-win
   outputs:[name],distribution:'download',nodes:['win-1','win-2']};
 const linux={...win,target:'linux',platform:'linux/amd64',nodes:[],outputs:['desktop.AppImage'],recipe:'desktop-linux'};
 const target={application,platform,commit,revision,release_id,created:Date.now()};
-const build={...target,operation_id:'build-1',node:node.id,target:'win',status:'succeeded',logs:'\x1b[32msigned <setup> & verified\x1b[0m',artifacts:[file]};
+const build={...target,actor:'builder-a',operation_id:'build-1',node:node.id,target:'win',status:'succeeded',logs:'\x1b[32msigned <setup> & verified\x1b[0m',artifacts:[file]};
 const other={...target,application:'tools',platform:'linux/amd64',name:'tools.zip',published:true,sha256,size:payload.length,
   public_url:'/downloads/other/tools.zip'};
 async function run(page){
@@ -59,6 +59,7 @@ async function run(page){
     }
     if(action==='interaction.options'){
       if(input.application!==application)errors.push(input.application);
+      if(input.intent.endsWith('share_artifact') && input.release_id!==release_id)errors.push('missing release');
       current=input.intent;
       return reply({items:[{intent:current,ref:current,...(current==='package'?win:{...target,...file})}]});
     }
@@ -122,6 +123,7 @@ async function run(page){
   await click('查询原计划');
   await $('taskBody').getByText('compiling',{exact:true}).waitFor();
   await $('taskBody').getByText('signed <setup> & verified',{exact:true}).waitFor();
+  await $('taskBody').getByText('builder-a',{exact:true}).waitFor();
   assert.equal(await $('list').getByText('station',{exact:true}).getAttribute('title'),node.id);
   assert.deepEqual(checks,[{plan_ref:'plan-package'}]);
   assert.deepEqual(writes,[{plan_ref:'plan-package',confirm:true}]);

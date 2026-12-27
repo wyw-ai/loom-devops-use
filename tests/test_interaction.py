@@ -237,6 +237,19 @@ class Interaction(TestCase):
         self.assertEqual(self.option("reuse")["release_id"], result["release_id"])
         self.assertFalse(self.db.all("deployment"))
 
+    def test_inspect_managed_deployment_without_host_and_respect_scope(self):
+        self.trial.start()
+        key = self.trial.target["deployment"]
+        self.assertEqual(self.call("inspect",view="manager")["state"], "not_visible")
+        self.site["self_deployment_ref"] = key
+        self.trial.write()
+        result = self.call("inspect",view="manager")
+        self.assertEqual(result["self_deployment"],key)
+        self.assertEqual(result["application"], "demo")
+        self.operator["deployments"] = []
+        self.trial.write()
+        self.assertNotIn("self_deployment", self.call("inspect",view="manager"))
+
     def test_inspect_history_and_operation(self):
         self.trial.start()
         target = self.trial.target

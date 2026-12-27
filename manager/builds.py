@@ -49,9 +49,18 @@ def handles(action, args):
             or action == "apply" and str(args.get("plan_ref")).startswith("file-"))
 
 
-def _access(grant, row):
+def _audit(grant, scope):
+    # Only the built-in console defaults to shared build visibility. Explicit
+    # policies (including []) override this. Do not infer roles from actor IDs.
+    broad = {"build_history": "others", "build_logs": "logs"}[scope]
+    return (grant.has("audit", broad) or grant.has("audit", scope)
+            or "audit" not in grant.data and grant.data.get("token_env") == "LOOM_DEVOPS_LOCAL_CONSOLE")
+
+
+def _access(grant, row, *, history=False):
     return (grant.sees(row) and grant.has("sources", row["source"])
-            and (not row.get("actor") or row["actor"] == grant.actor or grant.has("audit", "others")))
+            and (not row.get("actor") or row["actor"] == grant.actor
+                 or (_audit(grant, "build_history") if history else grant.has("audit", "others"))))
 
 
 def targets(db, site, grant, nodes, app):
@@ -114,17 +123,22 @@ def download(db, parts, authenticate):
         require(kind == "artifacts" and len(parts) == 3, "not_found")
         grant = Grant(site, authenticate())
         grant.check("history", rel)
-        require(_access(grant, rel), "denied")
+        require(_access(grant, rel, history=True), "denied")
     artifact = next((f for f in rel["files"] if f["name"] == name), None)
     require(artifact, "not_found")
     return artifact, file_path(db, artifact["sha256"])
 
 
-def _files(db, site, grant, app):
+def _files(db, site, grant, app, release_id=None):
     grant.check("history", {})
-    shares = db.all("file_share")
-    for rid, rel in db.all("release").items():
-        if (not rel.get("package") or rel.get("pruned") or not _access(grant, rel)
+    if release_id:
+        releases = [(release_id, db.get("release", release_id, False))]
+        shares = None
+    else:
+        releases = db.all("release").items()
+        shares = db.all("file_share")
+    for rid, rel in releases:
+        if (not rel or not rel.get("package") or rel.get("pruned") or not _access(grant, rel)
                 or app and app != rel["project"]):
             continue
         for item in files(db, site, rid, rel, shares):
@@ -137,35 +151,47 @@ def _history(db, grant, app):
     if not grant.has("actions", "history"):
         return
     for oid, op, candidate, package in db.build_index(app):
-        if (not grant.sees(op) or not _access(grant, candidate)
-                or op["actor"] != grant.actor and not grant.has("audit", "others")):
+        if (not grant.sees(op) or not _access(grant, candidate, history=True)
+                or op["actor"] != grant.actor and not _audit(grant, "build_history")):
             continue
         receipt = {k: op[k] for k in ("created", "finished", "status", "code", "release_id") if k in op}
-        row = dict(receipt, operation_id=oid, application=op["project"], revision=candidate["revision"],
+        row = dict(receipt, operation_id=oid, actor=op["actor"], application=op["project"], revision=candidate["revision"],
                    commit=candidate["commit"], artifacts=[])
         if package:
             row.update(node=package["node"]["id"], host=package["node"]["host"], target=package["target"],
                        platform=package["definition"]["platform"])
-        if grant.has("audit", "logs"):
+        if _audit(grant, "build_logs"):
             row["logs"] = "\n".join(s["step"] for s in op.get("steps", []))
         yield row
 
 
+def _log_tail(text):
+    # Treat previously saved worker output the same as newly received logs.
+    # Strip terminal controls before matching names split by colour escapes.
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text[-4096:])
+    text = re.sub(r"(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)",
+                  "[redacted]", text)
+    text = re.sub(r"(?i)\b[\w+.-]+://[^\s/@]+@", "[redacted]@", text)
+    text = re.sub(r"""(?i)(authorization|cookie|password|passwd|token|secret|api[_-]?key|private[_-]?key)"""
+                  r"""["']?(?:[:=]|[ \t])[^\r\n]*""", r"\1 [redacted]", text)
+    return re.sub(r"(?i)\b(?:bearer\s+|github_pat_|gh[pousr]_|sk-)[\w./+=-]+", "[redacted]", text)
+
+
 def _details(db, site, grant, rows):
     for row in rows:
-        if grant.has("audit", "logs"):
+        if _audit(grant, "build_logs"):
             log = db.get("build_log", row["operation_id"], False)
-            if log:
-                row["logs"] = log["text"]
+            if log and log.get("text"):
+                row["logs"] = _log_tail(log["text"])
         if row.get("release_id"):
             rel = db.get("release", row["release_id"], False)
-            if rel and not rel.get("pruned") and _access(grant, rel):
+            if rel and not rel.get("pruned") and _access(grant, rel, history=True):
                 row["artifacts"] = list(files(db, site, rel["release_id"], rel))
                 if not rel.get("package"):
                     row["digests"] = rel.get("artifacts", {})
 
 
-def _choices(db, site, grant, kind, app=None, nodes=()):
+def _choices(db, site, grant, kind, app=None, nodes=(), release_id=None):
     if not grant.has("actions", "get_operation") or not grant.has("actions", "preflight"):
         return
     if kind == "package":
@@ -175,7 +201,8 @@ def _choices(db, site, grant, kind, app=None, nodes=()):
     else:
         if not grant.has("actions", "share_artifact"):
             return
-        rows = (f for f in _files(db, site, grant, app) if f["published"] == (kind == "unshare_artifact"))
+        rows = (f for f in _files(db, site, grant, app, release_id)
+                if f["published"] == (kind == "unshare_artifact"))
     for row in rows:
         key = digest([grant.actor, kind, {k:v for k,v in row.items() if k != "nodes"}, digest(site)])
         item = dict(row, intent=kind, ref="pkg-" + kind + "-" + key)
@@ -243,8 +270,8 @@ def _share(db, actor, args):
             return visible(grant, db.get("operation", plan["operation_id"]))
         item = plan["item"]
         require(plan["expires_at"] >= now(), "plan_expired")
-        require(item in _choices(db, site, grant, item["intent"], plan["project"]), "stale_plan")
         rid = item["release_id"]
+        require(item in _choices(db, site, grant, item["intent"], plan["project"], release_id=rid), "stale_plan")
         enabled = item["intent"] == "share_artifact"
         key = file_id(rid, item["name"])
         share = dict(id=new("link"), published=enabled)
@@ -270,7 +297,10 @@ def interact(db, actor, action, args):
             if exc.code == "denied":
                 raise
             return dict(state="blocked", code=exc.code, hint=HINT.get(exc.code, "请重新核对构建目标、来源与节点。"))
-    fields(args, "intent" if action == "options" else "view", "application cursor limit query area")
+    optional = "application cursor limit query area"
+    if action == "options" and args.get("intent") in SHARE:
+        optional += " release_id"
+    fields(args, "intent" if action == "options" else "view", optional)
     app = label(args["application"]) if "application" in args else None
     require(type(args.get("limit", 10)) is int and 1 <= args.get("limit", 10) <= 50
             and isinstance(args.get("cursor", ""), str) and isinstance(args.get("query", ""), str))
@@ -286,7 +316,8 @@ def interact(db, actor, action, args):
         except Refusal as error:
             extra.update(code=error.code, hint=HINT.get(error.code, "请检查构建授权。"))
     if action == "options":
-        items = _choices(db, site, grant, kind, app, nodes)
+        rid = label(args["release_id"]) if "release_id" in args else None
+        items = _choices(db, site, grant, kind, app, nodes, release_id=rid)
     elif kind == "downloads":
         items = (f for f in _files(db, site, grant, app) if f["published"])
     else:

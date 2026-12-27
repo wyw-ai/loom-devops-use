@@ -5,12 +5,16 @@ import os
 import re
 import stat
 import sys
+import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 ACTIONS = json.loads(Path(__file__).with_name("app.yaml").read_text("utf8"))["actions"]
 MAX_FRAME_BYTES = 1 << 20
+WAIT_SECONDS = 18
+OUTPUT_LOCK = threading.Lock()
 
 
 def emit(**packet):
@@ -22,8 +26,9 @@ def emit(**packet):
             error=dict(code="RESULT_TOO_LARGE", message="result exceeds the frame budget"),
         )
         body = json.dumps(packet, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
-    sys.stdout.buffer.write(body)
-    sys.stdout.buffer.flush()
+    with OUTPUT_LOCK:
+        sys.stdout.buffer.write(body)
+        sys.stdout.buffer.flush()
 
 
 class LocalOnly(urllib.request.HTTPRedirectHandler):
@@ -240,15 +245,20 @@ def read_policy(path):
     return json.loads(private_text(path, 65536), object_pairs_hook=unique)
 
 
-def invoke(config, frame):
+def invoke(config, frame, timeout=None):
     ctx = frame["context"]
     name = frame["handler"]
     config, grant = resolve(config, ctx, name)
     system = host_request(name, frame["input"])
     if system and not (config.get("host_port") and grant.get("host_grant_file")):
+        if name == "inspect" and frame["input"].get("view") == "system":
+            return dict(state="unavailable", code="host_not_connected", scope="host", next="inspect",
+                        suggested_input=dict(view="manager"),
+                        hint="仅宿主初始化和接管入口未连接。查 DevOps 自身或更新用 inspect(view=manager)。"
+                             "已有部署可继续按原预览和授权发布，其他应用用 inspect(query=应用名)。")
         if name == "inspect" and frame["input"].get("view") == "inventory":
-            return dict(state="blocked", code="host_not_connected", next="inspect",
-                        hint="宿主清单未连接。应用查重可用 inspect(query=GitHub 仓库地址或应用名)，省略 view，"
+            return dict(state="unavailable", code="host_not_connected", scope="host", next="inspect",
+                        hint="仅宿主清单未连接，不影响受管应用。用 inspect(query=GitHub 仓库地址或应用名)，省略 view，"
                              "再用 inspect(application=应用标识) 核对 update_source.repository。结果仅限已授权范围。")
         return dict(state="blocked", code="host_not_connected", next="stop",
                     hint="请设备管理员连接 DevOps 宿主并授权系统操作。未配置宿主不代表没有部署。")
@@ -279,7 +289,7 @@ def invoke(config, frame):
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}), LocalOnly)
     try:
         snapshot = name == "preview" or name == "inspect" and body["input"].get("updates") is True
-        with client.open(request, timeout=120 if snapshot else 25) as r:
+        with client.open(request, timeout=timeout or (120 if snapshot else 25)) as r:
             return distribution_result(json.load(r))
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
@@ -305,6 +315,33 @@ def invoke(config, frame):
         return dict(error=code)
 
 
+def wait_for_operation(config, frame, cancel):
+    """Bounded OI wait. Each read authenticates anew and releases its DB transaction."""
+    end = time.monotonic() + WAIT_SECONDS
+    last = None
+    delay = 1
+    while not cancel.is_set():
+        remaining = end - time.monotonic()
+        if remaining < 0.5:
+            break
+        try:
+            result = invoke(config, frame, timeout=min(5, remaining))
+        except OSError:
+            if last is None:
+                raise
+            # A rolling Manager may close a read. Keep the last confirmed receipt.
+            return dict(last, next="get_operation", hint="本次读取中断。用原操作号继续等待，不要重提。")
+        if result.get("status") not in ("queued", "running") or not result.get("operation_id"):
+            return result
+        if last is not None and last["operation_id"] != result["operation_id"]:
+            return dict(error="operation_changed")
+        last = result
+        if end - time.monotonic() < delay + 0.5 or cancel.wait(delay):
+            break
+        delay = min(3, delay + 1)
+    return last
+
+
 def main():
     stream = sys.stdin.buffer
     packet = json.loads(stream.readline(MAX_FRAME_BYTES))
@@ -317,18 +354,20 @@ def main():
         handlers=list(ACTIONS),
         result_formats=["json"],
     )
-    for line in stream:
-        frame = json.loads(line)
-        if frame["type"] == "cancel":
-            continue
+    pending = {}
+    lock = threading.Lock()
+
+    def reply(frame, cancel=None):
         cid = frame.get("call_id", "")
         try:
             if frame["type"] != "invoke" or not cid:
                 raise ValueError()
-            result = invoke(config, frame)
+            result = wait_for_operation(config, frame, cancel) if cancel else invoke(config, frame)
+            if cancel and cancel.is_set():
+                return
             if "error" not in result:
                 emit(type="result", call_id=cid, result=result)
-                continue
+                return
             code = result["error"]
         except BindingError as e:
             code = str(e)
@@ -347,7 +386,36 @@ def main():
             "host_grant_denied": "宿主拒绝了当前授权，请核对接管权限。",
             "grant_unavailable": "本机站点授权文件不可用，请设备所有者检查。",
         }.get(code, code)
-        emit(type="error", call_id=cid, error=dict(code=code.upper(), message=hint))
+        if not cancel or not cancel.is_set():
+            emit(type="error", call_id=cid, error=dict(code=code.upper(), message=hint))
+
+    def watch(frame, cancel):
+        try:
+            reply(frame, cancel)
+        finally:
+            with lock:
+                pending.pop(frame["call_id"], None)
+
+    for line in stream:
+        frame = json.loads(line)
+        cid = frame.get("call_id")
+        if frame["type"] == "cancel":
+            with lock:
+                if cid in pending:
+                    pending[cid].set()
+            continue
+        # Never queue mutations behind a long read. Beyond the bound, return an
+        # immediate snapshot, preserving one response per original OI call.
+        if frame.get("handler") == "get_operation" and cid:
+            with lock:
+                if len(pending) < 4 and cid not in pending:
+                    cancel = pending[cid] = threading.Event()
+                    threading.Thread(target=watch, args=(frame, cancel), daemon=True).start()
+                    continue
+        reply(frame)
+    with lock:
+        for event in pending.values():
+            event.set()
 
 
 if __name__ == "__main__":

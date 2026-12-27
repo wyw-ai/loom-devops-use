@@ -229,7 +229,7 @@ const builds=(()=>{
     const followTail=!previous||previous.scrollHeight-previous.scrollTop-previous.clientHeight<24;
     const offset=previous?.scrollTop;
     receipt(panel,op);
-    panel.append(pairs({'构建节点':builder(op,context),'目标平台':op.platform,'版本':op.revision,'提交':op.commit,'Release':op.release_id,
+    panel.append(pairs({'发起身份':op.actor,'构建节点':builder(op,context),'目标平台':op.platform,'版本':op.revision,'提交':op.commit,'Release':op.release_id,
       '构建时间':formatTime(op.created)}));
     if(op.artifacts?.length){
       panel.append(node('h3','','构建制品 · '+op.artifacts.length));
@@ -239,7 +239,8 @@ const builds=(()=>{
     // Build tools emit ANSI terminal controls. Keep the log plain text when
     // displayed or copied, and follow the tail unless the user scrolled up.
     const logs=op.logs?.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'');
-    const output=logs?node('pre','log-lines build-log',logs):node('p','','暂无可查看的日志。');
+    const output=logs?node('pre','log-lines build-log',logs):node('p','hint',
+      op.logs==null?'当前账号没有查看构建日志的权限。':running(op)?'正在等待构建日志…':'暂无构建日志。');
     panel.append(stepsBar(svg('terminal'),node('h3','grow','构建日志'),logs?copy(logs):null),
       output);
     if(logs)output.scrollTop=followTail?output.scrollHeight:offset;
@@ -286,7 +287,7 @@ const builds=(()=>{
     const panel=modal(building?'预览构建':sharing?'发布到下载中心':'撤销发布',application);
     panel.append(node('p','hint','正在核对来源和操作权限…'));
     try{
-      const offers=await all('options',{intent,application},'items',()=>active(panel));
+      const offers=await all('options',{intent,application,...(building?{}:{release_id:expected.release_id})},'items',()=>active(panel));
       const matches=item=>item.application===application&&Object.entries(expected).every(([k,v])=>item[k]===v);
       const selected=offers.filter(matches);
       if(selected.length!==1||!selected[0].ref)throw Error('未找到匹配的可执行方案。请刷新后检查来源、目标和权限。');
@@ -390,7 +391,8 @@ const builds=(()=>{
       const total=op.artifacts?.length||0;
       const published=op.artifacts?.filter(f=>f.published).length;
       return [itemName(op.target||'Release',version(op)||op.operation_id,node('span','mark',svg(op.target?'hammer':'box')),()=>open(op)),
-        node('div','',builder(op,context)||'—',op.platform?node('small','',op.platform):null),formatTime(op.created),state(op),
+        node('div','',builder(op,context)||'—',op.platform?node('small','',op.platform):null),
+        node('div','',formatTime(op.created),op.actor?node('small','','由 '+op.actor+' 发起'):null),state(op),
         total?node('div','',total+' 个文件',node('small','',published?published+' 个已公开':'未公开')):op.release_id?shortVersion(op.release_id):'—',
         button(total?'日志与制品':'查看日志',()=>open(op),'text','right')];
     }),['目标 / 版本','节点 / 平台','构建时间','状态','制品','操作'],'还没有构建记录。构建开始后可在这里查看进度和日志。','build-table');

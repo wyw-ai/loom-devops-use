@@ -100,8 +100,13 @@ class Packages(TestCase):
 
     def test_build_resume_publish_revoke(self):
         key = self.start()
-        self.assertEqual(self.call("get_operation", operation_id=key)["status"], "running")
+        pending = self.call("get_operation", operation_id=key)
+        self.assertEqual((pending["status"], pending["next"]), ("running", "get_operation"))
         self.complete()
+        result = self.call("get_operation", operation_id=key)
+        item, = result["artifacts"]
+        self.assertFalse(item["published"])
+        self.assertEqual(self.call("preview", ref=item["share_ref"])["release_id"], result["release_id"])
         self.assertEqual(self.commands.count("build"), 1)
         self.assertEqual(self.commands.count("read_artifact"), 2)
         row, = self.call("inspect", view="builds")["builds"]
@@ -116,6 +121,9 @@ class Packages(TestCase):
         self.assertEqual(self.call("inspect", view="downloads")["downloads"], [])
         self.assertFalse(self.call("options", intent="launch", application="demo")["items"])
         share = self.apply(self.preview("share_artifact"))
+        published, = self.call("get_operation", operation_id=key)["artifacts"]
+        self.assertEqual(published["public_url"], share["public_url"])
+        self.assertNotIn("share_ref", published)
         public = share["public_url"][1:].split("/")
         builds.download(self.db, public, None)
         self.apply(self.preview("unshare_artifact"))

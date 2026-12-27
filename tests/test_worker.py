@@ -1,6 +1,7 @@
 """The worker must not forward an unbound or ambiguous grant to the manager."""
 import io
 import json
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -20,7 +21,10 @@ class WorkerScope(unittest.TestCase):
             self.assertEqual(missing["next"], "inspect")
             self.assertIn("inspect(query=", missing["hint"])
             self.assertIn("省略 view", missing["hint"])
-            self.assertEqual(worker.invoke(config, dict(frame, input=dict(view="system")))["next"], "stop")
+            system = worker.invoke(config, dict(frame, input=dict(view="system")))
+            self.assertEqual(system["next"], "inspect")
+            self.assertEqual(system["suggested_input"], {"view":"manager"})
+            self.assertEqual(system["scope"], "host")
             path.assert_not_called()
 
     def test_require_exact_instance_identity_and_action(self):
@@ -42,7 +46,65 @@ class WorkerScope(unittest.TestCase):
             path.assert_not_called()
 
 
+class OperationWait(unittest.TestCase):
+    def test_one_call_waits_only_on_the_original_read(self):
+        pending = dict(status="queued", operation_id="op-1")
+        frame = dict(handler="get_operation", input=dict(plan_ref="p"))
+        done = dict(pending, status="succeeded")
+        event = threading.Event()
+        with patch.object(worker, "invoke", side_effect=[pending, dict(pending,status="running"), done]) as invoke, \
+                patch.object(event, "wait", return_value=False) as wait:
+            self.assertEqual(worker.wait_for_operation({},frame,event), done)
+            self.assertEqual(wait.call_count, 2)
+            self.assertTrue(all(call.args[1] is frame and call.kwargs["timeout"] <= 5
+                                for call in invoke.call_args_list))
+
+    def test_terminal_and_unconfirmed_states_return_without_polling(self):
+        for status in ("failed","unknown","not_accepted","cancelled","succeeded"):
+            with patch.object(worker, "invoke", return_value=dict(status=status,operation_id="op-1")) as invoke:
+                self.assertEqual(worker.wait_for_operation({}, {}, threading.Event())["status"], status)
+                self.assertEqual(invoke.call_count, 1)
+
+    def test_cancel_and_deadline_bound_the_wait(self):
+        event = threading.Event()
+        with patch.object(worker,"invoke",return_value=dict(status="running",operation_id="op-1")) as invoke, \
+                patch.object(worker,"WAIT_SECONDS",1):
+            self.assertEqual(worker.wait_for_operation({}, {}, event)["status"],"running")
+            event.set()
+            self.assertIsNone(worker.wait_for_operation({}, {}, event))
+            self.assertEqual(invoke.call_count,1)
+
+
 class WorkerFrames(unittest.TestCase):
+    def test_wait_does_not_block_another_call_and_cancel_stops_it(self):
+        entered, stopped = threading.Event(), threading.Event()
+        frame = dict(type="invoke", call_id="wait", handler="get_operation")
+
+        def watch(config, request, cancel):
+            entered.set()
+            if cancel.wait(2):
+                stopped.set()
+            return dict(status="running")
+
+        class Input:
+            def readline(self, limit):
+                return b'{"type":"start","protocol":1}'
+
+            def __iter__(self):
+                yield json.dumps(frame)
+                if not entered.wait(2):
+                    raise AssertionError("wait not started")
+                yield json.dumps(dict(frame, call_id="other", handler="inspect"))
+                yield json.dumps(dict(type="cancel",call_id="wait"))
+                if not stopped.wait(2):
+                    raise AssertionError("worker did not cancel wait")
+
+        with patch("sys.stdin", SimpleNamespace(buffer=Input())), patch.object(worker, "emit") as send, \
+                patch.object(worker, "wait_for_operation", side_effect=watch), \
+                patch.object(worker, "invoke", return_value=dict(ok=True)):
+            worker.main()
+        self.assertEqual([call.kwargs.get("call_id") for call in send.call_args_list], [None,"other"])
+
     def test_an_answer_above_the_frame_budget_becomes_a_typed_error(self):
         output = io.BytesIO()
         with patch("sys.stdout", SimpleNamespace(buffer=output)):

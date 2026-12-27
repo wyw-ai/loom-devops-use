@@ -75,13 +75,15 @@ TOOLS = {
         offset={"type": "integer", "minimum": 0, "description": "仅连续阅读，起始字符位置，从 0 计"},
         length={"type": "integer", "minimum": 1, "maximum": 4000, "description": "仅连续阅读，本次最多字数，按 next_offset 或 cursor 续读"}),
     "options": action(
-        "构建安装包或可下载文件用 intent=package，指定 application。默认私有，用户要求公开下载时用 share_artifact，撤销用 unshare_artifact。"
+        "构建安装包或下载文件用 intent=package。名称不确定时用 query 搜索，application 只填目录中的准确标识。"
+        "文件默认私有。用户要求发布下载时用 share_artifact，撤销用 unshare_artifact，传本次 release_id。"
         "编写部署清单或查询依赖约定用 docs(doc='guide')。"
         "整套应用或跨仓部署先 inspect(view=assembly) 看可装项和顺序。接管已有 DevOps 或初始化新系统用 area=system。发布 OIApp 或 Bundle 到 Registry 用 intent=distribute 和 application 包名，自动重组受影响的 Bundle，不安装设备。"
         "应用、发布、域名、公网节点和线路变更先用此工具。按应用或来源、服务名、域名搜候选。"
         "新 GitHub 仓库先用 inspect(query=仓库地址) 查重。仅登记选 github_register，同时首发选 connect。仓库地址传给 preview，省略 options 的 query。"
         "环境指站点内的环境，不是 Host。新部署选 launch，复用成品选 reuse，结果含各版本的使用方 used_by，无需逐个查详情。唯一匹配时以返回的 ref 调 preview，多解先确认。"
         "仅登记来源没有匹配项时停止，告知需要管理员批准。不要猜位置或 ID。", **OBJECT, **PAGING, **PACKAGE,
+        release_id=string("仅公开或撤销下载时筛选指定的构建版本"),
         query=string("应用、环境、来源、部署或域名的名称片段。要做的动作填 intent"),
         area=string("首次接管或初始化 DevOps 用 system。资源供给见 inspect(environment)。", *AREAS, "system"),
         intent=string("已有 edge-use 用 gateway_attach，追加接管 gateway_adopt，归还 gateway_release，解除关联 gateway_detach。新建公网节点 edge_add，关联环境或切换线路 line_bind（WireGuard、FRP TCP、FRP WebSocket、直连），根域名 zone_add，解析 record_set，公网路由 route_set。GitHub 仅登记 github_register，修改构建方式 app_edit，授权来源登记 register，换源 switch_source，GitHub 首发 connect，新部署 launch，更新 update，"
@@ -110,18 +112,20 @@ TOOLS = {
         changes=dict(type="object", description="仅候选注明 parameter=changes 或维护策略时填写。github_register 只需填 repository，GitHub 应用的 app_edit 沿用已登记的仓库地址。按候选选填 branch、build_provider、workflow、artifact。gateway_attach 传 resources 数组，空数组只关联。gateway_adopt 和 gateway_release 只选候选列出的资源键，gateway_detach 传空对象。edge_add 关联环境、line_bind 建立或切换线路时，transport 按候选选择，省略则沿用已有方式或站点默认。")),
     "apply": action(
         "执行已获准的部署或变更。确认用户要求执行且预览已批准，同时传原 plan_ref 和 confirm=true，只提交一次。"
-        "排队或执行中用 get_operation 查询至终态，禁止重复发布。",
+        "排队或执行中按原操作号调用 get_operation 等待至终态。等待期间不重复提交，不要求用户追问。",
         "plan_ref confirm", plan_ref=string(), confirm=dict(type="boolean", const=True)),
     "get_operation": action(
-        "查询发布进度、结果。提供 operation_id 或 plan_ref 之一。仅 succeeded 且 deployed 不为 false 才算完成，"
-        "公网还要检查 routes。", **REF),
+        "用 operation_id 或 plan_ref 之一等待操作。自动等待一段时间，仍 queued/running 时继续用原号等待，"
+        "每轮只调用一次，不写轮询循环、不重提。失败看 code。构建成功看制品，用户要求公开才继续分享本次文件；"
+        "部署成功还需确认 deployed 不为 false 和运行状态。", **REF),
     "inspect": action(
         "用 view=builds 查构建节点、目标、任务、日志与私有文件，view=downloads 查公开下载链接，均可按 application 筛选。"
-        "从零部署全家桶或多应用先传 view=assembly，可选 environment。依次对 ready 项 preview(ref)、apply、get_operation，操作成功后重新查询，直到没有可发布项。应用查重传 query=GitHub 仓库完整网址或应用名，省略 view。首次接管、升级 DevOps 自身先查 view=system。"
-        "view=inventory 仅查已连接宿主的运行对象和来源。已受管用 self_deployment 查更新。"
+        "查看或更新 DevOps 自身用 view=manager，按 self_deployment 查版本和副本。日常构建、更新不依赖宿主接入。"
+        "仅首次接管或初始化宿主查 view=system。view=inventory 仅查宿主的未接管对象和来源。"
+        "从零部署多应用先传 view=assembly，可选 environment。依次对 ready 项 preview(ref)、apply、get_operation，操作成功后重新查询。应用查重传 query=GitHub 仓库完整网址或应用名，省略 view。"
         "分发仓库和软件包用 view=distribution，可加 application 查已上架版本、候选及关联 Bundle。"
         "查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索。查单项时仅传 application、environment 或 deployment 之一，省略 view。更新前用 deployment 和 updates=true 核对真实来源与当前、候选版本。仅 available 通过 options(intent=update,deployment) 取新引用并用 candidate 作为 revision 预览。unavailable 或 diverged 时先核实。"
-        "用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。", view=string("", "network", "replicas","distribution","system","inventory","assembly","builds","downloads"), **PACKAGE, **OBJECT, query=string(), updates=dict(type="boolean"), **PAGING),
+        "用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。", view=string("", "network", "replicas","distribution","manager","system","inventory","assembly","builds","downloads"), **PACKAGE, **OBJECT, query=string(), updates=dict(type="boolean"), **PAGING),
     "history": action(
         "按应用、部署、环境三选一查看有权访问的历史操作、版本、备份或事件。分发历史用 view=distribution。宿主操作用 view=system。", view=string("","distribution","system"), **PACKAGE, **OBJECT,
         kind=string("", "operation", "release", "backup", "incident"), ref=string(), **PAGING),
