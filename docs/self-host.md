@@ -25,6 +25,8 @@ docker compose -p loom-ops exec -T devops cat /state/console.token > "$HOME/.loo
 
 ### GitHub App 运行依赖
 
+集群增加 Python 依赖时，先把安装了完整锁定依赖的固定宿主逐台上线，核验原管理器和回滚包均可启动，再发布新版管理器。宿主允许已批准版本的管理器只依赖宿主依赖清单中的一部分，每项名称、选项与版本必须完全一致。遇到新增或不同版本的依赖仍会返回 `host_upgrade_required`。导入器不会根据候选包安装依赖。
+
 源码、`manager.zip` 和离线宿主包都带有 [wyw-ai/loom-oi-apps](https://github.com/wyw-ai/loom-oi-apps) 的 `apps/github-use` 运行代码。无需为 GitHub App 另取源码或增装 Python 依赖。单机与集群镜像会在构建时补装缺失的 `openssl` 命令。离线构建请在基础镜像中预装该命令。原生部署或仅更新管理器时，请在各管理器运行环境用 `openssl version` 检查，并确认入口允许 [GitHub 回调](update-sources.md#github-use)。管理器更新不会改写固定宿主或外部反向代理。
 
 维护者可在仓库根目录执行 `python -B ci/vendor_github_use.py ../loom-oi-apps --check`，按 `vendor/github_use/ORIGIN.json` 的提交核对快照。升级时先核准上游提交和许可，改用 `--commit <完整提交号>` 导出固定清单，复核差异并运行 `python -B -m unittest discover -s tests -p "test_server_build*.py"`。当前上游未附独立许可证，来源记录中的 `NOASSERTION` 表示未声明许可。

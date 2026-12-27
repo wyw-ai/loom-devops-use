@@ -15,6 +15,27 @@ from sdk.contract import Refusal
 
 
 class Delivery(unittest.TestCase):
+    def test_host_accepts_older_dependency_subset_but_no_new_or_changed_pin(self):
+        from io import BytesIO
+        from host.main import validate_archive
+
+        def archive(requirements):
+            output = BytesIO()
+            with ZipFile(output, "w") as z:
+                for path in ("web/server.py", "web/index.html", "manager/state.py",
+                             "manager/api.py", "executor/jobs.py", "executor/remote.py", "sdk/contract.py"):
+                    z.writestr(path, b"")
+                z.writestr("requirements.txt", requirements)
+            return output.getvalue()
+
+        pins = (Path(__file__).resolve().parents[1] / "requirements.txt").read_bytes().splitlines()
+        self.assertGreater(len(pins), 1)
+        validate_archive(archive(b"\r\n".join(pins)))
+        validate_archive(archive(pins[0] + b"\n"))
+        for invalid in (b"", b"\n", b"unlisted==1", pins[0] + b".1", pins[0] + b"\n" + pins[0]):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(Refusal, "host_upgrade_required"):
+                validate_archive(archive(invalid))
+
     def test_install_without_checkout(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp)

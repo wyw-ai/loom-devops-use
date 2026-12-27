@@ -67,8 +67,12 @@ def validate_archive(data):
             names.add(name)
             body = package.read(info)
             if name == "requirements.txt":
-                require(body.replace(b"\r\n", b"\n") == (BASE / name).read_bytes().replace(b"\r\n", b"\n"),
-                        "host_upgrade_required")
+                # During a rolling host upgrade the active and rollback packages
+                # can both require fewer pins. Never install from a candidate.
+                installed = (BASE / name).read_bytes().splitlines()
+                requested = body.splitlines()
+                require(requested and all(line and line in installed for line in requested)
+                        and len(set(requested)) == len(requested), "host_upgrade_required")
         if os.getenv("LOOM_CLUSTER_NODES"):
             require("executor/remote.py" in names, "invalid_package")
         require({"web/server.py", "web/index.html", "manager/state.py", "manager/api.py",
