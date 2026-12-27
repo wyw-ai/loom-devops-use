@@ -19,7 +19,7 @@ from sdk.contract import check, digest, fields, label, new, require
 
 ACTIONS = ("preview_github", "publish_github", "configure_environment")
 BUILD_FIELDS = ("build_provider", "branch", "workflow", "artifact")
-BUILD_HINT = ("登记前用 inspect(query=仓库地址) 查重，省略 view。公开源码可直接读取。"
+BUILD_HINT = ("登记前用 inspect(query=仓库地址) 查重，省略 view。公开源码可直接读取。同仓可登记多个应用，首轮省略 application 和 port。多解时从 candidates 选择 application。"
               "私仓按完整 HTTPS 地址自动匹配个人或组织授权，无需选择账号。未覆盖时在「设置 → GitHub App 绑定」核对。"
               "branch 默认 HEAD。build_provider 默认 devops，选择 github_actions 时须填写 workflow"
               "（如 build.yml）和 artifact（精确产物名）。只读取对应提交的成功构建。")
@@ -46,10 +46,34 @@ def _settings(changes, current=None):
     return selected
 
 
-def _pin(db, source, version):
+def _placement(discovery=None):
+    """Stable identity of a running GitHub slot, independent of the current ref."""
+    discovery = discovery or {}
+    return {
+        "unit": discovery.get("unit") or "web",
+        "units": sorted(discovery.get("units", ["web"])),
+        "services": sorted(discovery.get("services", [])),
+        "endpoints": sorted(discovery.get("endpoints", ["web"])),
+        "protocol": discovery.get("protocol", "http"),
+    }
+
+
+def _pin(db, source, version, *, slots=None):
     """Keep the original evidence and cache path for every published revision."""
     revision = version["revision"]
     row = dict(path=str(db.path / "github" / version["digest"]), digest=version["digest"])
+    discovery = version.get("discovery")
+    if discovery:
+        require(discovery["application"] == source["project"]
+                and discovery["manifest"] == version["manifest"], "source_changed")
+        row["discovery"] = discovery
+    # A refresh, provider switch or direct publish can all move the source ref.
+    # Never let any of them silently change the placement of an active release.
+    if slots is None:
+        slots = _catalog(db)["slots"]
+    placement = _placement(discovery)
+    require(all((s.get("placement") or _placement()) == placement for s in slots.values()
+                if s["project"] == source["project"]), "topology_change_requires_handoff")
     previous = source["revisions"].get(revision)
     if previous:
         require(all(previous.get(k) == v for k, v in row.items()), "source_changed")
@@ -160,9 +184,11 @@ def materialize(site, data):
         conf = dict(provider="docker", members=members, network=node["network"],
                     container_port=data["projects"][project]["port"], wait=30,
                     internal=True, restricted=True)
-        env["slots"][name] = dict(project=project, units=dict(web=conf), max_replicas=capacity)
+        placement = allocation.get("placement") or _placement()
+        env["slots"][name] = dict(project=project, units={placement["unit"]: conf},
+                                  max_replicas=capacity)
         env["ingress"]["projects"][project] = dict(
-            domains=allocation["domains"], endpoints=["web"], default_access="public",
+            domains=allocation["domains"], endpoints=placement["endpoints"], default_access="public",
             groups=dict(default=names, **{key: [key] for key in names}))
         for grant in operators:
             if _enabled(grant, base):
@@ -311,7 +337,7 @@ def _enroll(db, site, data, actor, host, key, version, *, registration=False):
         if previous and previous["kind"] != entry["kind"]:
             require(all(_compatible(site, entry, slot["host"]) for slot in data["slots"].values()
                         if slot["project"] == project), "incompatible_github_pool")
-        _pin(db, entry, version)
+        _pin(db, entry, version, slots=data["slots"])
         data["projects"][project] = entry
     return record
 
@@ -321,11 +347,17 @@ def _allocate(db, site, data, actor, key, version):
     host, pool = _authorize(site, data, actor, key)
     project, env, domain_name = key["project"], key["environment"], key.get("domain")
     record = _enroll(db, site, data, actor, host, key, version)
+    pinned = data["projects"][project]["revisions"][version["revision"]]
+    discovery = pinned.get("discovery", {})
+    require(not discovery.get("missing"), "deployment_inputs_required", missing=discovery.get("missing", []))
     name = "git-" + project
     ref = deployment_ref(env, name)
     slots = data["slots"]
     allocation = slots.get(ref)
-    if not allocation:
+    if allocation:
+        require((allocation.get("placement") or _placement()) == _placement(discovery),
+                "topology_change_requires_handoff")
+    else:
         used = {v["index"] for v in slots.values() if v["host"] == host}
         capacity = data["environments"].get(env, {}).get("capacity", len(pool["slots"]))
         require(sum(v["environment"] == env for v in slots.values()) < capacity, "pool_full")
@@ -342,7 +374,7 @@ def _allocate(db, site, data, actor, key, version):
             require(row["network"] != location["network"], "replica_slot_changed")
         allocation = slots[ref] = dict(
             environment=env, deployment=ref, name=name, project=project, host=host,
-            index=index, location=digest(location), domains=[])
+            index=index, location=digest(location), domains=[], placement=_placement(discovery))
     if domain_name:
         require(not any(
             domain_name in rule.get("domains", ())
@@ -387,7 +419,7 @@ def _expire(db, root, data):
 
 
 @contextmanager
-def _snapshot(db, actor, target, port, pool, policy_hash):
+def _snapshot(db, actor, target, port, pool, policy_hash, *, implicit=False):
     from providers import github, github_managed
 
     if port is not None:
@@ -403,9 +435,12 @@ def _snapshot(db, actor, target, port, pool, policy_hash):
                               scope=github_managed.read_scope(db, db.base_site(), actor),
                               provenance=provenance, **options)
         version = github.prepare(root, target["project"], port=port,
+                                 implicit=implicit,
                                  repository=target["repository"], provenance=provenance,
                                  static_image=pool["static_image"],
                                  allow_dockerfile=pool.get("allow_dockerfile", False))
+        if version.get("discovery"):
+            target["project"] = _id(version["discovery"]["application"])
         origin = dict(kind="github", repository=target["repository"], commit=commit,
                       verified=True, ref="默认分支" if options["branch"] == "HEAD" else options["branch"],
                       **options, **{k: provenance[k] for k in
@@ -484,8 +519,13 @@ def preview_registration(db, actor, changes, *, edit=None):
             target = dict(repository=repo, project=app, **_settings(changes))
         expected = digest(previous)
         policy_hash = digest(base)
-    with _snapshot(db, actor, target, port, base["github"][host], policy_hash) as parts:
+    with _snapshot(db, actor, target, port, base["github"][host], policy_hash,
+                   implicit=not edit and "application" not in changes) as parts:
         site, data, version = parts
+        if app != target["project"]:
+            app = target["project"]
+            require(app not in data["projects"], "project_conflict")
+            expected = digest(None)
         version["expected_source"] = expected
         record = _registration(db, site, data, actor, target, version)
         ref, expires = new("reg"), now() + 300000
@@ -495,7 +535,7 @@ def preview_registration(db, actor, changes, *, edit=None):
                     state="ready", approval="approved", next="apply", intent="app_edit" if edit else "github_register",
                     application=app, source=record["source"], repository=repo, kind=version["kind"],
                     commit=version["commit"], revision=version["revision"], candidate_origin=version["origin"],
-                    port=version["port"], deployed=False, **settings(target))
+                    port=version["port"], deployed=False, discovery=version.get("discovery"), **settings(target))
 
 
 def register(db, actor, args):
@@ -542,6 +582,7 @@ def _preview(db, site, data, actor, target, version, policy_hash):
                 commit=version["commit"], revision=version["revision"], candidate_origin=version["origin"],
                 kind=version["kind"], port=version["port"],
                 updating=updating, entry_routes=plan["effect"].get("entry_routes", []),
+                assembly=plan["effect"].get("assembly", []), discovery=version.get("discovery"),
                 added_lines=plan["effect"].get("added_lines", []))
 
 
@@ -593,7 +634,7 @@ def preview(db, actor, args, *, expected_revision=None):
             target.update(repository=source["repository"], **settings(origin if "release_id" in target else source))
             version = dict(kind=source["kind"], port=source["port"], manifest=record["manifest"],
                            digest=row["digest"], commit=origin["commit"], revision=revision,
-                           origin=origin, expected_source=expected)
+                           origin=origin, expected_source=expected, discovery=row.get("discovery"))
             return _preview(db, base, data, actor, target, version, policy_hash)
         if source:
             require(_enabled(Grant(base, actor), source["host"]), "denied")
@@ -602,8 +643,11 @@ def preview(db, actor, args, *, expected_revision=None):
         require(not source or settings(source) == options, "github_edit_required")
         target.update(options)
         port = args.get("port", source["port"] if source else None)
-    with _snapshot(db, actor, target, port, pool, policy_hash) as parts:
+    with _snapshot(db, actor, target, port, pool, policy_hash, implicit="project" not in args) as parts:
         site, data, version = parts
+        if target["project"] != app:
+            require(target["project"] not in data["projects"], "project_conflict")
+            expected = digest(None)
         version["expected_source"] = expected
         return _preview(db, site, data, actor, target, version, policy_hash)
 

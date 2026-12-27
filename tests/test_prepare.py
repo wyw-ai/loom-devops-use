@@ -93,6 +93,8 @@ class PrepareHost(unittest.TestCase):
         self.assertEqual(cli("--apply",observed["fingerprint"])["state"], "prepared")
         app = read(self.out / "oiapp.json")
         self.assertEqual(app["allowed_callers"][0]["actions"],["inspect","history"])
+        with self.assertRaises(ValueError):
+            resolve(app, {"instance_ref": self.ref, "access_identity": self.access["identity"]}, "docs")
         self.assertNotIn(self.token,compact(app))
         with ThreadingHTTPServer(("127.0.0.1",app["host_port"]), lifecycle.Handler) as http:
             http.journal = lifecycle.Journal(self.out / "policy.json")
@@ -152,7 +154,7 @@ class PrepareHost(unittest.TestCase):
                        connected=True, created=False, ready=False, registered=False, published=False,
                        next="review_install_plan")
         save(pub, receipt)
-        access = dict(publication_file=str(pub), actions=["inspect"])
+        access = dict(publication_file=str(pub), actions=["inspect", "docs"])
         save(self.path, dict(self.request, access=access))
         preview = prepare.execute(self.path)
         self.assertEqual(preview["host_actions"], ["inspect"])
@@ -164,6 +166,7 @@ class PrepareHost(unittest.TestCase):
         app = read(self.out / "oiapp.json")
         ctx = dict(ois_instance_id=receipt["instance_id"], access_identity=who, instance_ref=ref)
         config, row = resolve(app, ctx, "inspect")
+        self.assertEqual(resolve(app, ctx, "docs"), (config, row))
         self.assertEqual(config["host_port"], self.request["host_port"])
         self.assertEqual(row["host_grant_file"], str(self.out / "host.token"))
         self.assertEqual(row["grant_file"], str(self.grant))

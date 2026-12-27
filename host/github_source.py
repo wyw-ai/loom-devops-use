@@ -47,7 +47,7 @@ def manager_zip(root):
             info.create_system = 3
             info.external_attr = 0o100644 << 16
             data = path.read_bytes()
-            if path.suffix in (".py", ".txt", ".json", ".yaml", ".html", ".css", ".js", ".svg"):
+            if path.suffix in (".py", ".txt", ".json", ".yaml", ".html", ".css", ".js", ".svg", ".md"):
                 data = data.replace(b"\r\n", b"\n")
             if path.suffix == ".py":
                 compile(data, name, "exec")

@@ -82,6 +82,8 @@ def accept(db, site, grant, action, args, request):
             require(
                 False, "outcome_unknown" if prior["status"] == "unknown" else "busy"
             )
+    from manager.sharing import reserve
+    reserve(db, plan)
     key = new("op")
     plan.update(operation_id=key, site_hash=digest(site))
     op = dict(
@@ -631,7 +633,7 @@ def compose_services(db, deployment):
 
 def call(db, actor, action, args, request=None):
     if isinstance(action, str) and (action.startswith("interaction.") or action in
-                                    {"options", "preview", "apply", "inspect"}):
+                                    {"options", "preview", "apply", "inspect", "docs"}):
         from manager.interaction import interact
         return interact(db, actor, action.removeprefix("interaction."), args, request)
     check(action, args)

@@ -1,4 +1,4 @@
-"""Distribution goes through the same eight actions, never through a deployment."""
+"""Distribution uses the shared action contract independently of deployment."""
 import unittest
 from unittest.mock import patch
 from manager.interaction import interact

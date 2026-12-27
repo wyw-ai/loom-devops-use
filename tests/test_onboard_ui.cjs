@@ -67,6 +67,17 @@ async function mockSite(page,scenario) {
       return reply({items:[{ref:'register-github'}]});
     if (action === 'interaction.options' && input.intent === 'app_edit')
       return reply({items:[{ref:'edit-github',application:repo.project,repository:repo.repository,...settings}]});
+    if (action === 'interaction.inspect' && input.view === 'assembly')
+      return reply({suites:[{environment:'west',title:'图像处理',ready:1,running:1,items:[
+        {application:'store',state:'running'},{application:'images',state:'ready',assembly:[{share:'media.assets/originals'}]},
+        {application:'transcoder',state:'waiting',requires:['images']}]}]});
+    if (action === 'interaction.preview' && scenario==='multi'){
+      const candidates=['upload','render'].map(application=>({application,manifest:'deploy/'+application+'/deployment.yaml',
+        units:['api'],dependencies:['bucket'],services:[application],shares:['media.assets/originals'],missing:[],ports:[8111]}));
+      if(!input.changes.application)return reply({state:'blocked',code:'application_selection_required',candidates});
+      return reply({...repo,...input.changes,state:'ready',approval:'approved',plan_ref:'render-only',
+        discovery:candidates.find(x=>x.application===input.changes.application)});
+    }
     if (action === 'interaction.preview') return reply({...repo,...input.changes,plan_ref:'approved-register',
       ...(input.changes.build_provider==='github_actions'?
         {candidate_origin:{kind:'github',...input.changes,commit:repo.commit,private:true,run_id:'42'}}:{}),
@@ -144,6 +155,25 @@ async function run(page, scenario) {
   await page.goto(origin);
   await login('manager');
   assert.equal(inputs('discover')[0].include_choices, true);
+  if(scenario==='multi'){
+    await el('create').click();
+    await el('taskBody').getByText('组合部署',{exact:true}).click();
+    await el('taskBody').getByText('等待 images').waitFor();
+    assert.match(await el('taskBody').innerText(),/media.assets\/originals/);
+    await close('picker');
+    await el('create').click();
+    await el('taskBody').getByText('GitHub 仓库',{exact:true}).click();
+    await field('repository').fill(repo.repository);
+    assert.ok(await field('port').isHidden());
+    await el('preview').click();
+    await el('planView').getByText('render',{exact:true}).click();
+    await page.locator('#confirm:enabled').waitFor();
+    assert.match(await el('planView').innerText(),/media.assets\/originals/);
+    assert.equal(inputs('interaction.preview').at(-1).changes.application,'render');
+    assert.equal(inputs('interaction.apply').length,0);
+    assert.deepEqual(errors,[]);
+    return;
+  }
   if (scenario === 'register' || scenario === 'github') {
     await el('create').click();
     const remote=el('taskBody').getByRole('button',{name:/跨设备工作区发布/});

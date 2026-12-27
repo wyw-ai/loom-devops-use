@@ -24,7 +24,7 @@ def _offers(db, env, members, environment):
 
 
 def _config(offer):
-    return {k: v for k, v in offer.items() if k not in ("capacity", "capabilities")}
+    return {k: v for k, v in offer.items() if k not in ("capacity", "capabilities", "outputs")}
 
 
 def _health(d):
@@ -65,6 +65,7 @@ def _identity(db, ref, consumer, dependency):
 
 
 def resolve(db, env, members, grant, dep, spec, overrides):
+    from manager import sharing
     environment, consumer = dep["environment"], dep["deployment"]
     doc = spec["document"]
     deps = doc.get("dependencies", {})
@@ -72,19 +73,31 @@ def resolve(db, env, members, grant, dep, spec, overrides):
     opts = {k: {f: b[f] for f in ("mode", "ref") if f in b}
             for k, b in dep["bindings"].items() if k in deps}
     opts.update(overrides)
+    requests = sharing.preferences(db, env, dep, deps, opts)
     direct = {k: v for k, v in deps.items() if not v.get("allocate")}
     peers = {k: d for k, d in members.items() if d["environment"] == environment
              and k != consumer and d["state"] == "running" and grant.sees(d)}
     def visible(k):
         return k in peers or grant.has("resources", k)
+    external = {}
+    for key, resource in env.get("resources", {}).items():
+        owner = resource.get("deployment")
+        if owner is not None:
+            if owner not in peers or peers[owner].get("taken_over"):
+                continue
+            resource = dict(resource, health=_health(peers[owner]))
+        external[key] = resource
     selected, totals = bindings(dict(spec, document=dict(doc, dependencies=direct)),
                                 {k: b for k, b in opts.items() if k in direct},
-                                env, peers, visible, auto=True)
+                                dict(env, resources=external), peers, visible, auto=True)
     for key, item in selected.items():
         if item.get("ref") and deps[key]["kind"] != "deployment":
             require(grant.has("resources", item["ref"]), "binding_denied")
+            owner = external.get(item["ref"], {}).get("deployment")
+            if owner:
+                item["provider"] = owner
     if len(direct) == len(deps):
-        return selected, totals
+        return sharing.verify(db, env, members, grant, selected, requests), totals
     require("shared" in env.get("modes", []) and grant.has("modes", "shared"), "mode_denied")
     offers = list(_offers(db, env, members, environment))
     records = db.all("allocation")
@@ -148,10 +161,17 @@ def resolve(db, env, members, grant, dep, spec, overrides):
             require(key not in dep["bindings"], "binding_change_requires_handoff")
             occupied[item["ref"]] += 1
         selected[key] = dict(mode="shared", ref=item["ref"], provider=item["provider"], allocation=aid)
-    return selected, totals
+    return sharing.verify(db, env, members, grant, selected, requests), totals
 
 
 def check_existing(db, env, members, grant, dep, *, releasing=False):
+    if not releasing and any("share" in b for b in dep["bindings"].values()):
+        # A restart or scale-out uses the same provider, contract and output
+        # identity as the accepted release. Never bind again by display name.
+        spec = db.get("release", dep["release_id"])["spec"]
+        selected, _ = resolve(db, env, members, grant, dep, spec, {})
+        require(selected == dep["bindings"], "binding_change_requires_handoff")
+        require(all(grant.has("modes", b["mode"]) for b in selected.values()), "binding_denied")
     managed = {k: b for k, b in dep["bindings"].items() if "allocation" in b}
     if not managed:
         return

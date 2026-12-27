@@ -1,5 +1,7 @@
 # 在本机运行 Loom DevOps
 
+为应用编写或修改 `deployment.yaml`、Compose、Dockerfile 或共享依赖时，先看仓库和运行位置说明。目标实例的只读 `docs(doc="guide")` 一次返回常用开发与发布约定。浏览目录用 `docs()`，离线可用 `python start.py call docs`。已有足够依据就继续，有具体缺项再按目录传 `doc` 与 `section` 读整节或按 `query` 搜索。查实际环境用 `inspect`，仅编写文件时不提交部署。
+
 用户要求双副本、管理器故障接管或跨进程发布时，先读[双副本启动与接管](docs/self-host.md#cluster)。新站点使用 `docker compose -f compose.cluster.yaml -p loom-cluster up -d --build --wait`。已有站点先核对配置与项目名。例行更新通过站点发布自身，断开后查原操作。不要把故障演练用于正式站点。
 
 用户要求单机常驻部署且目标已提供 Docker Compose 时，先阅读 [Compose 首次安装与自更新](docs/self-host.md)。首次执行 `docker compose up -d --build --wait`。更新管理器用已批准的发布包走 DevOps 自身的更新流程。不要在普通更新时重建正在接流量的入口。
@@ -8,7 +10,7 @@
 
 - 只检查现状可运行 `python start.py doctor` 和 `python start.py status`。读 stdout 的 JSON。只有 `status=ready` 才报告已就绪，使用返回的 `url` 打开管理台。失败时按 `code` 和 `hint` 排查，保留原站点。
 - 用户要求验证首次发布时执行 `python start.py demo`，会自动启动站点并发布仓库自带的 hello。以 `example.status=verified` 和 `example.url` 为准。重复执行复用正在运行的版本。
-- 用 `python start.py schema` 查看八个 Action，`python start.py schema options` 看参数，`python start.py call inspect` 看现场。JSON 可通过 `python start.py call options -` 从标准输入传入。变更前根据候选预览和确认，提交后按操作号跟进。
+- 用 `python start.py schema` 查看 Action，`python start.py schema options` 看参数，`python start.py call inspect` 看现场。JSON 可通过 `python start.py call options -` 从标准输入传入。变更前根据候选预览和确认，提交后按操作号跟进。
 - `login_file` 供本机用户登录，`oi.grant_file` 供受信 OIC 配置。CLI 自动使用授权，不在聊天或日志中输出文件内容。用户仅要求本机启动时，无需配置 RA、OIS、公网或生产库。
 - `python start.py down` 停止这个站点并保留数据。离线、空站点及接入真实应用见 [运行说明](docs/running.md#local-start)。
 

@@ -215,7 +215,7 @@ def interpreter(home, offline):
     for cmd in ([sys.executable, "-I", "-B", "-m", "venv", folder],
                 [exe, "-I", "-B", "-m", "pip", "install", "--no-input", "--no-compile",
                  "--only-binary=:all:", *flags, "-r", ROOT / "requirements.txt"],
-                [exe, "-I", "-B", "-c", "import psycopg"]):
+                [exe, "-I", "-B", "-c", "import psycopg, yaml"]):
         proc = subprocess.run(cmd, cwd=home, env=env, capture_output=True, timeout=240)
         require(proc.returncode == 0, "python_install_failed")
     save(marker, "ok\n")
@@ -435,6 +435,7 @@ def main():
   python start.py doctor           检查环境和站点是否初始化
   python start.py status           查看启动进度或就绪状态
   python start.py schema options   查询某个 Action 的输入契约
+  python start.py call docs        查部署开发约定，站点未启动时读本地包
   python start.py call inspect     读取当前站点目录
   python start.py down             停止并保留数据
 首次运行可能需要下载依赖。标准输出为 JSON，凭据只返回本机文件路径。""")
@@ -482,6 +483,10 @@ def main():
             return current
     run = running(home)
     if not run:
+        if args.command == "call" and args.action == "docs":
+            from sdk.documentation import lookup
+            return dict(lookup(loads(sys.stdin.read() if args.input == "-" else args.input)),
+                        source="local_package")
         require(args.command != "call", "site_not_running")
         return dict(status="stopped", home=str(home))
     if args.command == "call":

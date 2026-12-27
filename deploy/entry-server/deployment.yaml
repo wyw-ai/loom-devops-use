@@ -1,0 +1,9 @@
+version: 2
+project: entry-server
+units:
+  entry:
+    dockerfile: {file: services/entry/image/Dockerfile, context: services/entry/image}
+inputs: [manager_socket]
+endpoints:
+  web: {unit: entry, protocol: tcp, port: 8080, default: true}
+maintenance: {on_failure: rollback}

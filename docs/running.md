@@ -20,7 +20,7 @@
 | 启动 | `python start.py` 只准备本机环境与获准的 hello 来源。默认优先监听 127.0.0.1 的 8850 端口，繁忙则自动选端口。显式 `--port N` 被占用会拒绝，`--port 0` 自动分配。 |
 | 验证真实发布 | `python start.py demo` 选择 hello，预览并确认首次发布，经执行器构建和切换制品，再核对部署状态与独立 HTTP 响应。已运行则复用，不重置到初版。 |
 | 查现场 | `python start.py status` 读取实际地址和就绪状态。运行中重复启动不重建站点。停止后再次启动时端口可能变化。 |
-| 查看契约 | `python start.py schema` 列出八个 Action 的用途。追加动作名可获取输入结构，例如 `python start.py schema options`。 |
+| 查看契约 | `python start.py schema` 列出业务操作及只读 `docs` 的用途。追加动作名可获取输入结构，例如 `python start.py schema options`。 |
 | 执行动作 | `python start.py call inspect` 查看目录。用 `python start.py call options '{"intent":"launch"}'` 选择候选。含复杂字符时以 `-` 代替最后一个参数，通过标准输入传 JSON。 |
 | 停止 | `python start.py down` 等待本机执行器退出，关闭示例和托管库。保留站点、凭据、发布记录、数据与下载缓存。 |
 
@@ -178,7 +178,7 @@ OIApp 单元另带 `host`/`channel`，用于区分同一包名在不同 OIC 上�
 
 已发布实例从[本机绑定入口](host-management.md#binding)接入。使用本机授权文件和 OIC 回执，默认只开放 `inspect`。先从原消费连接读到预期应用、部署和版本，再判断发布条件。部署自更新另见[宿主准备与交接](host-management.md#prepare)。
 
-[八个任务入口](spec/reference/actions.md)替换原 OI 动作集。升级时同步更换管理器、OIApp、OIS 的实例授权和 OIC 上的调用者白名单。外层动作名和站点内部权限分开维护，见[实例授权](spec/architecture/deployment.md#services)。例如允许查候选至少需要 OI 的 `options` 和站点的 `discover/status/preflight`。仅有读取和预检权时不能执行。通过 OI 只读查询使用 `inspect` 与 `history`，仍按站点授权范围返回。
+[业务操作与开发文档](spec/reference/actions.md)替换原 OI 动作集。升级时同步更换管理器、OIApp、OIS 的实例授权和 OIC 上的调用者白名单。外层动作名和站点内部权限分开维护，见[实例授权](spec/architecture/deployment.md#services)。例如允许查候选至少需要 OI 的 `options` 和站点的 `discover/status/preflight`。仅有读取和预检权时不能执行。查询开发约定时，OIS 和 OIC 调用者需要显式允许 `docs`，Manager 需要 `discover`。已有授权不自动扩大。通过 OI 只读查询使用 `inspect` 与 `history`，仍按站点授权范围返回。
 
 旧隔离记录只有标签时，不能确定制品身份。维护器返回 `invalid_quarantine`，暂停该部署的自动处理。管理员需在切换前核对故障版本并按来源、修订、摘要、清单与制品版本记录重建隔离项。
 

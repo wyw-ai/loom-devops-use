@@ -1,0 +1,9 @@
+version: 2
+project: postgres
+units:
+  database:
+    compose: {file: compose.yaml, service: db}
+provides:
+  database: {unit: database, capabilities: [postgres]}
+inputs: [database_volume, bootstrap_identity]
+maintenance: {on_failure: rollback}

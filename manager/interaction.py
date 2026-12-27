@@ -25,6 +25,15 @@ PERSONAL_LOGIN = ("请本人在已绑定的 RA 或管理台连接个人 GitHub�
                   "请站点管理员为当前身份启用个人授权。勿向 Agent 提供令牌或设备码。")
 APP_APPROVAL = "组织仓库可能需要组织所有者批准。勿向 Agent 提供令牌或设备码。"
 HINT = {
+    "github_port_required": "无法确定唯一的监听端口，请确认后补充 port。",
+    "application_selection_required": "仓库包含多个应用。请按 candidates 选择 application 后重新预览，github_register 填 changes.application，connect 填 application。不要同时发布无关应用。",
+    "invalid_application_manifest": "请检查仓库中的清单路径、格式和服务归属。显式声明有误时不能改用自动推断。可用 docs(query='invalid_application_manifest') 查约定。",
+    "deployment_inputs_required": "需要补齐运行配置或经授权的执行位置。请按 missing 核对，勿猜端口、路径或凭据。可用 docs(query='deployment_inputs_required') 查约定。",
+    "unknown_share": "环境未配置该共享约定，请核对约定名和角色。",
+    "share_outputs_required": "提供方缺少共享约定要求的输出，不能仅凭连接地址复用。",
+    "shared_role_required": "共享组合尚未就绪，请先补齐同组提供方。",
+    "incompatible_share": "依赖的能力或分配方式与共享约定不一致。",
+    "shared_binding_conflict": "共享目标或输出与已有绑定不一致。请核对受影响的应用，另行安排迁移。",
     "github_build_pending": "已接收，后台构建中。请稍后再次检查更新，当前运行版本未变更。",
     "github_login_required": PERSONAL_LOGIN,
     "github_login_expired": PERSONAL_LOGIN,
@@ -255,6 +264,11 @@ def interact(db, actor, action, args, request=None):
     require(action in TOOLS, "unknown_action")
     schema = TOOLS[action]["input_schema"]
     fields(args, " ".join(schema["required"]), " ".join(schema["properties"]))
+    if action == "docs":
+        with db.atomic():
+            Grant(db.site(), actor).check("discover", {})
+        from sdk.documentation import lookup
+        return lookup(args)
     from manager import distribution, gateways
     if distribution.handles(action, args):
         return distribution.interact(db, actor, action, args)
@@ -273,6 +287,9 @@ def interact(db, actor, action, args, request=None):
         with db.atomic():
             site = db.site()
             grant = Grant(site, actor)
+            if args["view"] == "assembly":
+                from manager import assembly
+                return assembly.inspect(db, site, grant, args)
             if args["view"] == "replicas":
                 fields(args, "view deployment")
                 return units.inventory(db, site, grant, args["deployment"])
@@ -301,7 +318,7 @@ def interact(db, actor, action, args, request=None):
                 raise
             return dict(state="blocked", code=error.code, hint=HINT.get(error.code,
                         "按 options 的 required、optional 和 hint 填写 changes，核对站点权限及约束。"),
-                        **{k:v for k,v in error.details.items() if k in ("missing","extra")})
+                        **{k:v for k,v in error.details.items() if k in ("missing","extra","candidates")})
     if action == "preview" and (label(args["ref"]).startswith("connect-") or
                                 args["ref"].split("-")[-1].startswith("git")):
         if args["ref"].startswith("connect-"):
@@ -322,7 +339,8 @@ def interact(db, actor, action, args, request=None):
         except Refusal as error:
             if error.code not in HINT:
                 raise
-            return dict(state="blocked", code=error.code, hint=HINT[error.code])
+            return dict(state="blocked", code=error.code, hint=HINT[error.code],
+                        **{k:v for k,v in error.details.items() if k in ("missing","candidates","share","dependency")})
         if "plan_ref" in result and result.get("state", "ready") == "ready":
             result.setdefault("state", "ready")
             result.setdefault("approval", "approved")

@@ -26,7 +26,14 @@ class Delivery(unittest.TestCase):
             )
             with ZipFile(base / "out" / "manager.zip") as z:
                 self.assertNotIn("site.json", z.namelist())
+                from sdk.documentation import DOCUMENTS
+                self.assertIn("sdk/documentation.py", z.namelist())
+                for _, path in DOCUMENTS.values():
+                    self.assertIn(path, z.namelist())
                 self.assertIn("manager/import_sqlite.py", z.namelist())
+                self.assertTrue({"manager/assembly.py", "manager/sharing.py", "catalog/loom.yaml",
+                                "sdk/applications.py", "sdk/discovery.py",
+                                "sdk/discovery_compose.py"} <= set(z.namelist()))
                 self.assertIn(b"psycopg[binary]==", z.read("requirements.txt"))
                 z.extractall(base / "package")
             subprocess.run(

@@ -28,7 +28,7 @@ def available():
 
 
 def exercise(home, tmp):
-    """Check the same eight agent actions, plus separately authorized enrollment."""
+    """Check agent actions and separately authorized enrollment."""
     run = read(home / "running.json")
     def action(verb, **args):
         return call(home, run, verb, args)

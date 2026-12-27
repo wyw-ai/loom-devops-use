@@ -1,6 +1,6 @@
 # Loom DevOps 目标规范
 
-本规范定义开发目标与验收依据。Action 表和 v1 部署声明是目标契约。管理器和 OIApp 的已实现范围、限制与验收入口见[运行说明](../running.md)。示例中的资源标识和容量只用于说明。
+本规范定义开发目标与验收依据。业务 Action、开发文档查询和[应用部署约定](../application-deployment.md)共同约束应用接入、发布和维护。管理器和 OIApp 的已实现范围、限制与验收入口见[运行说明](../running.md)。示例中的资源标识和容量只用于说明。
 
 | 要解决的问题 | 阅读位置 |
 | --- | --- |
@@ -13,13 +13,13 @@
 | 怎样部署 DevOps 自己、更新期间如何继续接收请求 | [Compose 启动与自更新](../self-host.md) · [活动版本与执行权](architecture/distributed.md#local) |
 | 多台管理器怎样交接，跨主机如何防止重复执行 | [多副本与执行权](architecture/distributed.md#cluster) · [跨主机目标](architecture/distributed.md#topology) · [故障验收](architecture/distributed.md#tests) |
 | 第一次拿到仓库，如何让 Agent 独立启动并证明能发布 | [本机启动](../running.md#local-start) · [引导边界](architecture/deployment.md#bootstrap) · [首次启动验收](goals/acceptance.md#bootstrap) |
-| Agent 要查、发布或恢复时，该调用什么、需要什么权限 | [面向任务的八个 Action 与内部授权](reference/actions.md) |
+| Agent 要查、发布或恢复时，该调用什么、需要什么权限 | [面向任务的 Action 与内部授权](reference/actions.md) |
 | 空白会话能否完成部署、遇到歧义能否停下 | [八个原场景、资源装配与网页验收](goals/acceptance.md#cold) · [本机运行](../ra-evaluation.md) |
 | 给 Polaris-A 的服务指定一个域名，什么情况下算成功 | [公网交付与映射验收](goals/ingress.md) |
 | 多个根域名、公网节点、环境和副本怎样组合，由谁分配流量 | [入口拓扑与路由规则](architecture/ingress.md) |
 | 如何选 WireGuard、FRP 或直连，怎样验证切换与长连接 | [线路选择](architecture/ingress.md#transport) · [操作参数](reference/ingress.md#transport) · [151 与 Polaris-B 验收](goals/ingress.md#transport) |
 | 怎样声明端点、加域名、覆盖泛域名或切换线路 | [服务入口契约](reference/ingress.md) |
-| 应用如何声明运行环境、解析依赖、绑定现有设备 | [v1 部署清单与环境模板](reference/runtime.md) |
+| 如何发现同仓应用、推断清单并跨仓共享依赖 | [当前目标](../goal-shaping/current/loom-devops-use/design.md) · [v2 应用清单和运行契约](reference/runtime.md) · [组合约定](../../catalog/loom.yaml) |
 | 如何验证部署后能玩、换会话还能继续、维护失败能恢复 | [Minecraft 全流程验收](goals/minecraft.md) |
 | 谁掌握部署状态，谁能动容器或应用实例 | [部署对象、拓扑与执行权](architecture/deployment.md) |
 | 应用如何自带维护办法，怎样升级独立的上游依赖 | [应用接入与维护](reference/projects.md) |

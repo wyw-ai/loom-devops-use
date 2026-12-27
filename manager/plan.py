@@ -83,7 +83,16 @@ def obsolete(db, dep):
     ]
 
 
-def proposal(db, site, grant, action, args, *, project_record=None):
+def proposal(db, site, grant, action, args, *, project_record=None, inspection_cache=None):
+    def candidate_for(record, revision):
+        # Reuse a read within one read-only suite inspection. Apply and normal
+        # previews always check the full source again.
+        if inspection_cache is None:
+            return resolve(site, record, revision)
+        cache_key = (record["source"], record["project"], record["manifest"], revision)
+        if cache_key not in inspection_cache:
+            inspection_cache[cache_key] = resolve(site, record, revision)
+        return inspection_cache[cache_key]
     grant.check("preflight", args)
     from manager.sources import restrict
     restrict(grant,action,args,site,db)
@@ -144,7 +153,7 @@ def proposal(db, site, grant, action, args, *, project_record=None):
         )
         if model:
             record.update({k: model[k] for k in ("display_name", "description") if k in model})
-        first = resolve(site, record, source["current"])
+        first = candidate_for(record, source["current"])
         effect["source_digest"] = first["digest"]
         effect.update(
             previous_registration=(
@@ -167,7 +176,11 @@ def proposal(db, site, grant, action, args, *, project_record=None):
             )
         if action in ("publish", "build"):
             require(grant.has("sources", model["source"]), "source_denied")
-            candidate = resolve(site, model, args["revision"])
+            candidate = candidate_for(model, args["revision"])
+            if candidate["spec"].get("application"):
+                effect.update(discovery=candidate["spec"]["application"])
+                require(not candidate["spec"]["missing"], "deployment_inputs_required",
+                        missing=candidate["spec"]["missing"])
             bound["candidate"] = candidate
             effect["source_digest"] = candidate["digest"]
         if action in ("deploy", "rollback"):

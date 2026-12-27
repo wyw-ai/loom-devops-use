@@ -37,9 +37,19 @@ class HostSource(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, "unsupported_build_recipe"):
             source.build_from_tree(self.root, "other/devops", COMMIT, "manager.zip")
 
+    def test_root_manifest_survives_source_unpack(self):
+        output = BytesIO()
+        with ZipFile(output, "w") as z:
+            z.writestr("repo/deployment.yaml", b"version: 2\nproject: api\n")
+            z.comment = COMMIT.encode()
+        github.unpack_zip(output.getvalue(), self.root, source=True,
+                          deadline=time.monotonic()+5, commit=COMMIT)
+        self.assertEqual((self.root / "deployment.yaml").read_bytes(), b"version: 2\nproject: api\n")
+
     def test_reject_archive_switch_and_alias(self):
         for note, names in ((b"x"*40, ["repo/text"]), (COMMIT.encode(), ["repo/text", "repo/TEXT"]),
-                            (COMMIT.encode(), ["repo/../escape"]), (COMMIT.encode(), ["repo/deployment.yaml"])):
+                            (COMMIT.encode(), ["repo/../escape"]),
+                            (COMMIT.encode(), ["repo/deployment.yaml", "repo/Deployment.yaml"])):
             output = BytesIO()
             with ZipFile(output, "w") as z:
                 for name in names:

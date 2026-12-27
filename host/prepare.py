@@ -103,7 +103,7 @@ def _recipe(path):
     common = "mode port agent_grant_file"
     if mode == "adopt" and not request["access"].get("intent"):
         fields(request["target"], common + " actor site", "project grant_env")
-        require(set(request["access"]["actions"]) <= {"inspect","history"}, "read_only_attachment")
+        require(set(request["access"]["actions"]) <= {"inspect","history","docs"}, "read_only_attachment")
     elif mode == "initialize":
         common += " project"
         fields(request["target"], common + " empty_project pg_image redis_image", "nodes runtime_image upstream")

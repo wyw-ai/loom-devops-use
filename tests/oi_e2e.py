@@ -23,7 +23,7 @@ from providers.oic import instance_ref
 from sdk.contract import ACTION_GROUP, compact
 from sdk.generate import TOOLS
 
-GROUPS = {"observe": "options inspect history diagnose get_operation",
+GROUPS = {"observe": "options inspect history diagnose get_operation docs",
           "plan": "preview", "execute": "healthcheck apply"}
 ACCESS = {action: name for name, row in GROUPS.items() for action in row.split()}
 assert set(ACCESS) == set(TOOLS)
@@ -193,6 +193,22 @@ def test():
                     raise
                 time.sleep(0.1)
         assert len(items) == 1 and items[0]["application"] == "trial", items
+        index = call("docs", {})
+        assert index["mode"] == "index" and index["items"]
+        assert "bindings:" in index["guide"]
+        deployment = next(item for item in index["items"] if item["doc"] == "deployment")
+        chapter = next(name for name in deployment["sections"] if "Compose" in name)
+        section = call("docs", {"doc": "deployment", "section": chapter})
+        assert chapter in section["text"] and "cursor" not in section
+        nearby = call("docs", {"query": "Compose nosuchmarker", "doc": "deployment", "limit": 1})
+        assert not nearby["items"] and len(nearby["related"]) == 1
+        query = {"query": "loom.events/store", "before": 16, "after": 24, "limit": 1}
+        hit, = call("docs", query)["items"]
+        assert hit["text"][hit["offset"] - hit["start"]:].startswith(query["query"])
+        read = {"doc": hit["doc"], "offset": hit["offset"], "length": 4}
+        chunk = call("docs", read)
+        assert chunk["text"] == "loom"
+        assert call("docs", dict(read, cursor=chunk["cursor"]))["text"] == ".eve"
         choice = items[0]["ref"]
         assert call("preview", {"ref": choice})["code"] == "invalid_path"
         pre = call("preview", {"ref": choice, "manifest": "demo.json"})
@@ -204,7 +220,7 @@ def test():
         assert call("apply", args)["operation_id"] == done["operation_id"]
         assert call("inspect", dict(application="trial"))["revision"] == 1
         assert call("preview", {"ref": choice})["code"] == "stale_option"
-        print("PASS OIS / OIC / loom-devops / manager: task grants, registration, replay, stale choice")
+        print("PASS OIS / OIC / loom-devops / manager: task grants, docs, registration, replay, stale choice")
 
 
 if __name__ == "__main__":

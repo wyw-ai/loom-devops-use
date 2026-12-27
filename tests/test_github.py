@@ -84,10 +84,11 @@ class PublicGitHub(unittest.TestCase):
             github.fetch(URL, self.root)
         self.assertEqual(self.https.call_count, 2)
 
-    def test_refuse_redirect_bad_commit_or_corrupt_data(self):
+    @patch("providers.github_app.public", return_value=False)
+    def test_refuse_redirect_bad_commit_or_corrupt_data(self, public):
         for payload, status, code in (
             (b"", 302, "github_unavailable"),
-            (b"", 404, "github_unavailable"),
+            (b"", 404, "github_app_required"),
             (archive(sha=None), 200, "invalid_github_revision"),
             (archive(sha="a" * 40), 200, "github_revision_changed"),
             (archive(), 200, "empty_github_source"),
@@ -98,6 +99,7 @@ class PublicGitHub(unittest.TestCase):
             with self.assertRaisesRegex(Refusal, code):
                 github.fetch(URL, self.root, revision=REV)
             self.assertEqual(list(self.base.iterdir()), [])
+        public.assert_called_once_with("Test-Org/site")
         self.https.return_value.getresponse.side_effect = TimeoutError()
         with self.assertRaisesRegex(Refusal, "github_timeout"):
             github.fetch(URL, self.root)
@@ -120,7 +122,7 @@ class PublicGitHub(unittest.TestCase):
             for name in (
                 "different/file", "site-HEAD/../file", "site-HEAD/foo/../../file",
                 "/absolute/file", "site-HEAD/dir\\file", "site-HEAD/C:/file",
-                "site-HEAD/.git/config", "site-HEAD/deployment.yaml",
+                "site-HEAD/.git/config", "site-HEAD/../deployment.yaml",
                 "site-HEAD/.loom-static/Dockerfile", "site-HEAD/INDEX.html",
                 "site-HEAD/nul", "site-HEAD/a\x01b", "site-HEAD/bad.",
             )
@@ -142,10 +144,12 @@ class PublicGitHub(unittest.TestCase):
         project = dict(source="repo", manifest=info["manifest"], project="example")
         release = runtime.resolve(site, project, REV)
         self.assertEqual(release["spec"]["sequence"], ["web"])
-        self.assertEqual(release["spec"]["document"]["endpoints"], dict(
-            web=dict(unit="web", protocol="http", port=info["port"], health="/", default=True)))
+        shape = dict(unit="web", protocol="tcp", port=info["port"], default=True)
+        if info["health"]:
+            shape.update(protocol="http", health=info["health"])
+        self.assertEqual(release["spec"]["document"]["endpoints"], dict(web=shape))
         conf = dict(provider="docker", container_port=info["port"], network="test-apps",
-                    members=[dict(name="blue", port=18001), dict(name="green", port=18002)])
+                    internal=True, members=[dict(name="blue"), dict(name="green")])
         slot = dict(project="example", units=dict(web=conf))
         self.assertEqual(runtime.config_for(dict(slots=dict(www=slot)), "www", release), slot)
         return site, release
@@ -185,6 +189,8 @@ class PublicGitHub(unittest.TestCase):
             info = github.prepare(self.root, "example", static_image=None, allow_dockerfile=True)
         chmod.assert_any_call(self.root / "assets", 0o755)
         self.assertEqual((info["kind"], info["port"]), ("dockerfile", 8080))
+        self.assertTrue(info["discovery"]["inferred"])
+        self.assertIsNone(info["health"])
         site, release = self.release(info)
         with patch.object(runtime, "docker") as docker, patch.object(runtime, "image_id"):
             runtime.build(site, release)
@@ -212,6 +218,19 @@ class PublicGitHub(unittest.TestCase):
                 github.prepare(self.root, "example", static_image=None, allow_dockerfile=True, port=port)
         info = github.prepare(self.root, "example", static_image=None, allow_dockerfile=True, port=8001)
         self.assertEqual(info["port"], 8001)
+        self.release(info)
+
+    def test_github_pool_reports_unapproved_credential_delivery(self):
+        self.root.mkdir()
+        (self.root / "Dockerfile").write_bytes(b"FROM scratch\nEXPOSE 8001\n")
+        (self.root / "deployment.yaml").write_text(
+            "version: 2\nproject: example\nunits:\n  web:\n"
+            "    dockerfile: {file: Dockerfile, context: .}\n"
+            "    bindings: {storage: db}\n"
+            "dependencies:\n  db: {kind: resource, capabilities: [postgres], allocate: true}\n")
+        result = github.prepare(self.root, "example", static_image=None, allow_dockerfile=True)
+        self.assertEqual(result["discovery"]["missing"], ["approved_binding_delivery"])
+        self.assertEqual(result["discovery"]["protocol"], "tcp")
 
     def test_refuse_unsupported_sources_and_untrusted_config(self):
         self.root.mkdir()
@@ -225,7 +244,7 @@ class PublicGitHub(unittest.TestCase):
             github.prepare(self.root, "example", static_image=IMAGE, port=8080)
         path = self.root / "deployment.yaml"
         path.write_text("foreign")
-        with self.assertRaisesRegex(Refusal, "invalid_github_path"):
+        with self.assertRaisesRegex(Refusal, "invalid_application_manifest"):
             github.prepare(self.root, "example", static_image=IMAGE)
         self.assertEqual(path.read_text(), "foreign")
 

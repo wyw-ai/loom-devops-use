@@ -99,9 +99,12 @@ def order(units):
     return sequence
 
 
-def manifest(root, path, project):
+def manifest(root, path, project, *, delivery=None):
     file = inside(root, path)
     doc = read_document(file)
+    if isinstance(doc, dict) and doc.get("version") == 2:
+        from sdk.applications import application_spec
+        return application_spec(root, path, project, delivery)
     fields(doc, "version project artifacts units", "dependencies maintenance endpoints")
     require(
         type(doc["version"]) is int
@@ -169,12 +172,12 @@ def manifest(root, path, project):
             fields(
                 dep,
                 "kind capabilities",
-                "ready project version" if dep["kind"] == "deployment" else "ready allocate",
+                "ready project version share" if dep["kind"] == "deployment" else "ready allocate share",
             )
             require(type(dep.get("allocate", False)) is bool)
             names(dep["capabilities"])
             names(dep.get("ready", []))
-            if dep["kind"] == "deployment":
+            if dep["kind"] == "deployment" and ("project" in dep or "share" not in dep):
                 label(dep["project"])
     for key, unit in units.items():
         label(key)

@@ -1,11 +1,12 @@
 # Agent 与管理台如何管理应用
 
-## 八个公开 Action
+## 公开 Action
 
 同一 OIApp 只公开以下任务接口。RA 的 target 只选调用实例。站点内部的授权、检查、事务、发布和恢复由管理器负责。管理台与 Agent 使用相同的候选、预检和提交结果。网页还提供管理员配置、官方目录和精细变更表单。
 
 | Action | 输入 | 语义 |
 | --- | --- | --- |
+| docs | query?, doc?, section?, before?, after?, limit?, cursor?, offset?, length? | 只读检索当前 Manager 随包发布的开发规范和样例。无参数返回清单速查和目录 |
 | options | query?, application?, environment?, deployment?, area?, intent?, registry?, package_kind?, limit?, cursor? | 按授权查找当前可选变更。可搜应用、来源、部署名、域名。向 Registry 分发用 distribute。无结果要读 hint，结果有歧义时只问缺少的选择 |
 | preview | ref，另按候选提供业务选项 | 原引用确定来源与位置、版本与必要修订。状态为 ready、blocked 或 no_change。预检不修改运行状态 |
 | apply | plan_ref, confirm=true | 批准且意图明确时提交原计划，返回同一操作。批准缺失、只要求预览时不得提交 |
@@ -14,6 +15,16 @@
 | history | application、environment、deployment 三选一，kind?, ref?, limit?, cursor?。分发记录另用 view=distribution | 有权查看的版本、操作、备份、故障或分发批次 |
 | diagnose | deployment 或 operation_id，view?, since?, limit?, cursor?。traffic 传 route，replica_logs 传 deployment 和 replica | 排查失败原因。日志另授权 |
 | healthcheck | deployment, incident? | 按已登记的探针执行真实检查，返回操作号 |
+
+### 写代码前查开发约定
+
+`docs` 单独开放，站点侧检查 `discover`。仅检索随当前版本交付的[开发指南](../../agent-guide.md)、[部署约定](../../application-deployment.md)、共享契约和样例。调用者只能传入索引中的逻辑文档 ID。原文只供开发参考，不证明当前部署状态或发布授权。查询不生成计划，不触发构建，不读取用户仓库或站点配置。
+
+- 日常开发直接用 `docs(doc="guide")`，一次读完常用写法、依赖、发布与验证规则，结合仓库和运行位置说明即可编写。浏览目录用 `docs()`，附指南首节及可编译的 v2 示例。已知术语或错误码可直接搜索。
+- `docs(doc="deployment",section="同仓多应用 · Compose 拆分示例")` 读取原文至下一标题前，在节尾停止。章节原名来自长文目录的 `sections` 或检索命中的 `section`，与 `query`、`offset`、`length` 互斥。标题须在文档内唯一。围栏代码块中的标题行不分节。
+- `docs(query="共享依赖",before=80,after=240,limit=3)` 按字面文本搜索，忽略大小写，以空格分开的词必须在同一节，围绕首词展示。用 `doc` 限定文档。多词未命中时 `items` 仍为空，可另附至多两节 `related`，遵守文档范围、上下文和条数限制。按命中不同词数、首词匹配及位置排序，`matched` 只列本节实际出现的词，不能当作全匹配。
+- `before`、`after` 分别默认 100 和 220，范围 0 至 1000。每页默认 4 条，最多 10 条，片段总长不超过 5000 字。返回文档、文件、章节、行号和原文。行号从 1 开始，字符偏移从 0 开始，按 Unicode 码点计算。
+- `docs(doc="deployment",offset=0,length=1200)` 连续读取，默认 2000 字，最多 4000 字。检索、连续读取和按节读取还按 UTF-8 编码后的 JSON 大小分页，为工具回执留出空间。实际页长可能更短。连续读取按 `next_offset` 继续，或各模式保持原参数传回 `cursor`，末页不返回游标。文档版本或参数变化时返回 `stale_cursor`，从第一页重新查询。
 
 ### 选择规则
 
@@ -39,9 +50,15 @@
 
 <a id="github"></a>
 
+## 组合部署
+
+空白 Agent 先调用 `inspect(view="assembly", environment=…)`。可用 `query` 指定组合标识或标题。结果只包含可见环境与应用，`running` 复用，`waiting` 查看 `requires`，`blocked` 与 `review` 先说明原因。对 `ready` 项使用其 `ref` 调用 `preview`，核对提供方、专用分配和变更范围，再按原流程 `apply` 和 `get_operation`。成功后重新查询。无可发布项时停止，分别报告真实运行项和缺项。读取组合不会登记应用、预留资源或生成可执行操作。
+
 ## GitHub 应用登记与构建设置
 
-管理台与 Agent 共用以下意图和[确认流程](#plan)，公开 Action 仍为八个。目标是让同一份应用设置适用于登记、后续拉取和更新检查，每次发布的依据都能独立核对。
+管理台与 Agent 共用以下意图和[确认流程](#plan)，沿用原有业务 Action。目标是让同一份应用设置适用于登记、后续拉取和更新检查，每次发布的依据都能独立核对。
+
+首轮省略 `application` 与 `port`。一个候选直接预览，多个候选返回 `application_selection_required` 和 `candidates`，选择目标标识再预览。已经登记同仓的另一个应用不构成重复登记。仅当 `github_port_required` 时确认缺失的容器监听端口。`deployment_inputs_required` 列出站点仍需提供的输入，不能靠补一个端口跳过。
 
 登记前用 `inspect(query="https://github.com/owner/repo")` 查重，省略 `view`。仓库网址忽略大小写、尾斜杠和 `.git` 后缀，按完整地址匹配。也可用应用名搜索。逐页读取，再用 `inspect(application=…)` 核对 `update_source.repository`。只匹配有权查看的应用及来源，未命中不能证明全站没有登记。`view=inventory` 查询独立宿主清单，遇到 `host_not_connected` 仍可用普通目录查询。
 
@@ -88,7 +105,7 @@
 
 ## 向 Registry 分发
 
-沿用八个 Action。管理台经 `interaction.*` 调用，Agent 选定 DevOps 实例后使用下表短名。软件包查询可按 `registry`、`application`（包名）、`package_kind`（`app` 或 `bundle`）、`query` 筛选。目录、候选和历史支持 `limit` 1–50，默认 20，收到 `cursor` 应携原条件翻页。同名时须区分种类。不传环境、部署、设备、路径或凭据。
+沿用业务 Action。管理台经 `interaction.*` 调用，Agent 选定 DevOps 实例后使用下表短名。软件包查询可按 `registry`、`application`（包名）、`package_kind`（`app` 或 `bundle`）、`query` 筛选。目录、候选和历史支持 `limit` 1–50，默认 20，收到 `cursor` 应携原条件翻页。同名时须区分种类。不传环境、部署、设备、路径或凭据。
 
 DevOps OIApp 在未指定页大小时分别取 4 条目录、6 条候选、5 条历史。历史只返回批次摘要和操作号，完整明细按操作号查询。跨平台相同的发布者、仓库、CI 运行号和构建器统一放到结果顶层，各平台保留完整提交、摘要和成员锁定信息。预览与操作结果保留确认和查询所需的引用，移除站点内部指纹。双平台应用与配套 Bundle 的确认和回执应能直接读取，无需增加读取会话笔记的权限。
 
@@ -107,7 +124,7 @@ DevOps OIApp 在未指定页大小时分别取 4 条目录、6 条候选、5 条
 
 ## 检查来源和确认更新
 
-在现有八个 Action 中按对象查询。目录用紧凑条目定位目标，只展示标识、名称、状态、版本、副本和最多两个域名，全部域名仍可搜索。详情和完整来源按目标读取。只授权 DevOps 的 Agent 无需读取外部笔记。普通查询不刷新上游，只有明确请求检查时才读取[站点配置的来源](../../update-sources.md)。
+按对象查询。目录用紧凑条目定位目标，只展示标识、名称、状态、版本、副本和最多两个域名，全部域名仍可搜索。详情和完整来源按目标读取。只授权 DevOps 的 Agent 无需读取外部笔记。普通查询不刷新上游，只有明确请求检查时才读取[站点配置的来源](../../update-sources.md)。
 
 | 调用 | 证据与范围 |
 | --- | --- |
@@ -284,7 +301,7 @@ DevOps OIApp 在未指定页大小时分别取 4 条目录、6 条候选、5 条
 
 本机管理员使用[宿主准备命令](../../host-management.md#prepare)校验交付、绑定 OIC 实例并生成私有策略。准备命令不作为 Agent Action 暴露。只读策略开放 inspect 和明确选择的 history。升级需要宿主另外授予目标意图并审批计划，调用者不能在 Action 输入中变更身份、执行程序、工作目录或镜像。
 
-保持八个 Action，系统操作与应用日常操作使用同一 OIApp 实例。通过 inspect(view="system") 确认本机管理能力，inspect(view="inventory") 获取允许的运行清单。options(area="system") 返回已授权的动作、阻塞原因和建议下一步。只传候选 ref 预览，核对变更窗口及批准状态，再按原 plan_ref 提交。通过 get_operation 查询原操作。只有真实回执能改变完成状态。
+系统操作与应用日常操作使用同一 OIApp 实例。通过 inspect(view="system") 确认本机管理能力，inspect(view="inventory") 获取允许的运行清单。options(area="system") 返回已授权的动作、阻塞原因和建议下一步。只传候选 ref 预览，核对变更窗口及批准状态，再按原 plan_ref 提交。通过 get_operation 查询原操作。只有真实回执能改变完成状态。
 
 系统首次接管和首次初始化不等于普通应用发布。日常自更新查询系统自身的 deployment，复用 [更新来源检查与发布](#updates)。架构升级、宿主修复、已有应用运行接管和来源补全需各自的授权及可执行候选，不能转成任意命令或新建应用。
 

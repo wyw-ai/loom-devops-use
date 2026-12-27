@@ -22,7 +22,7 @@ def archive(paths, out, prefix=""):
             info.create_system = 3
             info.external_attr = 0o100644 << 16
             body = source.read_bytes()
-            if source.suffix in {".py", ".txt", ".json", ".yaml", ".html", ".css", ".js", ".svg"}:
+            if source.suffix in {".py", ".txt", ".json", ".yaml", ".html", ".css", ".js", ".svg", ".md"}:
                 body = body.replace(b"\r\n", b"\n")
             if path.endswith(".py"):
                 compile(body, path, "exec")
@@ -47,6 +47,14 @@ def build(output):
         "requirements.txt",
         "manager/api.py",
         "manager/interaction.py",
+        "manager/assembly.py",
+        "manager/sharing.py",
+        "catalog/loom.yaml",
+        "sdk/documentation.py",
+        "docs/agent-guide.md",
+        "docs/application-deployment.md",
+        "deploy/devops/deployment.yaml",
+        "deploy/probe-server/deployment.yaml",
         "manager/units.py",
         "manager/rollout.py",
         "manager/surface.py",
@@ -114,6 +122,9 @@ def build(output):
         "web/server.py",
         "web/sessions.py",
         "sdk/manifest.py",
+        "sdk/applications.py",
+        "sdk/discovery.py",
+        "sdk/discovery_compose.py",
         "sdk/contract.py",
         "executor/jobs.py",
     ]

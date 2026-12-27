@@ -15,6 +15,7 @@ REQUEST_HEADERS = ("Host", "Origin", "Sec-Fetch-Site", "X-Loom-Console", "Cookie
 RESPONSE_HEADERS = ("Content-Type", "Set-Cookie", "Cache-Control",
                     "X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy")
 READS = {"browser_resume", "discover", "status", "inspect", "options", "get_operation",
+         "docs", "interaction.docs",
          "history", "interaction.inspect", "interaction.options", "interaction.get_operation",
          "interaction.history"}
 

@@ -684,8 +684,13 @@ function fabricFields(intent,s,offer){
       validate(repo,githubRepositoryName(repo.value),errorText.invalid_github_url);
       Object.assign(c,githubSettings(namedFields()));
     };
-    field('application','应用标识（可选）','',{hint:'默认取自仓库名',optional:true});
-    field('port','容器服务端口（可选）','',{type:'number',optional:true});
+    const app=field('application','应用标识（可选）','',{hint:'自动发现仓库中的应用',optional:true});
+    const port=field('port','补充容器内监听端口','',{type:'number',optional:true});
+    port.disabled=port.parentNode.hidden=true;
+    repo.addEventListener('input',()=>{
+      if(app.dataset.selected)app.value='';
+      port.value='';port.disabled=port.parentNode.hidden=true;
+    });
   }else if(intent==='edge_add'||intent==='line_bind'){
     readExtra=connectionFields(intent,s,offer,fields,field,fixed,watched);
   }else if(intent==='zone_add'||intent==='record_set'){
@@ -826,7 +831,7 @@ async function networkEditor(intent,scope={}){
       route_set:'优先沿用节点与环境间的线路。没有线路时将默认使用 '+
         (networkState?.default_transport?transportName(networkState.default_transport):'站点设定的连接方式')+'。如需其他方式，请先在「环境 → 公网与线路」中关联节点。',
       route_remove:'请核对即将解绑的访问地址。',
-      github_register:'登记时固定提交，稍后在应用详情中选择发布环境。',
+      github_register:'先读取部署清单，缺少时从 Compose 或 Dockerfile 推断。一个仓库可分别登记多个应用。',
       app_edit:scope.buildSettings?'预览时读取并核对新快照。保存后用于后续发布，当前部署保持不变。':
         '调整显示名称和描述，应用标识、当前运行版本和访问入口保持不变。',
       replica:'操作仅针对所选副本。'
@@ -847,6 +852,30 @@ async function previewNetwork(id){
   try{
     const pre=await siteCall('preview',{ref:offer.ref,changes});
     if(id!==formVersion)return;
+    if(intent==='github_register'&&pre.code==='application_selection_required'){
+      const group=node('div','choice-list');
+      for(const item of pre.candidates){
+        const hint=[item.inferred?'自动推断':item.manifest,...(item.services||[]),
+          item.ports?.length?'端口 '+item.ports.join(' / '):'',
+          item.dependencies?.length?'依赖 '+item.dependencies.join('、'):''].filter(Boolean).join(' · ');
+        const row=button('',()=>{
+          const field=$('fields').querySelector('[name=application]');
+          field.value=item.application;field.dataset.selected='true';
+          invalidate();return previewNetwork(formVersion);
+        },'identity resource');
+        row.append(node('span','grow',node('b','',item.application),node('small','',hint)),svg('right'));
+        group.append(row);
+      }
+      $('planView').replaceChildren(node('div','plan',node('b','','选择本次要登记的应用'),group));
+      group.querySelector('button')?.focus();
+      return;
+    }
+    if(intent==='github_register'&&pre.code==='github_port_required'){
+      const field=$('fields').querySelector('[name=port]');
+      field.disabled=field.parentNode.hidden=false;field.required=true;field.focus();
+      $('planView').replaceChildren(node('p','guidance','无法确定唯一的监听端口，请填写容器内实际端口。'));
+      return;
+    }
     showPlan(pre,'interaction.apply',{application:offer.application,environment:offer.environment,deployment:offer.deployment});
     const titles={edge:'公网节点',address:'地址',control_port:'隧道端口',transport:'连接方式',environment:'环境',zone:'根域名',
       provider:'解析方式',edges:'关联节点',wildcard:'一级泛解析',name:'主机记录',route:'路由',domain:'域名',
@@ -872,6 +901,17 @@ async function previewNetwork(id){
       delete details['端口'];
       Object.assign(details,githubBuildDetails(pre.commit?pre:changes),
         {'仓库':pre.repository||changes.repository||offer.repository,'提交':pre.commit,'服务端口':pre.port||changes.port});
+      if(pre.discovery){
+        const d=pre.discovery;
+        details['部署清单']=d.inferred?'自动推断 · '+d.manifest:d.manifest;
+        details['运行单元']=d.units;
+        if(d.dependencies.length)details['依赖']=d.dependencies;
+        if(d.shares.length)details['共享约定']=d.shares;
+        if(d.protocol)details['入口协议']=d.protocol.toUpperCase();
+        const needs={approved_runtime_slot:'支持这些运行单元的部署位置',
+          approved_binding_delivery:'已获准向应用注入依赖的运行位置',default_endpoint:'默认服务入口'};
+        if(d.missing.length)details['发布前需补齐']=d.missing.map(k=>needs[k]||k);
+      }
     }
     const result=$('planView').querySelector('.plan');
     if(pre.line){

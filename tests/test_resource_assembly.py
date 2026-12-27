@@ -87,6 +87,81 @@ class Assembly(TestCase):
         self.assertEqual(path.read_text(), aid)
         self.assertEqual(self.db.get("allocation", aid)["state"], "active")
 
+    def test_shared_output_identity_and_private_allocations(self):
+        self.env["contracts"] = {"photos": dict(required=["store", "documents"], roles=dict(
+            store=dict(capability="db", same=["cluster_id"], allocate=True),
+            documents=dict(capability="bucket", same=["service_id", "bucket_id"])))}
+        self.offer.update(capacity=4, outputs=dict(cluster_id="cluster-1"))
+        self.env["resources"] = dict(objects=dict(capabilities=["bucket"], health="healthy", mode="external",
+                                                outputs=dict(service_id="s3", bucket_id="photos")))
+        for version, alias in (("two","assets"), ("three","source")):
+            deps = self.t.doc["dependencies"]
+            deps["db"]["share"] = "photos/store"
+            deps[alias] = dict(kind="resource", capabilities=["bucket"], share="photos/documents")
+            folder = self.t.root / version
+            (folder/"app.json").write_text(compact(self.t.doc))
+            self.t.site["sources"]["source"]["revisions"][version]["digest"] = snapshot(folder)
+            del deps[alias]
+        self.t.write()
+        self.assertEqual(self.check()["state"], "ready")
+        self.assertEqual(self.db.all("shared_binding"), {})
+        self.t.change("publish", **self.payload)
+        self.assertEqual(len(self.db.all("shared_binding")), 2)
+        self.env["resources"]["other"] = dict(self.env["resources"]["objects"],
+                                             outputs=dict(service_id="s3", bucket_id="elsewhere"))
+        self.t.write()
+        second = self.check(name="qa", revision="three")
+        self.assertEqual(second["bindings"]["source"]["ref"], "objects")
+        self.assertNotEqual(second["bindings"]["db"]["allocation"], next(iter(self.db.all("allocation"))))
+        self.assertEqual(self.check(name="qa", revision="three", bindings={
+            "source":dict(mode="external",ref="other")})["code"], "shared_binding_conflict")
+        self.env["resources"]["objects"]["outputs"]["bucket_id"] = "changed"
+        self.t.write()
+        self.assertEqual(self.check(name="qa", revision="three")["code"], "shared_binding_conflict")
+        consumer = next(d for d in self.db.all("deployment").values() if d["name"] == "web")
+        restart = self.t.ask("preflight", dict(action="change_runtime", input=dict(
+            deployment=consumer["deployment"], intent="restart")))
+        self.assertEqual(restart["code"], "shared_binding_conflict")
+        self.env["slots"]["qa"] = dict(self.env["slots"]["qa"], sharing_group="other")
+        self.t.write()
+        self.assertEqual(self.check(name="qa", revision="three")["code"], "binding_required")
+
+    def test_required_role_checks_current_provider_not_another_consumers_health(self):
+        self.env["contracts"] = {"media": dict(required=["store", "files"], roles=dict(
+            store=dict(capability="db", same=["cluster"], allocate=True),
+            files=dict(capability="files", same=["bucket"])))}
+        self.offer.update(capacity=3, outputs=dict(cluster="pg"))
+        self.env["resources"] = dict(files=dict(capabilities=["files"], health="healthy", mode="external",
+                                                outputs=dict(bucket="inbox")))
+        deps = self.t.doc["dependencies"]
+        deps["db"]["share"] = "media/store"
+        for version in ("three", "two"):
+            if version == "two":
+                deps["archive"] = dict(kind="resource", capabilities=["files"], share="media/files")
+            folder = self.t.root / version
+            (folder/"app.json").write_text(compact(self.t.doc))
+            self.t.site["sources"]["source"]["revisions"][version]["digest"] = snapshot(folder)
+        self.t.write()
+        self.assertEqual(self.check(revision="three")["code"], "shared_role_required")
+        self.t.change("publish", **self.payload)
+        plan = self.check(name="qa", revision="three")
+        self.assertEqual(plan["state"], "ready", plan)
+        self.assertNotIn("archive", plan["bindings"])
+        self.env["resources"]["files"]["health"] = "stopped"
+        self.t.write()
+        self.assertEqual(self.check(name="qa", revision="three")["code"], "shared_role_required")
+
+    def test_assembly_filters_invisible_projects_and_ends_when_running(self):
+        self.env["suites"] = {"team": dict(applications=["demo", "private"])}
+        self.grant["projects"] = ["demo"]
+        self.t.write()
+        result = self.t.ask("inspect", dict(view="assembly", environment="team"))
+        self.assertEqual(result["next"], "stop")
+        self.assertNotIn("private", compact(result))
+        self.assertEqual(result["suites"][0]["running"], 1)
+        self.assertEqual(self.t.ask("inspect", dict(view="assembly", query="other"))["suites"], [])
+        self.assertFalse(self.db.all("shared_binding"))
+
     def test_denied_unhealthy_and_changed_capacity(self):
         ref = self.inventory()[0]["ref"]
         self.grant["allocations"] = []
@@ -202,10 +277,25 @@ class Assembly(TestCase):
                                   input=dict(deployment=op["deployment"], revision="three")))
         self.assertEqual(preview["code"], "binding_change_requires_handoff")
 
-    def test_eight_actions_and_discovery(self):
+    def test_nine_actions_and_discovery(self):
         self.assertEqual(set(TOOLS), {"inspect", "options", "preview", "apply", "get_operation",
-                                      "history", "diagnose", "healthcheck"})
+                                      "history", "diagnose", "healthcheck", "docs"})
         self.assertIn("launch", self.t.ask("options", dict(area="resource"))["intents"])
         with self.assertRaises(Refusal):
             self.t.ask("options", dict(area="network", intent="launch"))
         self.assertEqual(self.t.ask("options", dict(intent="connect"))["total"], 0)
+
+    def test_docs_require_only_discover_and_leave_the_journal_untouched(self):
+        self.t.site["grants"].update(reader={"actions": ["discover"]}, other={"actions": ["status"]})
+        self.t.write()
+        before = [self.db.all(kind) for kind in ("operation", "plan", "project")]
+        args = {"query": "deployment.yaml", "limit": 1, "before": 10, "after": 30}
+        result = self.t.ask("interaction.docs", args, actor="reader")
+        self.assertIn("deployment.yaml", compact(result))
+        self.assertEqual(self.t.ask("docs", args, actor="reader"), result)
+        for action in ("docs", "interaction.docs"):
+            with self.assertRaisesRegex(Refusal, "denied"):
+                self.t.ask(action, {}, actor="other")
+            with self.assertRaisesRegex(Refusal, "invalid_fields"):
+                self.t.ask(action, {"path": "site.json"}, actor="reader")
+        self.assertEqual(before, [self.db.all(kind) for kind in ("operation", "plan", "project")])

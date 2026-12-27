@@ -11,6 +11,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from ci import bootstrap, build, vendor_github_use
+from sdk.generate import TOOLS
 
 
 class Bootstrap(TestCase):
@@ -52,7 +53,7 @@ class Bootstrap(TestCase):
         with ZipFile(bundle) as z:
             self.assertEqual(len(z.namelist()),3)
             self.assertEqual(json.loads(z.read("bundle.yaml"))["instances"][0]["config"],{})
-            self.assertEqual(len(json.loads(z.read("apps/loom-devops/app.yaml"))["actions"]),8)
+            self.assertEqual(json.loads(z.read("apps/loom-devops/app.yaml"))["actions"], TOOLS)
         with ZipFile(a/"devops-host-linux-amd64.zip") as z:
             self.assertIsNone(z.testzip())
             self.assertIn("host/lifecycle.py", z.namelist())

@@ -122,7 +122,8 @@ def resolve(site, project, revision):
             },
         )
     else:
-        spec = manifest(root, project["manifest"], project["project"])
+        spec = manifest(root, project["manifest"], project["project"],
+                        delivery=None if source.get("github") else source.get("delivery"))
     release = dict(
         spec=spec,
         digest=fingerprint,
@@ -184,6 +185,7 @@ def composition(root, roll):
 def build(site, release):
     root = root_for(site, release)
     spec = release["spec"]
+    require(not spec.get("missing"), "deployment_inputs_required", missing=spec.get("missing", []))
     artifacts = {}
     if "compose" in spec:
         roll = spec["compose"]
@@ -204,13 +206,15 @@ def build(site, release):
             item = doc["artifacts"][name]
             if item["kind"] == "image":
                 if item["source"] == "project":
-                    path = inside(
-                        inside(root, release["manifest"]).parent, item["build"]
-                    )
-                    tag = "loom-managed:" + digest([release["digest"], name])[:32]
+                    base = root if doc["version"] == 2 else inside(root, release["manifest"]).parent
+                    path = inside(base, item["build"])
+                    flags = ["-f", str(inside(root, item["dockerfile"]))] if "dockerfile" in item else []
+                    tag = "loom-managed:" + digest([release["digest"], release["project"],
+                                                    release["manifest"], name, item])[:32]
                     docker(
                         "build",
                         "--network=none",
+                        *flags,
                         "--label",
                         "loom.artifact=" + tag,
                         "-t",
@@ -290,6 +294,7 @@ def config_for(env, ref, release):
         from providers import official_apps
         official_apps.validate(slot, release)
     spec = release["spec"]
+    require(not spec.get("missing"), "deployment_inputs_required", missing=spec.get("missing", []))
     if "compose" in spec:
         roll = spec["compose"]
         require(

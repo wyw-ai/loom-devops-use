@@ -2,6 +2,7 @@
 
 import http.client
 import ipaddress
+import socket
 import time
 import re
 import ssl
@@ -72,11 +73,13 @@ def _probe_tls(conf):
 
 def validate(conf, shape):
     """Validate all slots before touching even the first member."""
-    require(type(shape) is dict and shape.get("protocol", "http") in ("http", "https", "websocket"),
+    require(type(shape) is dict and (shape.get("protocol", "http") in ("http", "https", "websocket")
+            or shape.get("protocol") == "tcp" and conf.get("internal")),
             "unsupported_replica_probe")
     port = _port(shape.get("port"))
     require(_port(conf.get("container_port", port)) == port, "endpoint_port_mismatch")
-    path(shape.get("health"))
+    if shape.get("protocol") != "tcp":
+        path(shape.get("health"))
     _name(conf.get("network"))
     members = conf.get("members")
     require(type(members) is list and members, "invalid_replicas")
@@ -125,7 +128,7 @@ def _slots(site, dep, unit, conf, shape):
             graceful_stop_seconds=dep.get("rolling", {}).get("drain_timeout", conf.get("graceful_stop_seconds")),
             stable=dep.get("rolling", {}).get("min_ready_seconds", 0),
             mounts=mounts[index], tls=tls, restricted=conf.get("restricted", False),
-            probe=(shape["health"] if conf.get("internal") else
+            probe=(shape.get("health") if conf.get("internal") else
                    f'{scheme}://127.0.0.1:{member["port"]}{shape["health"]}'),
         ))
     return result
@@ -183,6 +186,14 @@ def _internal_probe(row, slot):
         "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")), "invalid_probe")
     end = time.monotonic() + slot["wait"]
     while True:
+        if slot["probe"] is None:
+            try:
+                with socket.create_connection((str(ip), slot["port"]), timeout=1):
+                    return
+            except OSError:
+                require(time.monotonic() < end, "health_failed")
+                time.sleep(.25)
+                continue
         client = http.client.HTTPConnection(str(ip), slot["port"], timeout=1)
         try:
             client.request("GET", slot["probe"])

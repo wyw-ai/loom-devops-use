@@ -409,6 +409,32 @@ const poolStatus=p=>p.offline?'离线':p.paused?'已暂停':p.used>=p.capacity||
 const can=a=>!choices.actions||choices.actions.includes(a);
 const usable=()=>scopedDeployments().filter(i=>!i.infrastructure);
 const sourceFor=project=>choices.sources?.find(s=>s.project===project&&s.registered);
+async function showAssembly(){
+  const body=picker('组合部署','正在核对环境、应用来源和已共享的资源…');
+  const marker=body.firstChild;
+  const response=await siteCall('inspect',{view:'assembly',...(inEnvironment()?{environment:env}:{})});
+  if(marker!==body.firstChild||!$('picker').open)return;
+  body.replaceChildren();
+  if(!response.suites.length)body.append(node('p','guidance','当前环境还没有可用的应用组合。可从模板添加单个应用，或在环境配置中登记组合。'));
+  const reasons={source_or_slot_required:'缺少获准的来源或运行位置',select_source_or_slot:'请先选择来源或位置',
+    dependency_cycle:'依赖关系有环',deployment_inputs_required:'需补齐配置'};
+  for(const suite of response.suites){
+    body.append(node('h3','',suite.title+' · '+suite.environment),
+      node('p','hint',suite.running+' / '+suite.items.length+' 已运行 · '+suite.ready+' 可发布'));
+    for(const item of suite.items){
+      const ready=item.state==='ready',running=item.state==='running';
+      const hint=ready?item.assembly.map(b=>b.share||b.dependency).join(' · ')||'可直接发布':
+        running?'复用现有部署':item.requires?.length?'等待 '+item.requires.join('、'):
+        [reasons[item.code]||errorText[item.code]||'请核对运行状态',...(item.missing||[])].join(' · ');
+      const el=node(ready?'button':'div','identity resource',
+        node('span','grow',node('b','',item.application),node('small','',hint)),
+        badge(ready?'预览发布':running?'运行中':item.state==='waiting'?'等待依赖':'待处理',running?'ok':ready?'':'warn'));
+      if(ready)el.onclick=()=>{$('picker').close();changeOptions('launch',{application:item.application,environment:suite.environment})};
+      body.append(el);
+    }
+  }
+}
+
 function picker(title,hint){
   nav(false);
   $('picker').classList.remove('discovery');
@@ -462,6 +488,7 @@ function addApplication(){
   }
   choice('repository','GitHub 仓库','粘贴仓库地址，自动检查读取权限。',()=>networkEditor('github_register'));
   choice('cluster','从模板选择','查找官方应用和基础服务。可预览并一键拉起。',()=>discoverServices());
+  choice('flow','组合部署','查看环境中的应用组合、依赖关系和可发布顺序。',showAssembly);
   if((choices.sources||[]).some(s=>!s.registered&&!s.official))
     choice('machines','站点已授权来源','从当前站点提供的来源中选择。',registerApp);
   const remote=node('button','identity resource upcoming',svg('tunnel','directory-art'),
@@ -1956,6 +1983,7 @@ function showPlan(pre,a,input){
       const manual=input.bindings?.[item.dependency];
       const action=!manual&&item.action==='allocate'?'自动分配':!manual&&item.action==='bind'?'自动绑定':label;
       rows.append(node('div','allocation',node('div','grow',node('b','',item.dependency+' → '+bindingLabel(item)),
+        item.share?node('small','','共享 · '+item.share+(item.sharing_group==='default'?'':' · '+item.sharing_group)):null,
         item.allocation?node('small','','分配编号 · '+item.allocation):null),badge(action,item.action==='release'?'warn':'')));
     }
     body.append(valueBox('资源变更',rows));

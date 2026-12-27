@@ -6,7 +6,7 @@ LOOM_MINIREDIS (a loopback, stdin-supervised miniredis launcher as used by
 RA's environment_targets_e2e.py). Use only an isolated manager's grant.
 
 serve --root <empty-dir> --grant-file <local-grant> --port <manager-port>
-      [--paid]   Default is a local model probe. Only --paid enables Flash.
+      [--paid] [--max-rounds N]   Only --paid enables Flash. Default limit 16.
 ask   --root <same-dir> --label <id> --message <text>
 read  --root <same-dir> --label <id> --run <run-id>
 stop  --root <same-dir>
@@ -239,7 +239,8 @@ def bootstrap(stack, root, cfg, *, actions=None, devops_config=None, install=Fal
     settings = dict(env, **shared, LOOM_BIND=bind, LOOM_HOME=str(root / "home"),
                     LOOM_NAMESPACE=realm, LOOM_OI_LOCAL_URL=origin, LOOM_OI_LOCAL_OWNER="test",
                     LOOM_OI_LOCAL_INSTANCE_ID=instance, LOOM_OI_LOCAL_WORKSPACE_TOKEN=shared["TEST_USER"],
-                    LOOM_OI_PEERS=compact({instance:peer}), LOOM_MAX_ROUNDS="16", LOOM_WORKERS="3",
+                    LOOM_OI_PEERS=compact({instance:peer}),
+                    LOOM_MAX_ROUNDS=str(getattr(cfg, "max_rounds", 16)), LOOM_WORKERS="3",
                     LOOM_AUTH_JSON=compact({auth:dict(owner="test", admin=True)}))
     if cfg.paid:
         settings["DEEPSEEK_API_KEY"] = os.environ["DEEPSEEK_API_KEY"]
@@ -362,6 +363,8 @@ def main():
             p.add_argument("--port", type=int, required=True)
             p.add_argument("--lifetime", type=int, default=3600)
             p.add_argument("--paid", action="store_true")
+            p.add_argument("--max-rounds", type=int, default=16,
+                           help="Model-call budget per run, including multi-application rollouts")
         if action in ("ask", "read"):
             p.add_argument("--label", required=True)
             p.add_argument("--timeout", type=int, default=240)
@@ -369,6 +372,8 @@ def main():
     cfg = parser.parse_args()
     root = cfg.root.resolve()
     if cfg.action == "serve":
+        if cfg.max_rounds < 1:
+            parser.error("--max-rounds must be positive")
         serve(root, cfg)
     elif cfg.action == "stop":
         if not (root / "access.json").is_file():

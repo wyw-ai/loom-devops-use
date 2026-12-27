@@ -112,8 +112,7 @@ def _unpack(archive, root, revision, deadline):
         key = entry.name.casefold()
         if prefix is None:
             prefix = parts[0]
-        require(parts[0] == prefix and key not in seen and (len(parts) > 1 or entry.isdir())
-                and "/".join(parts[1:]).casefold() != MANIFEST,
+        require(parts[0] == prefix and key not in seen and (len(parts) > 1 or entry.isdir()),
                 "invalid_github_path")
         seen.add(key)
         target = root.joinpath(*parts[1:])
@@ -169,7 +168,7 @@ def unpack_zip(data, root, *, source, deadline, commit=None):
                 prefix = prefix or parts[0]
                 require(prefix == parts.pop(0), "invalid_github_path")
             key = "/".join(parts).casefold()
-            require(key not in seen and key != MANIFEST and (parts or e.is_dir()), "invalid_github_path")
+            require(key not in seen and (parts or e.is_dir()), "invalid_github_path")
             seen.add(key)
             target = root.joinpath(*parts)
             if e.is_dir():
@@ -267,13 +266,13 @@ def fetch(url, destination, *, revision=None, actor=None, scope=None, branch="HE
         raise Refusal("invalid_github_archive") from None
 
 
-def _docker_port(dockerfile, port):
+def _validate_dockerfile(dockerfile):
     # Trusted projects only. Keep this subset small even when a port is supplied.
     # Docker's --network=none applies to RUN, not frontend or image resolution.
     require(0 < dockerfile.stat().st_size <= 1 << 20, "invalid_dockerfile")
     allowed = set(b"from arg copy run env label workdir user entrypoint cmd "
                   b"healthcheck stopsignal shell expose".split())
-    stages, exposes, pending = set(), [], bytearray()
+    stages, pending = set(), bytearray()
     count = 0
     for raw in dockerfile.read_bytes().removeprefix(b"\xef\xbb\xbf").splitlines():
         line = raw.strip()
@@ -292,7 +291,6 @@ def _docker_port(dockerfile, port):
             if len(args) >= 3 and args[-2] == b"as":
                 stages.add(args[-1])
             count += 1
-            exposes.clear()
         elif op == b"run":
             require(not args[0].startswith(b"--"), "unsupported_dockerfile")
         elif op == b"copy":
@@ -301,14 +299,7 @@ def _docker_port(dockerfile, port):
                     break
                 if arg.startswith(b"--from"):
                     require(arg.removeprefix(b"--from=") in stages, "unsupported_dockerfile")
-        elif op == b"expose":
-            exposes.extend(args)
     require(count and not pending, "invalid_dockerfile")
-    if port is not None:
-        return port
-    match = len(exposes) == 1 and re.fullmatch(rb"(\d{1,5})(?:/tcp)?", exposes[0])
-    require(match, "github_port_required")
-    return int(match[1])
 
 
 def _static(root, image):
@@ -325,9 +316,78 @@ def _static(root, image):
     )
 
 
+def _application(root, project, port, allowed, implicit):
+    from sdk.applications import candidates, compile_spec, describe
+    from sdk.manifest import inside
+    rows = candidates(root, project)
+    if not rows:
+        return
+    chosen = rows[0] if implicit and len(rows) == 1 else next(
+        (r for r in rows if not implicit and r["project"] == project), None)
+    if not chosen:
+        raise Refusal("application_selection_required", candidates=[describe(r) for r in rows])
+    doc, path = chosen["manifest"], chosen["path"]
+    if chosen["inferred"] and "dockerfile" in doc["units"].get("web", {}):
+        require(allowed is True, "github_dockerfile_disabled")
+        target = inside(root, doc["units"]["web"]["dockerfile"]["file"])
+        endpoints = doc.get("endpoints", {})
+        if len(endpoints) != 1:
+            _validate_dockerfile(target)
+            require(port is not None, "github_port_required")
+            require(type(port) is int and 0 < port <= 65535, "invalid_port")
+            match = next((v for v in endpoints.values() if v["port"] == port
+                          and v["protocol"] != "udp"), None)
+            require(not endpoints or match, "endpoint_port_mismatch")
+            doc["endpoints"] = {"web": dict(match or dict(unit="web", protocol="tcp", port=port),
+                                            default=True)}
+            chosen["missing"] = [v for v in chosen["missing"] if v != "default_endpoint"]
+    spec = compile_spec(chosen) if doc["version"] == 2 else manifest(root, path, chosen["project"])
+    resolved = spec["document"]
+    # Restrict imports to the site's build policy, including explicit manifests.
+    # Never interpret a repository's native command, OIC package or host path.
+    require(allowed is True, "github_dockerfile_disabled")
+    for item in resolved["artifacts"].values():
+        if item["kind"] != "image" or item["source"] != "project":
+            continue
+        target = (inside(root, item["dockerfile"]) if "dockerfile" in item else
+                  inside(inside(inside(root, path).parent, item["build"]), "Dockerfile"))
+        _validate_dockerfile(target)
+    endpoints = resolved.get("endpoints", {})
+    primary = next((v for v in endpoints.values() if v.get("default")), None)
+    if not primary and len(endpoints) == 1:
+        primary = next(iter(endpoints.values()))
+    number = primary["port"] if primary else None
+    require(port is None or type(port) is int and port == number, "endpoint_port_mismatch")
+    summary = describe(chosen)
+    summary["missing"] = spec.get("missing", summary["missing"])
+    summary["endpoints"] = list(endpoints)
+    summary["unit"] = primary["unit"] if primary else None
+    summary["protocol"] = primary["protocol"] if primary else None
+    # A restricted, untrusted GitHub pool has no credential delivery adapter.
+    # Never approve a deployment that would silently omit the declared bindings.
+    if (any(u.get("bindings") for u in resolved["units"].values())
+            or any(d.get("allocate") for d in resolved.get("dependencies", {}).values())):
+        summary["missing"] = sorted(set(summary["missing"] + ["approved_binding_delivery"]))
+    if (len(resolved["units"]) != 1 or not primary or len(endpoints) != 1
+            or primary["protocol"] not in ("http", "tcp", "websocket")
+            or any(a["kind"] != "image" for a in resolved["artifacts"].values())):
+        summary["missing"] = sorted(set(summary["missing"] + ["approved_runtime_slot"]))
+    if chosen["inferred"]:
+        # Freeze just the validated candidate in the private snapshot.
+        destination = root / path
+        require(not destination.exists(), "invalid_github_path")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with destination.open("xb") as f:
+            f.write(compact(doc).encode())
+    for p in root.rglob("*"):
+        p.chmod(0o755 if p.is_dir() or p.stat().st_mode & 0o111 else 0o644)
+    return dict(kind="dockerfile", port=number, health=(primary or {}).get("health"),
+                manifest=path, digest=snapshot(root), discovery=summary)
+
+
 def prepare(root, project, *, port=None, static_image, allow_dockerfile=False,
-            repository=None, provenance=None):
-    """Create the site's own single-unit manifest inside a fresh imported tree."""
+            repository=None, provenance=None, implicit=False):
+    """Select a single release boundary, including repositories with several apps."""
     root = Path(root)
     label(project)
     require(root.is_dir() and stat.S_ISDIR(_direct(root).st_mode), "missing_source")
@@ -336,28 +396,23 @@ def prepare(root, project, *, port=None, static_image, allow_dockerfile=False,
         info = _direct(path)
         require(stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
                 "invalid_github_entry")
-    require(not (root / MANIFEST).exists(), "invalid_github_path")
-    dockerfile = root / "Dockerfile"
+    if any(p.name in ("deployment.yaml", "deployment.yml", "compose.yaml", "compose.yml",
+                      "docker-compose.yaml", "docker-compose.yml", "Dockerfile")
+           and (p.parent == root or
+                p.is_relative_to(root / "deploy") and len(p.relative_to(root).parts) <= 3)
+           for p in root.rglob("*")):
+        selected = _application(root, project, port, allow_dockerfile, implicit)
+        if selected:
+            return selected
     health = "/"
-    if dockerfile.is_file():
-        require(allow_dockerfile is True, "github_dockerfile_disabled")
-        kind, build = "dockerfile", "."
-        if (repository == "https://github.com/wyw-ai/loom-devops-use"
-                and (root / "host/main.py").is_file() and not (provenance or {}).get("run_id")):
-            kind, health = "official", "/health"
-            port = 8850 if port is None else port
-        port = _docker_port(dockerfile, port)
-    else:
-        require((root / "index.html").is_file(), "unsupported_github_project")
-        require(port is None or type(port) is int and port == 80, "invalid_port")
-        kind, build, port = "static", STATIC, 80
-        _static(root, static_image)
-    require(type(port) is int and 1 <= port <= 65535, "invalid_port")
+    require((root / "index.html").is_file(), "unsupported_github_project")
+    require(port is None or type(port) is int and port == 80, "invalid_port")
+    kind, build, port = "static", STATIC, 80
+    _static(root, static_image)
     # Site state is private (umask 0077). Set container-readable permissions only
-    # inside the build context, preserving executable files for Docker projects.
+    # inside the static build context.
     for path in (root / build).rglob("*"):
-        executable = kind in ("dockerfile", "official") and path.stat().st_mode & 0o111
-        path.chmod(0o755 if path.is_dir() or executable else 0o644)
+        path.chmod(0o755 if path.is_dir() else 0o644)
     doc = dict(
         version=1, project=project,
         artifacts=dict(web=dict(kind="image", source="project", build=build)),

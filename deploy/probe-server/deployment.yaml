@@ -1,0 +1,8 @@
+version: 2
+project: probe-server
+units:
+  probe:
+    dockerfile: {file: services/probe/site/Dockerfile, context: services/probe/site}
+endpoints:
+  web: {unit: probe, protocol: http, port: 80, health: /health, default: true}
+maintenance: {on_failure: rollback}

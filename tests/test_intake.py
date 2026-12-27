@@ -63,6 +63,139 @@ class Intake(unittest.TestCase):
     def catalog(self):
         return self.fixture.ask("discover", dict(include_choices=True))["choices"]["onboarding"]
 
+    def monorepo(self):
+        self.site["github"]["team"]["allow_dockerfile"] = True
+        self.fixture.trial.write()
+        shop = {"unit": "ui", "service": "front", "endpoint": "page", "protocol": "http", "inputs": []}
+
+        def checkout(repo, path, **kwargs):
+            path.mkdir()
+            (path / "commit.txt").write_text(self.commit)
+            (path / "Dockerfile").write_text("FROM scratch\nEXPOSE 8080\n")
+            services = {}
+            jobs = {"unit": "ui", "service": "jobs", "endpoint": "worker", "protocol": "http", "inputs": []}
+            for name, options in (("shop", shop), ("jobs", jobs)):
+                folder = path / "deploy" / name
+                folder.mkdir(parents=True)
+                service, unit = options["service"], options["unit"]
+                services[service] = {"build": ".", "expose": [8080]}
+                endpoint = {"unit": unit, "port": 8080, "protocol": options["protocol"]}
+                if endpoint["protocol"] == "http":
+                    endpoint["health"] = "/ready"
+                doc = {
+                    "version": 2, "project": name, "inputs": options["inputs"],
+                    "units": {unit: {"compose": {"file": "compose.yaml", "service": service}}},
+                    "endpoints": {options["endpoint"]: endpoint},
+                }
+                (folder / "deployment.yaml").write_text(compact(doc))
+            (path / "compose.yaml").write_text(compact({"services": services}))
+            return self.commit
+
+        self.fetch.side_effect = checkout
+        self.build.side_effect = lambda site, release: {
+            name: "sha256:" + "a" * 64 for name in release["spec"]["document"]["artifacts"]}
+        return shop
+
+    def test_same_archive_has_independent_release_histories(self):
+        self.monorepo()
+        args = {"repository": self.item["repository"], "environment": "team"}
+        shop = intake.preview(self.db, "operator", dict(args, project="shop"))
+        first = self.execute(shop)
+        jobs = intake.preview(self.db, "operator", dict(args, project="jobs"))
+        self.execute(jobs)
+        projects = intake._catalog(self.db)["projects"]
+        a = projects["shop"]["revisions"][self.commit]
+        b = projects["jobs"]["revisions"][self.commit]
+        self.assertEqual(a["digest"], b["digest"])
+        self.assertEqual(a["discovery"]["services"], ["front"])
+        self.assertEqual(b["discovery"]["services"], ["jobs"])
+        original = self.db.get("deployment", jobs["deployment"])
+        self.commit = "2" * 40
+        self.execute(intake.preview(self.db, "operator", dict(args, project="shop")))
+        self.fixture.change("rollback", deployment=shop["deployment"], release_id=first["release_id"])
+        self.assertEqual(self.db.get("deployment", shop["deployment"])["version"], shop["revision"])
+        self.assertEqual(original, self.db.get("deployment", jobs["deployment"]))
+        self.assertEqual(projects["jobs"], intake._catalog(self.db)["projects"]["jobs"])
+
+    def test_moving_ref_cannot_reassign_live_slots(self):
+        shop = self.monorepo()
+        intake.configure(self.db, "operator", self.env)
+        args = {"repository": self.item["repository"], "project": "shop", "environment": "team"}
+        first = intake.preview(self.db, "operator", args)
+        self.execute(first)
+        self.execute(intake.preview(self.db, "operator", {"project": "shop", "environment": "staging"}))
+        before = self.db.site()
+        ask = self.fixture.ask
+        self.commit = "2" * 40
+        for field, changed in (("unit", "ui2"), ("endpoint", "changed"),
+                               ("service", "replaced"), ("protocol", "tcp")):
+            with self.subTest(field=field), patch.dict(shop, {field: changed}):
+                with self.assertRaisesRegex(Refusal, "topology_change_requires_handoff"):
+                    intake.preview(self.db, "operator", args)
+                edit, = ask("options", {"intent": "app_edit", "application": "shop"})["items"]
+                result = ask("preview", {"ref": edit["ref"], "changes": {"branch": "new"}})
+                self.assertEqual(result["code"], "topology_change_requires_handoff")
+                refreshed = ask("inspect", {"deployment": first["deployment"], "updates": True})
+                self.assertEqual(refreshed["update_state"], "unavailable")
+                self.assertEqual(self.db.site(), before)
+
+    def test_promotion_uses_the_selected_revisions_inputs(self):
+        shop = self.monorepo()
+        intake.configure(self.db, "operator", self.env)
+        first = intake.preview(self.db, "operator", {
+            "repository": self.item["repository"], "project": "shop", "environment": "team"})
+        op = self.execute(first)
+        self.commit = "2" * 40
+        shop["inputs"] = ["service_identity"]
+        refreshed = self.fixture.ask("inspect", {"deployment": first["deployment"], "updates": True})
+        self.assertEqual(refreshed["candidate"], self.commit)
+        launch = {"project": "shop", "environment": "staging"}
+        with self.assertRaisesRegex(Refusal, "deployment_inputs_required"):
+            intake.preview(self.db, "operator", launch)
+        old = intake.preview(self.db, "operator", dict(launch, release_id=op["release_id"]))
+        self.assertEqual(old["discovery"], first["discovery"])
+        self.execute(old)
+        self.assertEqual(intake._catalog(self.db)["projects"]["shop"]["revision"], self.commit)
+
+    def test_same_commit_separate_applications_and_no_manifest_overwrite(self):
+        ask = self.fixture.ask
+        self.site["github"]["team"]["allow_dockerfile"] = True
+        self.fixture.trial.write()
+
+        def checkout(repo, path, **kwargs):
+            path.mkdir()
+            (path / "compose.yaml").write_text(
+                "services:\n  front:\n    build: .\n    ports: ['21080:8080']\n"
+                "  jobs:\n    build: .\n    expose: [8080]\n")
+            (path / "Dockerfile").write_text("FROM scratch\nEXPOSE 8080\n")
+            (path / "deployment.yaml").write_text(
+                "version: 2\nproject: shop\nunits:\n  ui:\n    compose: {file: compose.yaml, service: front}\n"
+                "endpoints:\n  page: {unit: ui, protocol: http, port: 8080, health: /ready}\n")
+            return self.commit
+        self.fetch.side_effect = checkout
+
+        def preview(**extra):
+            option, = ask("options", dict(intent="github_register"))["items"]
+            return ask("preview", dict(ref=option["ref"], changes=dict(repository=self.item["repository"], **extra)))
+        blocked = preview()
+        self.assertEqual(blocked["code"], "application_selection_required", blocked)
+        self.assertEqual([r["application"] for r in blocked["candidates"]], ["jobs", "shop"])
+        self.assertNotIn("plan_ref", blocked)
+        self.assertFalse(self.catalog()["projects"])
+        for project in ("shop", "jobs"):
+            result = preview(application=project)
+            self.assertEqual(result["state"], "ready", result)
+            self.assertEqual(result["discovery"]["inferred"], project == "jobs")
+            self.assertEqual(result["port"], 8080)
+            ask("apply", dict(plan_ref=result["plan_ref"], confirm=True))
+        self.assertEqual(len(self.catalog()["projects"]), 2)
+        self.assertFalse(self.db.all("release"))
+        for project in ("shop", "jobs"):
+            plan = intake.preview(self.db, "operator", dict(project=project, environment="team"))
+            self.assertIn("plan_ref", plan)
+        self.assertEqual(self.db.get("project","shop")["manifest"], "deployment.yaml")
+        self.assertEqual(self.db.get("project","jobs")["manifest"], "deploy/jobs/deployment.yaml")
+
     def test_new_repository_hint_only_when_authorized(self):
         query = dict(intent="register", application="missing")
         answer = self.fixture.ask("options", query)

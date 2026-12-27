@@ -60,8 +60,21 @@ PACKAGE = dict(registry=string("分发仓库 ID，查所有授权仓库可省略
                package_kind=string("仅用于分发，同名时指定类型","app","bundle"))
 REF = dict(operation_id=string(), plan_ref=string())
 TOOLS = {
+    "docs": action(
+        "只读 DevOps 开发规范。开发应用用 docs(doc='guide') 查 deployment.yaml、依赖绑定和来源发布规则。"
+        "按项目说明写最小清单，用 preview 验证。遇到具体缺项再检索，无需预读其他示例。查现场用 inspect，查候选用 options。",
+        query={**string("用文档中的字段名、术语或错误码。空格表示同节全部出现，勿拼入项目自定义值"), "maxLength": 100},
+        doc=string("日常开发填 guide。需要浏览目录时空参调用。与 query 同用时仅搜索本篇"),
+        section=string("与 doc 一起按目录或搜索结果中的章节原名直接阅读，读到节尾停止"),
+        before={"type": "integer", "minimum": 0, "maximum": 1000, "description": "搜索命中处向前展示的字数"},
+        after={"type": "integer", "minimum": 0, "maximum": 1000, "description": "搜索命中处向后展示的字数"},
+        limit={"type": "integer", "minimum": 1, "maximum": 10, "description": "每页搜索结果条数"},
+        cursor=string("续页时保持原参数，传回上一页的 cursor"),
+        offset={"type": "integer", "minimum": 0, "description": "仅连续阅读，起始字符位置，从 0 计"},
+        length={"type": "integer", "minimum": 1, "maximum": 4000, "description": "仅连续阅读，本次最多字数，按 next_offset 或 cursor 续读"}),
     "options": action(
-        "接管已有 DevOps 或初始化新系统用 area=system。发布 OIApp 或 Bundle 到 Registry 用 intent=distribute 和 application 包名，自动重组受影响的 Bundle，不安装设备。"
+        "编写部署清单或查询依赖约定用 docs(doc='guide')。"
+        "整套应用或跨仓部署先 inspect(view=assembly) 看可装项和顺序。接管已有 DevOps 或初始化新系统用 area=system。发布 OIApp 或 Bundle 到 Registry 用 intent=distribute 和 application 包名，自动重组受影响的 Bundle，不安装设备。"
         "应用、发布、域名、公网节点和线路变更先用此工具。按应用或来源、服务名、域名搜候选。"
         "新 GitHub 仓库先用 inspect(query=仓库地址) 查重。仅登记选 github_register，同时首发选 connect。仓库地址传给 preview，省略 options 的 query。"
         "环境指站点内的环境，不是 Host。新部署选 launch，复用成品选 reuse，结果含各版本的使用方 used_by，无需逐个查详情。唯一匹配时以返回的 ref 调 preview，多解先确认。"
@@ -76,13 +89,13 @@ TOOLS = {
         "用户要求实际执行且 ready、approval=approved 时才用 apply(plan_ref, confirm=true) 提交一次，仅预览则停止。",
         "ref", ref=string("候选引用，非部署 ID"), domain=string("需要新增的域名"),
         repository=string("仅 connect，填 https://github.com/owner/repo。github_register 用 changes.repository"),
-        application=string("仅 connect，可选应用名"),
+        application=string("仅 connect。多应用仓库按 candidates 中的 application 选择，单应用省略。"),
         branch=string("connect 用分支名，默认 HEAD"),
         build_provider=string("connect 默认 devops。github_actions 取固定提交已成功的工作流产物",
                               "devops", "github_actions"),
         workflow=string("connect 使用 github_actions 时必填工作流文件名，如 build.yml"),
         artifact=string("connect 使用 github_actions 时必填准确产物名"),
-        port=dict(type="integer", minimum=1, maximum=65535),
+        port=dict(type="integer", minimum=1, maximum=65535, description="仅 github_port_required 时补充。"),
         revision=string("仅改选其他源码版本才填"), manifest=string("仅登记或明确要求更改路径时填写"),
         bindings=dict(type="object", description="仅按预检依赖提示指定"),
         rolling=dict(type="object", description="仅 scale 候选支持时可选。省略沿用策略，按候选 defaults 调整。",
@@ -100,11 +113,11 @@ TOOLS = {
         "查询发布进度、结果。提供 operation_id 或 plan_ref 之一。仅 succeeded 且 deployed 不为 false 才算完成，"
         "公网还要检查 routes。", **REF),
     "inspect": action(
-        "应用查重传 query=GitHub 仓库完整网址或应用名，省略 view。首次接管、升级 DevOps 自身先查 view=system。"
+        "从零部署全家桶或多应用先传 view=assembly，可选 environment。依次对 ready 项 preview(ref)、apply、get_operation，操作成功后重新查询，直到没有可发布项。应用查重传 query=GitHub 仓库完整网址或应用名，省略 view。首次接管、升级 DevOps 自身先查 view=system。"
         "view=inventory 仅查已连接宿主的运行对象和来源。已受管用 self_deployment 查更新。"
         "分发仓库和软件包用 view=distribution，可加 application 查已上架版本、候选及关联 Bundle。"
         "查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索。查单项时仅传 application、environment 或 deployment 之一，省略 view。更新前用 deployment 和 updates=true 核对真实来源与当前、候选版本。仅 available 通过 options(intent=update,deployment) 取新引用并用 candidate 作为 revision 预览。unavailable 或 diverged 时先核实。"
-        "用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。", view=string("", "network", "replicas","distribution","system","inventory"), **PACKAGE, **OBJECT, query=string(), updates=dict(type="boolean"), **PAGING),
+        "用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。", view=string("", "network", "replicas","distribution","system","inventory","assembly"), **PACKAGE, **OBJECT, query=string(), updates=dict(type="boolean"), **PAGING),
     "history": action(
         "按应用、部署、环境三选一查看有权访问的历史操作、版本、备份或事件。分发历史用 view=distribution。宿主操作用 view=system。", view=string("","distribution","system"), **PACKAGE, **OBJECT,
         kind=string("", "operation", "release", "backup", "incident"), ref=string(), **PAGING),

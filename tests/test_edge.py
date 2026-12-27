@@ -14,6 +14,10 @@ from host.edge import Edge, read_only
 
 
 class TestEdgeReads(unittest.TestCase):
+    def test_docs_are_retryable(self):
+        for action in ("docs", "interaction.docs"):
+            self.assertTrue(read_only(json.dumps({"action": action, "input": {"query": "Compose"}}).encode()))
+
     def test_inspect_is_retryable_only_without_update_checks(self):
         cases = (({}, True), ({"updates": False}, True), ({"updates": True}, False))
         for action in ("inspect", "interaction.inspect"):

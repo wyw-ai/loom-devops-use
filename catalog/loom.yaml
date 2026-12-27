@@ -1,0 +1,14 @@
+contracts:
+  loom.events:
+    required: [store, bus]
+    roles:
+      store: {capability: postgres, same: [cluster_id], allocate: true}
+      bus: {capability: redis, same: [service_id, logical_db, notification_stream]}
+  loom.oi:
+    required: [server]
+    roles:
+      server: {capability: ois, same: [deployment_id]}
+suites:
+  loom:
+    title: Loom 全家桶
+    applications: [postgres, redis, ois, oic, registry, ra, chat, memory, scene, magpie, diagram, one, devops]

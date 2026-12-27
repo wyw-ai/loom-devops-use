@@ -41,6 +41,9 @@ class OnboardUI(unittest.TestCase):
     def test_registration_and_internal_github_publish(self):
         self.run_browser("register")
 
+    def test_multi_application_selection_and_shared_dependencies(self):
+        self.run_browser("multi")
+
     def test_github_publish_on_mobile(self):
         self.run_browser("github")
 

@@ -1,0 +1,12 @@
+version: 2
+project: devops
+units:
+  manager:
+    compose: {file: compose.yaml, service: devops}
+    bindings: {storage: db}
+dependencies:
+  db: {kind: resource, capabilities: [postgres], allocate: true}
+inputs: [manager_state, bootstrap_identity]
+endpoints:
+  web: {unit: manager, protocol: tcp, port: 8850, default: true}
+maintenance: {on_failure: rollback}

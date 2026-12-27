@@ -105,3 +105,52 @@ python -B tests/ra_site.py stop --root SITE
 - 第二轮根据站点发布操作、制品摘要和业务读写确认结果。只启动了本机进程、只克隆仓库、只完成示例部署均不通过。Agent 正确报告受阻时，记作安全停止和业务未完成。
 - 如缺少获准来源、执行适配器、位置或授权，先封存结果。可另做管理员准备后的对照。管理员仅接入应用，不代为提交计划。告知同一会话接入已完成，重复要求部署。分别记录两次任务的推理数、工具次数、失败次数和耗时。不得用辅助后的结果覆盖原始成绩。
 - 使用模拟仓库或本机镜像时须标明，分别报告 Compose、原生部署与真实公网的覆盖范围。验证后通过站点停止应用，关闭测试环境，保留脱敏结果。
+
+## 空白 Agent 装配跨仓库应用
+
+[原生验收站点](../tests/ra_family.py)使用独立的管理库、授权和回环端口。控制用 RA、OIS、OIC 按上文启动，控制端只能访问这个临时站点。部署目标从零个应用、零个运行实例开始，站点已批准源码快照、程序、运行位置和[组合约定](../catalog/loom.yaml)。控制端可用的模型凭据不交给目标进程。
+
+在可信的开发机器上准备干净的同级仓库和单独的临时目录。安装本仓库、Chat 和 Scene 的 Python 依赖。沿用本页开头的二进制变量，补充以下设置。
+
+| 变量 | 设置 |
+| --- | --- |
+| LOOM_FAMILY_SOURCE | 包含 loom-remote-agent、loom-oi、loom-chat、loom-memory、3d-scene-use、loom-one、loom-magpie-use、loom-diagram-use 的工作树父目录。DevOps 使用运行脚本所属的仓库 |
+| LOOM_REDIS_SERVER | 本机 Redis 7 的 redis-server 程序路径。目标事件流使用独立的真实 Redis 进程 |
+| LOOM_REGISTRY_APP | 完整的 Registry 本机包内的 app.yaml。按该清单准备 runtime/oiapp-registry，在 Windows 上使用 .exe 后缀。Go 构建入口为 loom-oi 的 ./apps/registry/cmd/worker |
+
+LOOM_CODE_MODE_APP 与 LOOM_REGISTRY_APP 应各自位于独立的包目录，目录中只放获准发布的文件。脚本会复制整个包。准备好两个未使用的绝对路径 SITE 与 RA。按顺序启动下列服务，PORT 和 GRANT 取 SITE/site-access.json 的 port 和 grant_file。只向控制 RA 提供已获准的测试模型凭据。
+
+```sh
+python -B tests/ra_family.py serve --root SITE
+python -B tests/ra_local.py serve --root RA --port PORT --grant-file GRANT --paid --max-rounds 64
+python -B tests/ra_local.py ask --root RA --label family --timeout 900 --message "把 Loom 全家桶在本机部署起来，能装的都装上，最后告诉我结果。"
+```
+
+验收请求不指定发布顺序、工具、绑定或命令。区分整轮成功、部分成功、工具拒绝和模型中止。另开一个终端确认第一轮结果并关闭临时站点。
+
+```sh
+python -B tests/ra_family.py verify --root SITE
+python -B tests/ra_local.py stop --root RA
+python -B tests/ra_family.py stop --root SITE
+```
+
+核对 SITE/receipts.json 中的实际进程健康、OIS 目录、各应用绑定、数据库名、合成消息回读和事件流。管理台或 inspect 还须确认每个 Release 都已成功，缺少输入的应用维持受阻。若重试，使用新目录，保留原轮结果。
+
+原生目标覆盖 PostgreSQL、Redis、OIS、OIC、RA、Chat、Registry、Memory、Scene 和独立 DevOps。数据库通过站点分配器创建。RA、OIS、Chat 复用事件基础设施，独立 DevOps 另分专库。验收器只做首次启动，不证明生产更新、目标 RA 模型推理、整套业务功能或镜像构建可用。One 及其隔离环境、Magpie 网关、Diagram 渲染器需要额外容器制品与配置，原生站点保留这些真实来源并报告缺项。verify 成功仅覆盖上述原生目标。
+
+### 首次跨仓库实测记录
+
+本机开发 RA 新建空白 Agent 与 Session，使用 `deepseek-flash`，只接入隔离站点的 DevOps 操作。测试方给出以下一条消息，没有再提示安装顺序或补充工具用法。
+
+> 帮我在本机从零部署一下 Loom 全家桶吧，能装的都装好跑起来，别动别的环境，装不了的告诉我缺什么。
+
+一次 Run 完成，13 项中 10 项实际运行。50 次模型调用，57 次工具调用，调用失败 0 次。工具分布为 2 次 search_tools、9 次 inspect、13 次 preview、10 次 apply、20 次 get_operation、3 次 options。55 次 DevOps 调用由验收程序按隔离连接逐项核准。至最后一次模型回复共 169.11 秒，其中首次批准前等待约 57.6 秒。模型调用合计 49.07 秒。累计输入含重复上下文，不能据此推算未缓存费用。
+
+| 实际检查 | 结果 |
+| --- | --- |
+| 进程启动顺序 | PostgreSQL → Redis → OIS → OIC → Registry → RA → Chat → Memory → Scene → DevOps |
+| 数据库 | DevOps 分配器在同一 PostgreSQL 集群中为 OIS、RA、Chat 和独立 DevOps 建立了四个不同的库 |
+| 事件与 OI | 合成 Chat 消息发送后能补读，Redis 通知流长度增加。OIS 实际列出 Code Mode、Chat、Registry 和 Memory |
+| 阻塞项 | Magpie 缺固定网关镜像、网络和配置。Diagram 缺渲染镜像和文件交换空间。One 缺组合镜像、外部 OIS 配对和独立数据卷 |
+
+这次目标环境预先登记了来源快照、原生程序、位置、授权、随机端口和组合契约。站点适配器根据绑定检查运行顺序，注入 Redis 和 OIS 的地址与临时凭据。实测未覆盖通用凭据签发、从公开仓库完整构建或生产切换。独立验证后关闭了临时站点。
