@@ -58,7 +58,8 @@ class Routing(unittest.TestCase):
         catalog = self.control("reader")
         self.assertFalse(catalog["can_manage"])
         self.assertNotIn("access_token", catalog)
-        self.assertEqual(catalog["repositories"], [dict(full_name="Acme/Private", default_branch="trunk")])
+        self.assertNotIn("repositories", catalog)
+        self.assertEqual(catalog["authorizations"][0]["owner"], "Acme")
         self.assertTrue(self.control()["can_manage"])
         self.rpc.return_value = {"url": "https://github.com.example.org/login/oauth/authorize"}
         with self.assertRaises(Refusal):
@@ -79,20 +80,35 @@ class Routing(unittest.TestCase):
         self.config.clear()
         self.assertFalse(self.control()["configured"])
         self.assertIsNone(github_app.reader("operator", REPO["full_name"]))
+        with patch.object(github_app, "HTTPSConnection") as connect:
+            response = connect.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b'{"full_name":"Acme/Open","private":false}'
+            data = dict(repository="https://github.com/acme/open")
+            state = self.control("operator", "check", data)
+            self.assertEqual((state["state"], state["can_manage"]), ("public", False))
+            connect.return_value.request.assert_called_once_with(
+                "GET", "/repos/acme/open", headers={"User-Agent": "Loom-DevOps"})
+            response.status = 404
+            self.assertEqual(self.control("operator", "check", data)["state"], "unmatched")
+            response.status = 429
+            with self.assertRaisesRegex(Refusal, "github_unavailable"):
+                self.control("operator", "check", data)
         self.rpc.assert_not_called()
 
     def test_check_uses_only_the_read_identity_and_returns_a_commit(self):
-        self.rpc.return_value = dict(repository="acme/private", private=True,
-                                     commit=COMMIT, access_token="never")
-        data = dict(repository=REPO["full_name"])
+        resolved = dict(repository="acme/private", private=True, commit=COMMIT, access_token="never")
+        self.rpc.side_effect = [dict(allowed=True), resolved]
+        data = dict(repository="https://github.com/Acme/Private.git")
         self.assertEqual(self.control("reader", "check", data),
-                         dict(repository="acme/private", private=True, commit=COMMIT))
+                         dict(repository="Acme/Private", owner="Acme", can_manage=False,
+                              state="authorized", private=True, commit=COMMIT))
         self.assertEqual(self.rpc.call_args.args[0][1], (self.root / "read").read_text())
-        self.assertEqual(self.rpc.call_args.args[1:], ("resolve", dict(data, ref="HEAD")))
+        self.assertEqual(self.rpc.call_args.args[1:], ("resolve", dict(repository="Acme/Private", ref="HEAD")))
         for extra in (dict(ref="main"), dict(repository="bad/path/evil")):
             with self.assertRaises(Refusal):
                 self.control("reader", "check", {**data, **extra})
-        self.rpc.return_value["repository"] = "somebody/else"
+        self.rpc.side_effect = [dict(allowed=True), dict(resolved, repository="somebody/else")]
         with self.assertRaises(Refusal):
             self.control("reader", "check", data)
         with self.assertRaises(Refusal):
@@ -103,6 +119,36 @@ class Routing(unittest.TestCase):
             with self.assertRaises(Refusal):
                 github_app.call("stranger", ORIGIN, "b" * 64, "github_app.start", {}, scope=self.root)
             managed.assert_not_called()
+
+    def test_check_reports_scope_and_public_fallback_without_switching_accounts(self):
+        source = dict(repository="https://github.com/Acme/Private")
+        for reason, error in (("scope", "github_app_scope"), ("disconnected", "github_app_disconnected"),
+                              ("unmatched", "github_app_required")):
+            self.rpc.return_value = dict(allowed=False, reason=reason)
+            with patch.object(github_app, "public", return_value=False):
+                self.assertEqual(self.control("operator", "check", source)["state"], reason)
+                with patch.object(github, "_download", side_effect=Refusal("github_not_found")):
+                    with self.assertRaisesRegex(Refusal, error):
+                        github.fetch(source["repository"], self.root / "snapshot", actor="operator")
+            with patch.object(github_app, "public", return_value=True):
+                self.assertEqual(self.control("operator", "check", source)["state"], "public")
+        self.rpc.side_effect = Refusal("github_unavailable")
+        with self.assertRaisesRegex(Refusal, "github_unavailable"):
+            self.control("operator", "check", source)
+
+    def test_selected_disconnect_and_owner_specific_links(self):
+        self.config["_managed"] = True
+        rows = [dict(id="a", slug="first", owner="alice", kind="personal", installation_id=13, connected=True),
+                dict(id="b", slug="second", owner="team", kind="organization", installation_id=16, connected=True)]
+        self.rpc.return_value = dict(authorizations=rows)
+        status = self.control()["authorizations"]
+        self.assertEqual(status[0]["settings_url"], "https://github.com/settings/installations/13")
+        self.assertEqual(status[1]["settings_url"], "https://github.com/organizations/team/settings/installations/16")
+        for args in ({}, {"id": "../a"}, {"id": "b", "owner": "team"}):
+            with self.assertRaises(Refusal):
+                self.control("operator", "disconnect", args)
+        self.control("operator", "disconnect", {"id": "b"})
+        self.assertEqual(self.rpc.call_args.args[1:], ("app_disconnect", {"id": "b"}))
 
 
 class Managed(unittest.TestCase):
@@ -134,9 +180,11 @@ class Managed(unittest.TestCase):
         def control(action, args=None, session="c" * 64):
             return github_app.call("admin", ORIGIN, session, "github_app." + action, args or {},
                                    scope=self.root)
-        expected = dict(configured=True, connected=False, can_manage=True,
-                        registration_required=True, repositories=[])
+        expected = dict(configured=True, can_manage=True, external=False, authorizations=[])
         self.assertEqual(control("status"), expected)
+        with self.assertRaisesRegex(Refusal, "denied"):
+            github_app.call("viewer", ORIGIN, "d" * 64, "github_app.start", {}, scope=self.root,
+                            read_only=True)
         response = control("start", dict(organization="Acme"))
         self.assertEqual(response["manifest"]["redirect_url"], ORIGIN + "/github/callback")
         self.assertEqual(urlsplit(response["url"]).path, "/organizations/Acme/settings/apps/new")
@@ -150,8 +198,9 @@ class Managed(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, "github_login_expired"):
             control("finish", dict(state=state, code="e" * 32), session="d" * 64)
         self.assertIsNone(github_app.reader("admin", "Acme/Public", scope=self.root))
-        with self.assertRaisesRegex(Refusal, "github_access_denied"):
-            control("check", dict(repository="Acme/Private"))
+        with patch.object(github_app, "public", return_value=False):
+            check = control("check", dict(repository="https://github.com/Acme/Private"))
+            self.assertEqual(check["state"], "unmatched")
 
 
 @unittest.skipUnless(os.getenv("LOOM_TEST_GITHUB_USE"), "set LOOM_TEST_GITHUB_USE to trusted github-use source")
@@ -171,7 +220,7 @@ class BrowserIntegration(unittest.TestCase):
             return dict(access_token="user", token_type="bearer")
         if path.startswith("/user/installations?"):
             return dict(installations=[installation], total_count=1)
-        if path == "/app/installations/99":
+        if path in ("/app/installations/99", "/repos/acme/private/installation"):
             return installation
         if path.startswith(("/user/installations/99/repositories?", "/installation/repositories?")):
             return dict(repositories=[REPO], total_count=1)
@@ -201,14 +250,14 @@ class BrowserIntegration(unittest.TestCase):
         with ExitStack() as stack:
             stack.enter_context(patch.object(sys, "path", [os.environ["LOOM_TEST_GITHUB_USE"], *sys.path]))
             import broker
-            import web_manifest
+            import managed
             stack.enter_context(patch("github_read.https", side_effect=self.upstream))
             stack.enter_context(patch("web_manifest.https", side_effect=self.upstream))
             stack.enter_context(patch("github_read.app_jwt", return_value="fixture"))
             t = test_management.Trial()
             stack.callback(t.doCleanups)
             t.setUp()
-            t.site["grants"]["operator"].update(token_env="TEST_CONSOLE", github_hosts=["team"])
+            t.site["grants"]["operator"].update(token_env="TEST_CONSOLE", github_hosts=["team"], actions=["*"])
             t.site["github"] = dict(team=dict(domains=[], static_image="nginx:1.28-alpine",
                                               slots=[dict(network="test")]))
             t.write()
@@ -227,13 +276,14 @@ class BrowserIntegration(unittest.TestCase):
                 names.append(f"127.0.0.1:{listen(manager).server_port}")
             edge = listen(Edge(("127.0.0.1", 0), ",".join(names), interval=.05))
             origin = f"http://127.0.0.1:{edge.server_port}"
-            root = t.root / "broker"
-            service = broker.Server(broker.Broker(root / "broker.json"), 0)
-            web_manifest.setup(root, origin, port=service.server_port, admins=["operator"])
-            listen(service)
+            root = github_managed.scope(t.db, t.site, "operator")
+            worker = managed.ManagedBroker(root, origin)
+            service = listen(broker.Server(worker, 0))
+            info = dict(worker.keys, base_url=f"http://127.0.0.1:{service.server_port}")
+            stack.enter_context(patch.object(github_managed, "_endpoint", return_value=info))
             credential = secrets.token_hex(32)
             stack.enter_context(patch.dict(os.environ, TEST_CONSOLE=credential,
-                                           LOOM_GITHUB_BINDINGS_FILE=str(root / "manager/bindings.json")))
+                                           LOOM_GITHUB_BINDINGS_FILE=""))
             deadline = time.monotonic() + 3
             while len(edge.candidates()) < 2 and time.monotonic() < deadline:
                 time.sleep(.05)
@@ -246,4 +296,4 @@ class BrowserIntegration(unittest.TestCase):
                                     capture_output=True, timeout=55, encoding="utf-8")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(self.downloaded)
-            self.assertIsNone(github_app.reader("operator", "Acme/Private"))
+            self.assertIsNone(github_app.reader("operator", "Acme/Private", scope=root))

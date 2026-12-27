@@ -71,6 +71,90 @@ class Intake(unittest.TestCase):
         self.fixture.trial.write()
         answer = self.fixture.ask("options", query)
         self.assertNotIn("github_register", answer["hint"])
+        for intent in ("github_register", "connect"):
+            result = self.fixture.ask("options", dict(intent=intent))
+            self.assertEqual((result["items"], result["next"]), ([], "stop"))
+            self.assertIn("GitHub", result["hint"])
+        self.fetch.assert_not_called()
+
+    def test_agent_uses_only_the_url_and_refreshes_the_saved_repository(self):
+        agent = self.site["grants"]["agent"] = dict(
+            actions="discover status preflight get_operation publish save_project build deploy check_updates read_github_app".split(),
+            approvals=["save_project", "publish", "read_github_app"],
+            environments=["team"], github_hosts=["team"])
+        self.fixture.trial.write()
+        fetch = self.fetch.side_effect
+
+        def read(repo, path, **options):
+            if options["scope"] is None:
+                raise Refusal("github_app_required")
+            options["provenance"].update(authorization="github_app", private=True, installation_id=321)
+            return fetch(repo, path, **options)
+
+        self.fetch.side_effect = read
+        ask = self.fixture.ask
+        personal = "https://github.com/Alice/Site"
+        register, = ask("interaction.options", dict(intent="github_register"), actor="agent")["items"]
+        plan = ask("interaction.preview", dict(ref=register["ref"], changes=dict(repository=personal)), actor="agent")
+        self.assertEqual(plan["candidate_origin"]["authorization"], "github_app")
+        saved = ask("interaction.apply", dict(plan_ref=plan["plan_ref"], confirm=True), actor="agent")
+        self.assertFalse(saved["deployed"])
+        repository = "https://github.com/Example/Private"
+        connect, = ask("interaction.options", dict(intent="connect"), actor="agent")["items"]
+        self.assertEqual(connect["required"], ["repository"])
+        draft = ask("interaction.preview", dict(ref=connect["ref"], repository=repository), actor="agent")
+        self.assertEqual(draft["candidate_origin"]["authorization"], "github_app")
+        ask("interaction.apply", dict(plan_ref=draft["plan_ref"], confirm=True), actor="agent")
+        drain(self.db)
+        self.commit = "2" * 40
+        check = dict(deployment=draft["deployment"], updates=True)
+        update = ask("interaction.inspect", check, actor="agent")
+        self.assertEqual(update["update_state"], "available")
+        self.assertEqual(update["candidate_origin"]["commit"], self.commit)
+        self.assertEqual(update["update_source"]["authorization"], "github_app")
+        self.assertIn("自动匹配", update["update_source"]["hint"])
+        self.assertNotIn("installation_id", compact([plan, draft, update]))
+        self.assertEqual([(call.args[0], call.kwargs["actor"]) for call in self.fetch.call_args_list],
+                         [(personal, "agent"), (repository, "agent"), (repository, "agent")])
+        agent["approvals"].remove("read_github_app")
+        self.fixture.trial.write()
+        denied = ask("interaction.inspect", check, actor="agent")
+        self.assertEqual((denied["update_state"], denied["code"]), ("unavailable", "github_app_required"))
+        self.assertIsNone(self.fetch.call_args.kwargs["scope"])
+
+    def test_agent_gets_actionable_github_failures_without_retry_or_a_plan(self):
+        running = self.preview()
+        self.execute(running)
+        ask = self.fixture.ask
+        register, = ask("interaction.options", dict(intent="github_register"))["items"]
+        connect, = ask("interaction.options", dict(intent="connect"))["items"]
+        self.assertEqual(register["required"], ["repository"])
+        repo = dict(repository="https://github.com/Example/Private")
+        check = dict(deployment=running["deployment"], updates=True)
+        before = self.db.all("github_preview")
+        for code, hint in (
+                ("github_app_required", "仓库也可能不存在"),
+                ("github_app_scope", "加入该仓库"),
+                ("github_authorization_pending", "组织所有者批准"),
+                ("github_app_disconnected", "重新连接"),
+                ("github_access_denied", "不要切换身份重试"),
+                ("github_unavailable", "稍后用原参数重试")):
+            with self.subTest(code=code):
+                self.fetch.reset_mock()
+                self.fetch.side_effect = Refusal(code, installation_id="hidden")
+                for args in (dict(ref=register["ref"], changes=repo), dict(ref=connect["ref"], **repo)):
+                    blocked = ask("interaction.preview", args)
+                    self.assertEqual((blocked["state"], blocked["code"]), ("blocked", code))
+                    self.assertIn(hint, blocked["hint"])
+                    self.assertNotIn("plan_ref", blocked)
+                    self.assertNotIn("hidden", compact(blocked))
+                update = ask("interaction.inspect", check)
+                self.assertEqual((update["update_state"], update["change"]), ("unavailable", False))
+                self.assertEqual(update["code"], code)
+                self.assertIn(hint, update["hint"])
+                self.assertIn("已登记的快照", update["hint"])
+                self.assertEqual(self.fetch.call_count, 3)
+        self.assertEqual(self.db.all("github_preview"), before)
 
     def test_public_onboarding_uses_common_preview_and_apply(self):
         ask = self.fixture.ask
@@ -223,7 +307,7 @@ class Intake(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 self.assertEqual(ask("preview", dict(draft, **invalid))["state"], "blocked")
         register, = ask("options", dict(intent="github_register"))["items"]
-        for field in ("actor", "github_service", "service", "token"):
+        for field in ("actor", "github_service", "service", "token", "account", "owner", "installation_id"):
             with self.subTest(field=field):
                 with self.assertRaisesRegex(Refusal, "invalid_fields"):
                     ask("preview", dict(draft, **{field:"untrusted"}))
@@ -231,6 +315,12 @@ class Intake(unittest.TestCase):
                 blocked = ask("preview", dict(ref=register["ref"], changes=changes))
                 self.assertEqual(blocked["code"], "invalid_fields")
                 self.assertNotIn("untrusted", str(blocked))
+        bad_url = dict(repository="https://github.com/Example/Private?token=untrusted")
+        for args in (dict(draft, **bad_url), dict(ref=register["ref"], changes=bad_url)):
+            blocked = ask("preview", args)
+            self.assertEqual(blocked["code"], "invalid_github_url")
+            self.assertIn("https://github.com/owner/repo", blocked["hint"])
+            self.assertNotIn("untrusted", str(blocked))
         edit, = ask("options", dict(intent="app_edit", application="demo"))["items"]
         self.assertNotIn("build_provider", edit["optional"])
         self.assertEqual(ask("preview", dict(ref=edit["ref"], changes=settings))["state"], "blocked")

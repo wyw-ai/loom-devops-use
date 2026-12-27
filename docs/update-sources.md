@@ -8,17 +8,18 @@
 
 ### 从左下角设置绑定
 
-新安装和已有站点更新 Manager 后默认提供绑定。管理员从左下角进入[设置 → GitHub App 绑定](console.md#在设置中绑定-github-app)，根据仓库归属选择个人或组织，前往 GitHub 创建只读 App、安装并确认身份。未绑定时仍可匿名获取公开源码。点击「验证读取」可查看获准仓库默认分支的提交，无须登记应用、分配部署位置或启动构建。
+新装与升级的 Manager 默认提供[设置 → GitHub App 绑定](console.md#在设置中绑定-github-app)。个人和各组织分别授权，安装范围在 GitHub 管理。添加应用时粘贴地址即可检查，私仓读取可验证默认分支提交，检查不登记应用或触发部署。
 
 - Manager 首次使用时按需启动随包提供的 github-use 子进程。只监听临时回环端口，不向子进程传递站点令牌或数据库连接串。系统需要 OpenSSL 命令。升级不改变现有个人登录、安装授权、构建方式、部署池或更新来源。
 - 使用对外管理台的准确 HTTPS 地址。本机也可用回环地址。入口须保留 Host、Origin 和会话头，并允许 `GET /github/callback`，不记录回调查询参数。旧版固定入口也需要更新白名单。随包的入口可将此请求内部改写为 `/` 并去掉查询参数，保留浏览器地址，禁止外部跳转。登录交接期间使用同一浏览器。
 - 共享站点目录下的 `github-app-<站点 UUID>` 跨版本保留。所有 Manager 必须以相同权限访问同一私有目录，并支持原子更名、文件锁与 SQLite 事务。将该目录纳入加密备份，禁止挂载给构建或业务容器。更换域名时需处理原 GitHub App 回调地址，系统不会自动把已有授权迁给新域名。
-- 内置管理台操作员和具备管理及审批权限的站点管理员可以绑定。普通 Agent 不会自动获得私仓目录。已有 `LOOM_GITHUB_BINDINGS_FILE` 的 `web_app` 优先，仍使用指定服务与管理员、读者名单。独立主机或无法共享本地文件系统的部署可使用[独立 github-use 服务](https://github.com/wyw-ai/loom-oi-apps/blob/main/apps/github-use/REGISTER.md#devops)。
-- 当前一个站点绑定一个安装。新建 App 只读仓库内容和元数据。Actions 工件需要对应安装额外具备 Actions 读取权限。已指定 `github_service` 的独立宿主仍使用对应映射，手工快照需先关联真实上游。
+- 新增授权分别保存在该目录的 `apps/<id>/registration/` 和 `apps/<id>/installation.sqlite3`。原有 `registration/`、`installation.sqlite3` 和 `manager/` 密钥原位保留。若注册中断后留下 `registering-<hash>/` 或旧版 `registering/`，先核对 GitHub 应用与本地密钥。升级前未完成的授权应在升级后重新发起，已有注册请从原记录继续。
+- 内置管理台操作员和具备管理及审批权限的站点管理员可以绑定。Agent 使用内置授权读取私仓时，站点需明确授予相应身份[读取权限](spec/reference/projects.md#github-access)，并单独核准应用和环境范围。已有 `LOOM_GITHUB_BINDINGS_FILE` 的 `web_app` 优先，仍使用指定服务与管理员、读者名单。独立主机或无法共享本地文件系统的部署可使用[独立 github-use 服务](https://github.com/wyw-ai/loom-oi-apps/blob/main/apps/github-use/REGISTER.md#外接独立-broker)。
+- 原有安装继续生效，保留原仓库范围。主动重新授权后跟随 GitHub 安装范围。新增授权独立保存，断开一项不影响其他授权。默认只读仓库内容和元数据。读取工作流工件还需 Actions 读取权限。独立宿主的 `github_service` 保留显式映射。
 
 ### 个人登录和独立向导
 
-登记普通仓库时，公开源码可以匿名取件。私有仓库由操作者在 RA 或管理台连接 GitHub。为该操作者在 `LOOM_GITHUB_BINDINGS_FILE` 的 `actors` 映射中绑定同一 github-use 主体。由 RA 管理身份时 DevOps 只拿该主体的 `fetch_key_file`。只有需要管理台发起设备登录时，才给独立个人账号配置可交互密钥和 `interactive: true`。共享管理员身份不得共用私人登录。退出会停止用该身份获取新的私有快照。已经固定的版本由部署权限控制。
+公开源码可以匿名取件。若希望操作者使用自己的 GitHub 登录读取私仓，可在 RA 或管理台连接个人账号。为该操作者在 `LOOM_GITHUB_BINDINGS_FILE` 的 `actors` 映射中绑定同一 github-use 主体。由 RA 管理身份时 DevOps 只拿该主体的 `fetch_key_file`。只有需要管理台发起设备登录时，才给独立个人账号配置可交互密钥和 `interactive: true`。共享管理员身份不得共用私人登录。退出会停止用该身份获取新的私有快照。已经固定的版本由部署权限控制。
 
 **只需一次性准备安装包**时，在受信的工作站上设置上述文件路径，再执行 `python -B -m host.github_kit --actor 操作者标识 --out 新目录`。可用 `--commit` 指定期望的 main 提交。命令仅取回并核对清单、宿主包和设备 Bundle，返回两份摘要。独立安装身份可改用 `--service site-release`。只交付已确认的包和摘要，保留 [宿主预检和接管](host-management.md) 的明确授权、恢复演练与健康门槛。安装包不会带走工作站授权。
 

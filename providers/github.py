@@ -68,6 +68,7 @@ def _download(slug, revision, output, deadline):
             conn.request("GET", f"/{slug}/tar.gz/{revision or 'HEAD'}",
                          headers={"User-Agent": "Loom-DevOps"})
             with conn.getresponse() as response:
+                require(response.status != 404, "github_not_found")
                 require(response.status == 200, "github_unavailable")
                 length = response.length
                 require(length is None or length <= MAX_DOWNLOAD, "github_source_too_large")
@@ -207,7 +208,7 @@ def fetch(url, destination, *, revision=None, actor=None, scope=None, branch="HE
     slug = canonical(url).removeprefix("https://github.com/")
     validate_options(build_provider, branch, workflow, artifact)
     proof = {} if provenance is None else provenance
-    app = None if service else github_app.reader(actor, slug, scope=scope)
+    app, match = (None, {}) if service else github_app.match(actor, slug, scope=scope)
     bound = app or github_access.binding(service or actor, service=bool(service))
     if service:
         require(bound and github_access.metadata(bound, "status", {}).get("mode") == "installation",
@@ -223,7 +224,8 @@ def fetch(url, destination, *, revision=None, actor=None, scope=None, branch="HE
                 raise
             bound = None
     if workflow:
-        require(bound, "github_login_required")
+        require(bound, {"scope": "github_app_scope", "disconnected": "github_app_disconnected",
+                        "unmatched": "github_app_required"}.get(match.get("reason"), "github_login_required"))
     if revision is not None:
         revision = _commit(revision)
     dst = Path(destination)
@@ -242,7 +244,13 @@ def fetch(url, destination, *, revision=None, actor=None, scope=None, branch="HE
             else:
                 with tempfile.TemporaryFile(dir=tmp) as data, tempfile.TemporaryFile(dir=tmp) as raw:
                     ref = revision or (None if branch == "HEAD" else "refs/heads/" + branch)
-                    _download(slug, ref, data, deadline)
+                    try:
+                        _download(slug, ref, data, deadline)
+                    except Refusal as exc:
+                        if exc.code != "github_not_found" or github_app.public(slug):
+                            raise
+                        reason = {"scope": "github_app_scope", "disconnected": "github_app_disconnected"}
+                        raise Refusal(reason.get(match.get("reason"), "github_app_required")) from None
                     data.seek(0)
                     with gzip.GzipFile(fileobj=data, mode="rb") as gzip_stream:
                         _copy(gzip_stream, raw, MAX_ARCHIVE, deadline)

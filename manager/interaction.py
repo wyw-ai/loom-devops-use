@@ -17,31 +17,42 @@ EDITABLE = {
     "backup": "data",
     "restore": "data backup_id destination",
 }
-APP_SETUP = ("请管理员先在「设置 → GitHub App 绑定」检查可读仓库。若站点尚未启用，参考 github-use 安装向导"
+APP_SETUP = ("请管理员在「设置 → GitHub App 绑定」核对所属账号或组织，在应用中粘贴地址验证权限。若需单独配置后台取件，参考 github-use 安装向导"
              "（https://github.com/wyw-ai/loom-oi-apps/blob/main/apps/github-use/REGISTER.md），"
              "仅选择所需仓库，再由站点管理员绑定。支持 CI 交付的服务也可请管理员接入主干 CI 签收"
              "（loom-devops-use 的 docs/update-sources.md#server-ci）。请勿提供个人凭据。")
-PERSONAL_LOGIN = ("请先在「设置 → GitHub App 绑定」确认仓库在可读列表中。也可在已绑定的 RA 或管理台连接个人 GitHub，无需自建 GitHub App。若无登录入口，"
-                  "请站点管理员为当前身份启用 github-use 个人授权。勿向 Agent 提供令牌或设备码。")
+PERSONAL_LOGIN = ("请本人在已绑定的 RA 或管理台连接个人 GitHub，无需自建 GitHub App。若无登录入口，"
+                  "请站点管理员为当前身份启用个人授权。勿向 Agent 提供令牌或设备码。")
+APP_APPROVAL = "组织仓库可能需要组织所有者批准。勿向 Agent 提供令牌或设备码。"
 HINT = {
     "github_build_pending": "已接收，后台构建中。请稍后再次检查更新，当前运行版本未变更。",
     "github_login_required": PERSONAL_LOGIN,
     "github_login_expired": PERSONAL_LOGIN,
     "github_configuration": "请站点管理员检查 github-use 的站点绑定或个人授权配置，勿向 Agent 提供凭据。",
-    "github_access_denied": "请在「设置 → GitHub App 绑定」核对仓库授权和工作流产物读取权限。使用个人 GitHub 连接时请核对本人权限。",
-    "github_not_authorized": "请核对个人 GitHub 账号的仓库权限。" + PERSONAL_LOGIN,
+    "github_app_required": "当前身份未匹配到 GitHub App 授权，仓库也可能不存在。请先核对仓库地址。若地址正确，"
+                           "请站点管理员在「设置 → GitHub App 绑定」补充对应个人账号或组织的授权，并核对当前身份的读取权限。" + APP_APPROVAL,
+    "github_app_scope": "仓库所属账号或组织已绑定，但授权范围未覆盖此仓库。请核对仓库名，"
+                        "由管理员在 GitHub 安装设置中加入该仓库。沿用旧范围的授权还需在「设置 → GitHub App 绑定」重新授权。" + APP_APPROVAL,
+    "github_authorization_pending": "GitHub 授权尚未完成。请等待审批，获批后再用原参数重试。" + APP_APPROVAL,
+    "github_app_disconnected": "该仓库的 GitHub App 连接已断开。请管理员在「设置 → GitHub App 绑定」重新连接原账号或组织。不要切换身份重试。",
+    "github_access_denied": "GitHub 拒绝访问。请核对当前 GitHub App 或个人 GitHub 连接的仓库读取权限，下载工作流产物还需 Actions 读取权限。不要切换身份重试。",
+    "github_not_authorized": "请核对当前个人 GitHub 连接的仓库权限，不要切换身份重试。",
     "github_service_authorization_required": "无人值守更新缺少 GitHub App 安装授权。" + APP_SETUP,
     "github_service_access_denied": "请核对无人值守更新的 GitHub App 安装范围及仓库读取权限。" + APP_SETUP,
     "github_service_configuration": "请站点管理员检查无人值守更新使用的 github-use 绑定与 GitHub App 配置。",
     "github_service_source_unavailable": "未找到更新来源。请管理员核对仓库、分支、产物及 GitHub App 安装范围。",
-    "github_unavailable": "请核对仓库地址、分支，稍后重试。私有仓库请本人在已绑定的 RA 或管理台连接 GitHub。",
-    "github_not_found": "请核对仓库与分支。私有仓库请本人在已绑定的 RA 或管理台连接 GitHub，并核对读取权限。",
+    "github_unavailable": "GitHub 暂时不可用。请稍后用原参数重试，无需更改授权。",
+    "github_timeout": "GitHub 请求超时。请稍后用原参数重试，无需更改授权。",
+    "github_not_found": "未找到仓库或分支。请核对仓库地址、分支和当前授权的读取范围，不要切换身份重试。",
     "github_no_matching_run": "该提交还没有成功的工作流运行。请核对分支与工作流，构建成功后再试。",
     "github_artifact_not_found": "请核对对应提交的成功工作流是否上传了同名产物，产物是否已过期。",
     "github_workflow_not_found": "未找到工作流。请核对仓库内的工作流文件名，例如 build.yml。",
     "github_artifact_unavailable": "无法下载产物，请核对工作流、产物名、有效期和 GitHub 读取权限。",
     "github_rate_limited": "GitHub 请求次数已达上限，请稍后重试。",
     "github_edit_required": "已有应用请用 options(intent=app_edit,application=应用名) 修改构建设置。",
+    "project_conflict": "应用与现有登记冲突。先用 inspect(query=应用名或仓库地址) 核对来源。确认要单独登记另一 GitHub 应用时，用 application 指定不同的名称。",
+    "github_source_policy_required": "请站点管理员为单独登记 GitHub 应用指定默认来源策略，无需选择 GitHub 账号。",
+    "invalid_github_url": "repository 只填 https://github.com/owner/repo 形式的仓库地址，勿附加凭据、分支或文件路径。",
     "invalid_github_branch": "请填写分支名，留空时省略 branch 使用默认分支。",
     "invalid_build_options": "使用 github_actions 时须填写 workflow 文件名和 artifact 产物名。devops 请省略这两项。",
     "invalid_build_provider": "build_provider 只能选 devops 或 github_actions。",

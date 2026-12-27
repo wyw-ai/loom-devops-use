@@ -63,6 +63,7 @@ TOOLS = {
     "options": action(
         "接管已有 DevOps 或初始化新系统用 area=system。发布 OIApp 或 Bundle 到 Registry 用 intent=distribute 和 application 包名，自动重组受影响的 Bundle，不安装设备。"
         "应用、发布、域名、公网节点和线路变更先用此工具。按应用或来源、服务名、域名搜候选。"
+        "新 GitHub 仓库先用 inspect(query=仓库地址) 查重。仅登记选 github_register，同时首发选 connect。仓库地址传给 preview，省略 options 的 query。"
         "环境指站点内的环境，不是 Host。新部署选 launch，复用成品选 reuse，结果含各版本的使用方 used_by，无需逐个查详情。唯一匹配时以返回的 ref 调 preview，多解先确认。"
         "仅登记来源没有匹配项时停止，告知需要管理员批准。不要猜位置或 ID。", **OBJECT, **PAGING, **PACKAGE,
         query=string("应用、环境、来源、部署或域名的名称片段。要做的动作填 intent"),
@@ -71,9 +72,10 @@ TOOLS = {
                       "复用 reuse，回滚 rollback，扩容缩容 scale，单副本操作 replica，重启 restart，停机 stop，下线 undeploy。其他任务可按 area 查。")),
     "preview": action(
         "预览变更，使用 options 的 ref。通常只传 ref，省略即沿用原清单。blocked 时按提示处理。"
+        "GitHub 仓库按地址自动匹配当前身份可用的个人或组织 GitHub App 授权，无需选择账号或查询仓库列表。勿传令牌、安装编号或设备码。"
         "用户要求实际执行且 ready、approval=approved 时才用 apply(plan_ref, confirm=true) 提交一次，仅预览则停止。",
         "ref", ref=string("候选引用，非部署 ID"), domain=string("需要新增的域名"),
-        repository=string("connect 用 GitHub HTTPS 仓库地址。已绑定的仓库自动使用 GitHub App，其他私仓需个人授权。勿传令牌"),
+        repository=string("仅 connect，填 https://github.com/owner/repo。github_register 用 changes.repository"),
         application=string("仅 connect，可选应用名"),
         branch=string("connect 用分支名，默认 HEAD"),
         build_provider=string("connect 默认 devops。github_actions 取固定提交已成功的工作流产物",
@@ -89,7 +91,7 @@ TOOLS = {
                      additionalProperties=False),
         replicas=dict(type="integer", minimum=1, description="scale 使用 preview(ref,replicas=目标总数)，不要传 changes"), ingress=LIST, add=LIST, update=LIST, remove=LIST,
         data=string("数据键"), backup_id=string(), destination=string("", "new", "replace"),
-        changes=dict(type="object", description="仅候选注明 parameter=changes 或维护策略时填写。github_register 与 GitHub 应用的 app_edit 在此填写 branch、build_provider、workflow、artifact，登记须给 repository。gateway_attach 传 resources 数组，空数组只关联。gateway_adopt 和 gateway_release 只选候选列出的资源键，gateway_detach 传空对象。edge_add 关联环境、line_bind 建立或切换线路时，transport 按候选选择，省略则沿用已有方式或站点默认。")),
+        changes=dict(type="object", description="仅候选注明 parameter=changes 或维护策略时填写。github_register 只需填 repository，GitHub 应用的 app_edit 沿用已登记的仓库地址。按候选选填 branch、build_provider、workflow、artifact。gateway_attach 传 resources 数组，空数组只关联。gateway_adopt 和 gateway_release 只选候选列出的资源键，gateway_detach 传空对象。edge_add 关联环境、line_bind 建立或切换线路时，transport 按候选选择，省略则沿用已有方式或站点默认。")),
     "apply": action(
         "执行已获准的部署或变更。确认用户要求执行且预览已批准，同时传原 plan_ref 和 confirm=true，只提交一次。"
         "排队或执行中用 get_operation 查询至终态，禁止重复发布。",

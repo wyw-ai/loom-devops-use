@@ -17,7 +17,7 @@ _lock = threading.Lock()
 _children = {}
 
 
-def scope(db, site, actor):
+def scope(db, site, actor, *, read_only=False):
     """Only a site administrator or the built-in console operator. Never infer from actor names."""
     grant = site.get("grants", {}).get(actor, {})
     actions, approvals = grant.get("actions", []), grant.get("approvals", [])
@@ -25,9 +25,16 @@ def scope(db, site, actor):
         return None
     capability = ("save_project" if grant.get("token_env") == "LOOM_DEVOPS_LOCAL_CONSOLE"
                   else "manage_github_app")
+    if (read_only and ("read_github_app" in actions or "*" in actions)
+            and ("read_github_app" in approvals or "*" in approvals)):
+        return db.path / ("github-app-" + db.site_id.hex)
     if (capability in actions or "*" in actions) and (capability in approvals or "*" in approvals):
         return db.path / ("github-app-" + db.site_id.hex)
     return None
+
+
+def read_scope(db, site, actor):
+    return scope(db, site, actor, read_only=True)
 
 
 def _validate(origin):
@@ -100,8 +107,12 @@ def configuration(root, actor, origin=None):
         return {}
     try:
         require(root.resolve() == root, "github_configuration")
-        record = root / "registration/registration.json"
-        if record.exists():
+        records = [root / "registration/registration.json"]
+        records.extend((root / "apps").glob("*/registration/registration.json"))
+        for record in records:
+            if not record.is_file():
+                continue
+            require(record.resolve() == record, "github_configuration")
             callback = loads(record.read_bytes())["callback"]
             require(isinstance(callback, str) and callback.endswith("/github/callback"),
                     "github_configuration")
@@ -113,7 +124,7 @@ def configuration(root, actor, origin=None):
             return {}
         _validate(origin)
         info = _endpoint(root, origin)
-        return dict(base_url=info["base_url"],
+        return dict(_managed=True, base_url=info["base_url"],
                     services={"managed": dict(key_file=info["read_key_file"])},
                     web_app=dict(service="managed", admins=[actor], origin=origin,
                                  control_key_file=info["control_key_file"]))

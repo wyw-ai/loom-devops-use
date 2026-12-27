@@ -52,7 +52,18 @@
 | 编辑已有应用 | `options(intent="app_edit", application=…)` | `preview(ref, changes={…})`。只有候选列出构建设置时才可修改。提交构建设置将读取并固定新快照，保留原仓库、端口和已运行的 Release。只改 `display_name`、`description` 无需访问 GitHub |
 | 发布已登记版本 | `options(intent="launch", application=…, environment=…)` | 以 `preview(ref, domain?)` 核对固定的 `revision`。已有成品用 `reuse`，更新已有部署先[检查来源](#updates) |
 
-`repository` 只接受 `https://github.com/owner/repo` 形式的仓库地址。公开仓库源码支持匿名读取。读私有仓库或下载工作流产物时，站点自动匹配已授权主体和仓库对应的 GitHub App，也支持当前操作者的个人连接。不要传账号、令牌、设备码或本机路径。授权、分支或产物不可用时按返回的 `code` 和 `hint` 处理。没有匹配的成功运行时等待对应提交构建成功。
+`repository` 只接受 `https://github.com/owner/repo` 形式的仓库地址。公开仓库源码支持匿名读取。读私有仓库或下载工作流产物时，站点按完整地址自动匹配当前身份可用的个人或组织 GitHub App 授权，也支持当前操作者的个人连接。不要传账号、安装编号、令牌、设备码或本机路径。编辑构建设置和检查更新时沿用已登记的地址，每次取件重新核对授权。
+
+遇到阻塞时按返回的 `code` 和 `hint` 处理。涉及绑定的操作由管理员在[站点设置](../../console.md#在设置中绑定-github-app)完成。
+
+| 返回码 | 下一步 |
+| --- | --- |
+| `github_app_required` | 先核对仓库地址，仓库也可能不存在。地址正确时请管理员补充所属个人账号或组织的授权，并核对当前身份的读取权限 |
+| `github_app_scope` | 核对仓库名、GitHub 安装范围和组织审批状态。旧授权要扩大范围时请在原记录重新授权 |
+| `github_app_disconnected` | 重新连接该账号或组织 |
+| `github_access_denied` | 停止并核对当前授权的仓库和工件读取权限，勿切换身份重试 |
+| `github_unavailable`、`github_timeout` | 等待上游恢复后用原参数重试 |
+| `github_no_matching_run` | 等待对应提交的工作流运行成功 |
 
 新应用的 `branch` 默认为 `HEAD`（仓库默认分支），`build_provider` 默认为 `devops`（DevOps 从源码构建）。选择 `github_actions` 时须指定 `workflow` 工作流文件名与 `artifact` 确切产物名。当前只读取指定提交已有的成功工作流产物，不触发工作流。编辑时未提交的字段沿用原设置。切回 `devops` 时省略 `workflow` 和 `artifact`，旧选择随提交清除。应用接入条件见[GitHub 来源与运行环境](projects.md#github)。
 

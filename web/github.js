@@ -58,116 +58,179 @@ function githubRedirect(result){
   }
 }
 
-function githubRepositoryChooser(input,account){
-  // A prefilled URL here can only come from the authenticated directory.
-  let selected=input.value;
-  function selectedSource(){
-    const fromApp=selected&&selected===input.value.trim();
-    hint.hidden=!fromApp;
-    account.hidden=!!fromApp;
-  }
-  function pick(url){
-    selected=input.value=url;
-    input.dispatchEvent(new Event('input',{bubbles:true}));
-    input.focus();
-  }
-  const hint=node('div','gh-source',svg('shield'),'已从 GitHub App 选择');
-  const choose=button('选择已授权仓库',()=>githubAppDialog({pick}),'text','branch');
-  choose.setAttribute('aria-haspopup','dialog');
-  // Keep the button outside the label so activating it never toggles the field.
-  const row=node('div','github-repository');
-  input.parentNode.before(row);
-  row.append(input.parentNode,choose);
-  row.after(hint);
-  input.addEventListener('input',selectedSource);
-  selectedSource();
+// Keep URL checks in sync with the importer. Never send or remember credentials,
+// extra paths, or query parameters entered in place of a repository URL.
+function githubRepositoryName(value){
+  const match=/^https:\/\/github\.com\/([a-z0-9][a-z0-9-]{0,38})\/([a-z0-9._-]{1,104})\/?$/i.exec(value.trim());
+  if(!match)return '';
+  const [,owner,raw]=match,name=raw.replace(/\.git$/i,'');
+  if(owner.endsWith('-')||owner.includes('--')||!name||name.length>100||['.','..'].includes(name)||/\.git$/i.test(name))return '';
+  return owner+'/'+name;
 }
 
-function githubRepositoryRow(repo,onChoose){
-  const name=node('span','grow',node('b','',repo.full_name),node('small','','默认分支 · '+repo.default_branch));
-  const entry=button('',()=>onChoose('https://github.com/'+repo.full_name),'gh-repo');
-  entry.replaceChildren(svg('folder'),name,svg('right'));
-  const proof=node('small','gh-proof');
-  proof.setAttribute('role','status');
-  const check=button('验证读取',async()=>{
-    check.disabled=true;
-    proof.textContent='正在读取默认分支…';
-    try{
-      const result=await call('github_app.check',{repository:repo.full_name});
-      if(result.repository?.toLowerCase()!==repo.full_name.toLowerCase()||
-         typeof result.private!=='boolean'||!/^[a-f0-9]{40}$/i.test(result.commit))
-        throw Error('github_unavailable');
-      proof.replaceChildren(result.private?'已读取私有仓库 · ':'已读取公开仓库 · ',node('code','',result.commit.slice(0,8)));
-    }catch(e){
-      if(e!==stale)proof.textContent=errorText[e.message]||'无法读取默认分支，请核对 GitHub App 授权。';
-    }finally{check.disabled=false}
-  },'text');
-  check.title='只读取默认分支的最新提交，不会登记或发布应用';
-  check.setAttribute('aria-label','验证读取 '+repo.full_name);
-  return node('div','gh-row',entry,check,proof);
+function githubScopeLink(url){
+  if(!/^https:\/\/github\.com\/(?:organizations\/[a-z0-9-]+\/)?settings\/installations\/[1-9]\d*$/i.test(url))return null;
+  return link(url,'管理仓库范围');
 }
 
-function githubRepositories(repos,onChoose){
-  const query=node('input'),matches=node('div','gh-repos'),count=node('small');
-  query.type='search';query.placeholder='搜索仓库名称';query.autocomplete='off';
-  query.setAttribute('aria-label',query.placeholder);
-  count.setAttribute('aria-live','polite');
-  function filter(){
-    const term=query.value.trim().toLowerCase();
-    const found=repos.filter(r=>r.full_name.toLowerCase().includes(term));
-    count.textContent=term?'匹配 '+found.length+' 个仓库':'可读取 '+repos.length+' 个仓库';
-    matches.replaceChildren();
-    if(!found.length)matches.append(node('p','',term?'没有匹配的仓库':'暂无可读仓库。请在 GitHub 核对安装范围。'));
-    let cursor=0;
-    function more(){
-      for(const repo of found.slice(cursor,cursor+30)){
-        matches.append(githubRepositoryRow(repo,onChoose));
-        cursor++;
-      }
-      if(cursor<found.length)matches.append(button('加载更多',e=>{e.currentTarget.remove();more()},'text more','down'));
+const githubApproval='正在等待组织批准。通过后请在对应的组织下关联已有授权。';
+function githubBindingProblem(callback){
+  if(callback?.cancelled)return '已取消 GitHub 授权。';
+  if(callback?.invalid)return '授权回调不完整。请重新发起绑定。';
+  if(callback?.pending)return githubApproval;
+  if(!callback?.error)return '';
+  const code=callback.error.message;
+  return ({
+    denied:'当前账号没有 GitHub App 管理权限。请联系站点管理员。',
+    github_configuration:'GitHub App 配置不完整。请联系站点管理员检查绑定服务和回调地址。',
+    github_https_required:'请通过本站的 HTTPS 地址打开管理台，再到「设置」绑定 GitHub App。',
+    github_origin_mismatch:'本站已在其他地址注册 GitHub App。请从首次注册时使用的管理台地址打开「设置」。',
+    github_login_expired:'授权已过期。请重新检查后再次前往 GitHub。',
+    github_authorization_pending:githubApproval,
+    github_access_denied:'未能确认安装权限。请用获准访问该安装和仓库的 GitHub 账号重新授权。',
+    github_unavailable:'暂时无法连接 GitHub。请稍后重试。'
+  })[code]||errorText[code]||'未能确认绑定状态，请稍后重试。';
+}
+
+// Only the validated repository URL and form type survive a trip to GitHub.
+// Never serialize the editor, session reference, plan, or callback parameters.
+const githubDraftSlot='loom.github-intake';
+function clearGithubDraft(){
+  try{sessionStorage.removeItem(githubDraftSlot)}catch{}
+}
+function saveGithubDraft(){
+  const repository=namedFields().repository.value.trim();
+  if(!githubRepositoryName(repository))return;
+  sessionStorage.setItem(githubDraftSlot,JSON.stringify({
+    repository,publish:$('action').value==='publish_github',expires:Date.now()+20*60*1000
+  }));
+}
+function takeGithubDraft(){
+  try{
+    const saved=sessionStorage.getItem(githubDraftSlot);
+    if(!saved)return;
+    clearGithubDraft();
+    const draft=JSON.parse(saved);
+    if(draft.expires>Date.now()&&githubRepositoryName(draft.repository))return draft;
+  }catch{} // Unavailable storage or invalid data must not interrupt the callback.
+}
+
+async function githubResume(callback){
+  const draft=takeGithubDraft();
+  if(!draft||draft.publish&&!choices.onboarding)return githubAppDialog({callback});
+  history.replaceState(null,'');
+  // Request fresh options and leave preview and publishing to the operator.
+  if(draft.publish)githubEditor();
+  else{
+    const opening=networkEditor('github_register'),version=formVersion;
+    await opening;
+    if(version!==formVersion)return;
+  }
+  const {repository}=namedFields();
+  if(!$('editor').open||!repository||repository.readOnly)return;
+  repository.value=draft.repository;
+  repository.dispatchEvent(new Event('input',{bubbles:true}));
+  const issue=githubBindingProblem(callback);
+  const note=node('p','gh-return',issue||'已恢复仓库地址，请核对其他设置后再预览。');
+  note.setAttribute('role',issue?'alert':'status');
+  repository.parentNode.before(note);
+}
+
+function githubRepositoryAccess(input,account){
+  const hint=node('div','gh-source');
+  hint.id='githubSource';
+  hint.setAttribute('role','status');
+  input.setAttribute('aria-describedby',hint.id);
+  input.autocomplete='off';input.autocapitalize='none';input.spellcheck=false;
+  input.parentNode.after(hint);
+  let timer,version=0;
+  const active=()=>input.isConnected&&$('editor').open;
+  function show(tone,message,...actions){
+    const icon=tone==='ok'?'shield':tone==='gh-wait'?'refresh':'branch';
+    hint.className='gh-source '+tone;
+    hint.replaceChildren(node('div','gh-note',svg(icon),message));
+    const tools=actions.filter(Boolean);
+    if(tools.length)hint.append(node('div','gh-tools',...tools));
+    account.hidden=tone==='ok';
+  }
+  function manage(owner,id){
+    githubAppDialog({owner,id,onClose:check});
+  }
+  function report(result,name){
+    const owner=name.split('/')[0];
+    const {state,private:isPrivate,commit,can_manage,id,settings_url}=result;
+    if(result.repository?.toLowerCase()!==name.toLowerCase())throw Error('github_unavailable');
+    if(state==='public'||state==='authorized'){
+      const proof=/^[0-9a-f]{40}$/i.test(commit)?' · 默认分支 '+commit.slice(0,8):'';
+      const visibility=isPrivate?'私有仓库':isPrivate===false?'公开仓库':'仓库';
+      const label=state==='public'?'公开仓库 · 可直接读取':
+        visibility+' · 已匹配 '+owner+' 的 GitHub App 授权';
+      return show('ok',label+proof);
     }
-    more();
-    matches.scrollTop=0;
+    const message={
+      unmatched:'未匹配到 '+owner+' 的授权。请核对地址。若是私有仓库，请绑定所属的个人账号或组织。',
+      scope:'已绑定 '+owner+'，但无法读取此仓库。请核对地址、GitHub 安装范围和组织审批状态。'+
+        (result.scope==='legacy'?'原授权需重新授权后才会跟随 GitHub 的安装范围。':''),
+      disconnected:owner+' 的授权未连接。请继续安装或关联已有授权。',
+      pending:githubApproval
+    }[state];
+    if(!message)throw Error('github_unavailable');
+    const scope=can_manage!==false&&state==='scope'&&githubScopeLink(settings_url);
+    if(scope)scope.onclick=()=>window.addEventListener('focus',()=>{
+      if(scope.isConnected&&active())check();
+    },{once:true});
+    const action=state==='unmatched'?'去绑定 GitHub App':state==='disconnected'?'重新连接':'检查授权';
+    const manageButton=can_manage!==false&&button(action,()=>manage(owner,id),'text');
+    if(manageButton)manageButton.setAttribute('aria-haspopup','dialog');
+    show('warn',message+(can_manage===false?' 请联系站点管理员。':''),scope,manageButton,retry());
   }
-  query.oninput=filter;
-  filter();
-  return node('div','gh-directory',node('div','bar',node('h3','','选择仓库'),count),query,matches);
+  const retry=()=>button('重新检查',check,'text','refresh');
+  async function check(){
+    clearTimeout(timer);
+    timer=null;
+    const current=++version,repository=input.value.trim(),name=githubRepositoryName(repository);
+    if(!active()||!repository)return;
+    if(!name)return show('warn',errorText.invalid_github_url);
+    const fresh=()=>active()&&current===version&&input.value.trim()===repository;
+    show('gh-wait','正在检查仓库读取权限…');
+    try{
+      const result=await call('github_app.check',{repository});
+      if(fresh())report(result,name);
+    }catch(e){
+      if(!fresh()||e===stale)return;
+      const state={github_app_required:'unmatched',github_app_scope:'scope',
+        github_app_disconnected:'disconnected',github_authorization_pending:'pending'}[e.message];
+      if(state)return report({state,repository:name},name);
+      const message={github_unavailable:'GitHub 暂时不可用，请稍后重试。',
+        github_timeout:'检查仓库超时，请稍后重试。',denied:'当前账号无权检查站点授权，请联系站点管理员。'}[e.message];
+      show('warn',message||errorText[e.message]||'暂时无法检查仓库，请稍后重试。',retry());
+    }
+  }
+  input.addEventListener('input',()=>{
+    version++;
+    clearTimeout(timer);
+    hint.replaceChildren();
+    account.hidden=false;
+    timer=input.value.trim()?setTimeout(check,420):null;
+  });
+  input.addEventListener('blur',()=>{if(timer)check()});
+  if(input.value)check();
 }
 
-// Settings and the intake picker share the same fresh, site-scoped directory.
-function githubAppDialog({callback,pick}={}){
+function githubAppDialog({callback,owner,id,onClose}={}){
   const dialog=$('picker'),body=picker('GitHub App 绑定',''),root=node('div','gh-settings');
-  if(callback)dialog.addEventListener('close',()=>{
+  dialog.addEventListener('close',()=>{
     if(history.state?.githubBinding)history.replaceState(null,'');
+    onClose?.();
   },{once:true});
-  $('taskScope').textContent=pick?'选择来源':'设置';
+  $('taskScope').textContent='设置';
   body.replaceChildren(root);
   const active=()=>dialog.open&&root.isConnected;
-  function choose(url){
-    dialog.close();
-    if(!pick)return networkEditor('github_register',{repository:url});
-    if($('editor').open)pick(url);
-  }
   const reload=()=>request('status');
-  function failure(message,retry=true){
+  function failure(message){
     const detail=node('p','',message);
     detail.setAttribute('role','alert');
-    root.replaceChildren(detail);
-    if(retry)root.append(button('重新检查',reload,'normal','refresh'));
-  }
-  function problem(e){
-    const reason={
-      denied:'当前账号没有 GitHub App 管理权限。请联系站点管理员。',
-      github_configuration:'GitHub App 配置不完整。请联系站点管理员检查绑定服务和回调地址。',
-      github_https_required:'请通过本站的 HTTPS 地址打开管理台，再到「设置」绑定 GitHub App。',
-      github_origin_mismatch:'本站已在其他地址注册 GitHub App。请从首次注册时使用的管理台地址打开「设置」。',
-      github_login_expired:'授权已过期。请重新检查后再次前往 GitHub。',
-      github_authorization_pending:'正在等待组织批准。通过后请重新检查，并关联已有授权。',
-      github_access_denied:'未能确认安装权限。请用获准访问该安装和仓库的 GitHub 账号重新授权。',
-      github_unavailable:'暂时无法连接 GitHub。请稍后重试。'
-    }[e.message];
-    const retry=!['denied','github_https_required','github_origin_mismatch'].includes(e.message);
-    failure(reason||errorText[e.message]||'未能确认绑定状态，请稍后重试。',retry);
+    root.replaceChildren(detail,button('重新检查',reload,'normal','refresh'));
   }
   async function request(action,args={}){
     const pending=node('p','gh-wait',svg('refresh'),({
@@ -178,66 +241,90 @@ function githubAppDialog({callback,pick}={}){
     try{
       const result=await call('github_app.'+action,args);
       if(!active())return;
-      if(result.url)return githubRedirect(result);
+      if(result.url){
+        if(onClose){
+          try{saveGithubDraft()}
+          catch{
+            if(!confirm('浏览器无法暂存仓库地址，返回后需重新填写。继续前往 GitHub？'))return reload();
+          }
+        }
+        return githubRedirect(result);
+      }
       render(result);
-    }catch(e){
-      if(!active()||e===stale)return;
-      problem(e);
+    }catch(error){
+      if(!active()||error===stale)return;
+      clearGithubDraft();
+      failure(githubBindingProblem({error}));
     }
+  }
+  function card(auth,admin){
+    const {id,owner,kind,slug,connected,scope,settings_url}=auth;
+    const type={organization:'组织',personal:'个人账号'}[kind]||'GitHub 账号';
+    const name=owner||slug||type;
+    const info=node('div','grow',node('h3','',name),
+      node('small','',[type,owner&&slug].filter(Boolean).join(' · ')));
+    const title=node('div','gh-account',node('span','mark',svg(kind==='organization'?'flow':'branch')),info,
+      connected?badge('已绑定','ok'):badge('未绑定','warn'));
+    const row=node('section','gh-card',title);
+    row.setAttribute('aria-label',name);
+    if(scope==='legacy')row.append(node('p','','沿用原有仓库范围。重新授权后将跟随 GitHub 上的安装范围。'));
+    if(!admin)return row;
+    const tools=node('div','gh-tools');
+    if(connected){
+      const scopeLink=githubScopeLink(settings_url);
+      if(scopeLink)tools.append(scopeLink);
+    }else tools.append(button('继续安装',()=>request('start',{id}),'text','external'));
+    tools.append(button(connected?'重新授权':'关联已有授权',()=>request('start',{id,existing:true}),'text'));
+    if(connected)tools.append(node('div','spacer'),button('解除绑定',()=>{
+      if(confirm('解除本站与 '+name+' 的绑定？后续将无法通过此授权读取仓库。其他授权、已有部署和 GitHub 上的安装会保留。'))
+        return request('disconnect',{id});
+    },'text danger'));
+    row.append(tools);
+    return row;
+  }
+  function addAuthorization(prefill){
+    const org=node('input');
+    org.placeholder='例如 acme';org.value=prefill||'';
+    org.autocomplete='off';org.autocapitalize='none';org.spellcheck=false;
+    org.maxLength=39;org.required=true;org.pattern='[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*';
+    const submit=node('button','primary','添加组织授权',svg('external'));
+    const form=node('form','gh-bind',node('label','','GitHub 组织名',org),submit);
+    form.onsubmit=safe(()=>request('start',{organization:org.value.trim()}));
+    const personal=button('添加个人授权',()=>request('start'),'normal','plus');
+    const steps=node('details','gh-steps',node('summary','','如何在 GitHub 完成授权？'),
+      node('ol','',node('li','','在仓库所属的个人账号或组织下创建 GitHub App。组织仓库请由组织所有者操作。'),
+        node('li','','建议在 GitHub 选择「Only select repositories」，勾选所需仓库，再点「Install」。'),
+        node('li','','点击「Authorize」确认身份。需要审批时，请等待组织批准后再关联已有授权。')));
+    return node('div','gh-add',node('div','bar',node('h3','','添加授权'),personal),
+      form,node('p','','组织授权会直接在该组织下创建 GitHub App，请由组织所有者操作。'),steps);
   }
   function render(data){
-    const {configured,connected,registration_required,can_manage,slug,owner,repositories=[]}=data;
-    const status=connected?badge('已绑定','ok'):badge(configured?'未绑定':'无权限');
-    const title=connected?owner:(slug||'站点授权');
-    const info=node('div','grow',node('h3','',title),node('small','',connected?slug:location.host));
-    root.replaceChildren(node('div','gh-account',node('span','mark',svg('branch')),info,status));
+    const {configured,can_manage,external,authorizations=[]}=data;
     if(!configured){
-      root.append(node('p','','当前账号无权查看本站的 GitHub App 绑定。请联系站点管理员核对权限。公开仓库仍可直接填写地址。'),
+      root.replaceChildren(badge('无权限'),
+        node('p','','当前账号无权查看本站的 GitHub App 绑定。请联系站点管理员核对权限。公开仓库仍可直接填写地址。'),
         button('重新检查',reload,'normal','refresh'));
       return;
     }
-    if(!can_manage&&!connected){
-      root.append(node('p','','请联系站点管理员绑定 GitHub App。绑定后可在这里选择仓库。'),
-        button('重新检查',reload,'normal','refresh'));
-      return;
-    }
-    const existing=button(connected?'重新授权':'关联已有授权',()=>request('start',{existing:true}),'text');
-    if(connected){
-      const refresh=button('刷新仓库',reload,'text','refresh');
-      const remove=button('解除绑定',()=>{
-        if(confirm('解除本站与 '+owner+' 的绑定？后续将无法通过此授权读取仓库。已有部署继续运行，GitHub 上的安装会保留。'))
-          return request('disconnect');
-      },'text danger');
-      const actions=node('div','gh-tools',refresh);
-      if(can_manage)actions.append(existing,node('div','spacer'),remove);
-      root.append(actions);
-      if(can_manage)root.append(node('p','','如需添加仓库，请在 GitHub 修改安装范围，再点「重新授权」。'));
-      root.append(githubRepositories(repositories,choose));
-      return;
-    }
-    const steps=node('ol','gh-steps');
-    if(registration_required)steps.append(node('li','',node('b','','创建 GitHub App。'),
-      '组织私有仓库须在所属组织下创建 App。请组织所有者填写组织名，个人仓库留空。点击下方按钮后，在 GitHub 确认创建。'));
-    steps.append(node('li','',node('b','','安装应用。'),'在 GitHub 选择「Only select repositories」，勾选所需仓库，点击「Install」。'),
-      node('li','',node('b','','确认授权。'),'用能访问这些仓库的账号点击「Authorize」，返回本站选择仓库。退出个人账号后，本站仍可读取。'));
-    root.append(steps);
-    const form=node('form','gh-bind');
-    const organization=node('input');
-    if(registration_required){
-      organization.placeholder='留空则创建到个人账号';
-      organization.autocomplete='off';organization.spellcheck=false;
-      organization.maxLength=39;organization.pattern='[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*';
-      form.append(node('label','','GitHub 组织名（可选）',organization));
-    }
-    const start=node('button','primary',registration_required?'创建并绑定 GitHub App':'前往 GitHub 绑定',svg('external'));
-    form.append(node('div','gh-tools',start,registration_required?null:existing));
-    form.onsubmit=safe(()=>request('start',organization.value.trim()?{organization:organization.value.trim()}:{}));
-    root.append(form);
+    const intro=node('p','','创建或重新授权后，本站对安装范围内的仓库内容和元数据有只读权限。之后在 GitHub 增减仓库，本站权限会随之变化。');
+    root.replaceChildren(intro);
+    if(external)root.append(node('p','','本站使用外部 GitHub 授权服务。请联系站点管理员添加其他账号或组织。'));
+    if(onClose)root.append(node('p','','离开本站前只暂存仓库地址。授权返回后请重新填写其他设置。'));
+    const records=authorizations.filter(a=>!a.registration_required);
+    const matched=records.find(a=>a.id===id||owner&&a.owner?.toLowerCase()===owner.toLowerCase());
+    const add=can_manage&&(!external||authorizations.some(a=>a.registration_required))&&addAuthorization(matched?'':owner);
+    if(!matched&&owner&&add)root.append(add);
+    const header=node('div','bar',node('h3','','站点授权'),button('重新检查',reload,'text','refresh'));
+    root.append(header);
+    if(!records.length)root.append(node('p','','未绑定。公开仓库可直接粘贴地址。'));
+    if(matched)root.append(card(matched,can_manage));
+    for(const auth of records)if(auth!==matched)root.append(card(auth,can_manage));
+    if(!can_manage)root.append(node('p','','请联系站点管理员绑定 GitHub App 或调整授权。'));
+    else if(add&&!add.isConnected)root.append(add);
+    if(onClose)root.append(button('返回表单',()=>dialog.close(),'normal'));
   }
-  if(callback?.cancelled)failure('已取消 GitHub 授权。');
-  else if(callback?.pending)failure('正在等待组织批准。通过后请重新检查，并关联已有授权。');
-  else if(callback?.invalid)failure('授权回调不完整。请重新发起绑定。');
-  else if(callback?.error)problem(callback.error);
+  const issue=githubBindingProblem(callback);
+  if(issue)failure(issue);
   else if(callback?.result)render(callback.result);
   else reload();
 }
@@ -248,7 +335,7 @@ function githubAccessGuide() {
   const ci = link('https://github.com/wyw-ai/loom-devops-use/blob/main/docs/update-sources.md#server-ci',
     '接入主干 CI 签收');
   return node('details', 'github-guide', node('summary', '', 'GitHub 授权怎么选？'),
-    node('p', '', node('b', '', '站点访问　'), '私有仓库可在「设置 → GitHub App 绑定」授权，仓库或组织管理员批准后点「选择已授权仓库」。独立配置服务请参阅',
+    node('p', '', node('b', '', '站点访问　'), '可在「设置 → GitHub App 绑定」添加个人或组织授权，由仓库或组织管理员在 GitHub 维护仓库范围。粘贴地址后自动匹配授权。独立配置服务请参阅',
       wizard, '。'),
     node('p', '', node('b', '', '个人访问　'), '公开源码可直接读取。要临时读取其他私有仓库，可登录自己的 GitHub 账号，无需自建 GitHub App。请勿向 Agent 提供令牌或设备码。'),
     node('p', '', node('b', '', '沿用 CI　'), '没有 GitHub App 时，支持 CI 交付的服务也可请管理员', ci,
@@ -299,6 +386,7 @@ window.githubLogin = async function githubLogin(root) {
       } else {
         deviceCode = '';
         if (!res.methods?.includes('device')) {
+          text.className = 'gh-optional';
           text.textContent = '读取私有仓库，可在「设置 → GitHub App 绑定」授权，或在 RA 登录个人 GitHub 账号。';
           return;
         }

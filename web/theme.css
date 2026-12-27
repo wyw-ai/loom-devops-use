@@ -263,53 +263,48 @@ dd button{display:inline}
 .github-guide a{color:var(--purple)}
 .github-build{margin-bottom:18px}
 .github-build label{min-width:0}
-.github-repository{display:grid;grid-template-columns:1fr auto;column-gap:8px;align-items:end;margin-bottom:16px}
-.scroll .github-repository label{min-width:0;margin:0}
-.github-repository .text{min-height:40px;gap:5px}
-.gh-source{display:flex;align-items:center;gap:6px;color:var(--green);margin:-7px 0 16px;font-size:13px}
-.gh-source .ico{width:15px}
-.gh-settings{display:flex;flex-direction:column;align-items:stretch;gap:16px;padding:20px 25px 8px}
-.gh-settings>p{line-height:1.75;color:var(--second)}
+.gh-source:empty{display:none}
+.gh-source,.gh-return{color:var(--second);font-size:13px;line-height:1.65}
+.gh-source{margin:-5px 0 18px}
+.gh-source.ok{color:var(--green)}
+.gh-source.warn,.gh-return[role=alert]{color:var(--amber)}
+.gh-source.warn+.github-access .gh-optional{display:none}
+.gh-return{margin-bottom:12px}
+.gh-note{display:flex;gap:7px;align-items:flex-start}
+.gh-note .ico{width:16px;height:16px;margin-top:2px}
+.gh-settings,.gh-add{display:flex;flex-direction:column;align-items:stretch;gap:12px}
+.gh-settings{padding:20px 25px 8px}
+.gh-settings p,.gh-steps{line-height:1.7;color:var(--second)}
 .gh-settings>button{align-self:start}
-.gh-steps{margin:0;padding-left:1.4em;font-size:13px;line-height:1.7;color:var(--second)}
-.gh-steps li+li{margin-top:8px}
-.gh-steps li::marker{color:var(--purple);font-weight:620}
-.gh-steps b{color:var(--ink)}
+.gh-card{padding:14px;background:var(--bg);border:1px solid var(--line);border-radius:15px}
 .gh-account,.gh-tools,.gh-wait{display:flex;align-items:center;gap:12px}
-.gh-account{padding:14px;background:var(--bg);border:1px solid var(--line);border-radius:15px}
-.gh-account .mark{color:var(--purple);background:var(--lavender)}
 .gh-account small{margin-top:3px}
 .gh-account .badge{flex:none}
-.gh-tools{flex-wrap:wrap;gap:8px}
-.gh-account+.gh-tools{margin:-8px -5px 0}
+.gh-card p{margin-top:9px}
+.gh-tools{flex-wrap:wrap;gap:8px;margin:6px -5px -4px;font-size:13px}
 .gh-tools .text{gap:4px}
-.gh-directory{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
-.gh-repos{overflow:auto;max-height:min(38dvh,352px);overscroll-behavior:contain}
-.gh-repos>p{padding:12px 0}
-.gh-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
-.gh-proof{grid-column:1/-1}
-.gh-proof:not(:empty){margin:-6px 9px 10px 39px;color:var(--second)}
-.gh-proof code{font-size:inherit;color:var(--green)}
-.gh-repo{width:100%;padding:12px 9px;border-radius:10px;gap:12px;text-align:left;color:var(--muted)}
-.gh-repo:hover{background:var(--soft);color:var(--purple)}
-.gh-repo:focus-visible{outline-offset:-2px}
-.gh-repo b{font-weight:560;color:var(--ink)}
-.gh-repo small{margin-top:4px}
-.gh-repo .ico:first-child{color:var(--accent)}
-@media(max-width:520px){
+.gh-tools a{padding:5px}
+.gh-add{border-top:1px solid var(--line);margin-top:4px;padding-top:16px}
+.gh-settings>p+.gh-add{border:0;padding-top:0;margin-bottom:8px}
+.gh-bind{display:grid;align-items:end;grid-template-columns:minmax(0,1fr) auto;gap:10px}
+.scroll .gh-bind label{margin:0}
+.gh-bind .primary{min-height:40px}
+.gh-steps{font-size:13px}
+.gh-steps summary{width:fit-content;cursor:pointer;color:var(--purple)}
+.gh-steps ol{margin:10px 0 0;padding-left:1.4em}
+.gh-steps li+li{margin-top:8px}
+.gh-steps li::marker{color:var(--purple);font-weight:620}
+@media(max-width:460px){
   .gh-settings{padding:16px 16px 3px}
-  .gh-account{padding:11px;gap:9px}
-  .gh-tools{gap:4px}
-  .github-repository{grid-template-columns:1fr}
-  .github-repository .text{justify-self:start;padding-left:0}
+  .gh-card{padding:11px}
+  .gh-account{gap:9px}
+  .gh-tools{column-gap:4px;row-gap:1px}
+  .gh-bind{grid-template-columns:minmax(0,1fr)}
 }
 @media(prefers-reduced-motion:no-preference){
   .gh-wait .ico{animation:spin .85s linear infinite}
-  .gh-directory,.gh-bind{animation:rise .22s var(--ease)}
-  .gh-repo .ico:last-child{transition:transform .2s var(--ease)}
-  .gh-repo:hover .ico:last-child{transform:translateX(3px)}
+  .gh-card,.gh-bind{animation:rise .22s var(--ease)}
 }
-#buildHint{margin-top:-7px}
 @media(max-width:460px){.github-build .pair{grid-template-columns:1fr;gap:0}}
 #fields label:has(select[name=environment]){gap:6px}
 .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}

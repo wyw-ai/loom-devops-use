@@ -680,7 +680,10 @@ function fabricFields(intent,s,offer){
   }else if(intent==='github_register'){
     const repo=field('repository','GitHub 仓库地址',s.repository||'',{type:'url',hint:'https://github.com/owner/repo'});
     githubBuildFields(repo.parentNode);
-    readExtra=c=>Object.assign(c,githubSettings(namedFields()));
+    readExtra=c=>{
+      validate(repo,githubRepositoryName(repo.value),errorText.invalid_github_url);
+      Object.assign(c,githubSettings(namedFields()));
+    };
     field('application','应用标识（可选）','',{hint:'默认取自仓库名',optional:true});
     field('port','容器服务端口（可选）','',{type:'number',optional:true});
   }else if(intent==='edge_add'||intent==='line_bind'){

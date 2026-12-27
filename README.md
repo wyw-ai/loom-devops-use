@@ -35,7 +35,7 @@ python start.py demo
 - [向 Registry 分发软件包](docs/registry.md)说明 CI、发布进程和设备的分工。[Agent 契约](docs/spec/reference/actions.md#distribution)和[验收标准](docs/spec/goals/acceptance.md#distribution)说明怎样核对关联 Bundle 和设备隔离。
 - [检查更新与追溯版本](docs/spec/reference/actions.md#updates)说明怎样核对运行制品和候选，确认后更新指定部署。管理员可[接入 CI 交付、工作区或固定镜像](docs/update-sources.md)。
 - [添加应用 → 从模板选择](docs/console.md#添加应用)展示 Loom 和官方配套服务。站点[标记已批准的来源](docs/official-services.md)并分配运行位置后，在网页确认一次即可登记并上线。内置 [PostgreSQL 和 Redis 模板](docs/data-services.md)。
-- [从网页接入 GitHub 仓库](docs/console.md)时，公开源码直接可用，私有仓库由操作者通过 github-use 授权。默认由 DevOps 构建，也可指定 GitHub Actions 的工作流和产物。可先登记，再选择环境和域名发布。管理员负责[配置接入池](docs/spec/reference/projects.md#github)和[无人值守更新授权](docs/update-sources.md#github-use)。
+- [接入 GitHub 仓库](docs/console.md#添加应用)时，管理台和 Agent 都只需仓库 HTTPS 地址。公开源码可匿名读取，私仓自动匹配当前身份可用的[个人或组织 GitHub App 授权](docs/console.md#在设置中绑定-github-app)。默认由 DevOps 构建，也可指定 GitHub Actions 的工作流和产物。可先登记，再选择环境和域名发布。管理员负责[配置接入池](docs/spec/reference/projects.md#github)和[无人值守更新授权](docs/update-sources.md#github-use)。
 - [One 项目发布](docs/iteration.md)说明离线申请、批准、Registry 分发、指定 Agent 验收、撤权与回退。维护者可以[按版本授权自动发布和持续探测](docs/iteration.md#supervision)。
 - [规范入口](docs/spec/README.md)汇总目标、架构和验收。
 - [本机 RA 验收](docs/ra-evaluation.md)从空白会话测试八种业务意图，并通过网页发送一句话完成真实发布。

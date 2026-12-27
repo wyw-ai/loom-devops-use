@@ -132,7 +132,11 @@ Object.assign(errorText,{
   invalid_build_options:'使用 GitHub Actions 时请填写工作流文件名和确切的产物名。',
   invalid_github_branch:'请检查分支名，例如 main 或 release/v1。使用默认分支时可留空。',
   github_edit_required:'请先到应用详情的「编辑构建设置」修改构建方式或分支。',
-  github_login_required:'请在「设置」中核对 GitHub App 可读仓库，或连接有权限的个人 GitHub 账号。',
+  github_login_required:'请在「设置」中核对 GitHub App 绑定和安装范围，或连接有权限的个人 GitHub 账号。',
+  github_app_required:'请核对仓库地址。私有仓库需在「设置 → GitHub App 绑定」添加所属个人账号或组织的授权。',
+  github_app_scope:'请核对仓库地址，并在 GitHub 的安装设置中检查仓库范围和组织审批状态。',
+  github_app_disconnected:'请在「设置 → GitHub App 绑定」重新连接对应的个人账号或组织。',
+  github_authorization_pending:githubApproval,
   github_login_expired:'个人授权已过期，请重新连接自己的 GitHub 账号。',
   github_configuration:'请站点管理员检查 GitHub App 绑定服务或个人授权配置。',
   github_build_pending:'已接收，后台构建中。请稍后再次检查更新，当前运行版本未变更。',
@@ -288,6 +292,7 @@ $('theme').onclick=()=>{
   $('theme').replaceChildren(svg(dark?'sun':'moon'));
 };
 function signout(initial=false){
+  if(!initial||!githubReturn)clearGithubDraft();
   clearTimeout(expiryTimer);clearTimeout(poll);
   epoch++;revision++;panel++;formVersion++;loginRef='';env='';currentRoute='';page='project';
   choices={};resources=[];catalog=[];routeChoices=[];cache.clear();plan=job=edit=null;target={};resource={};detail={};selectedChange=null;
@@ -359,14 +364,17 @@ async function connect(resume=false){
     const index=await discover();
     notice('');$('welcome').hidden=true;$('app').hidden=false;
     install(index);await restoreView();
-    if(resume&&githubReturn)githubAppDialog({callback:githubReturn});
+    if(resume&&githubReturn)await githubResume(githubReturn);
   }catch(e){
     if(id===epoch)signout();
     throw e;
   }finally{
     const redirecting=!!githubReturn?.redirecting;
     githubReturn=null;
-    if(!loginRef&&history.state?.githubBinding)history.replaceState(null,'');
+    if(!loginRef){
+      clearGithubDraft();
+      if(history.state?.githubBinding)history.replaceState(null,'');
+    }
     form.classList.remove('busy');
     $('credential').disabled=form.querySelector('button').disabled=false;
     form.hidden=redirecting;
@@ -452,7 +460,7 @@ function addApplication(){
     const b=itemName(title,subtitle,svg(icon,'directory-art'),()=>{$('picker').close();run()},'resource');
     b.append(svg('right'));body.append(b);
   }
-  choice('repository','GitHub 仓库','绑定 GitHub App 选择私有仓库，或粘贴仓库地址。',()=>networkEditor('github_register'));
+  choice('repository','GitHub 仓库','粘贴仓库地址，自动检查读取权限。',()=>networkEditor('github_register'));
   choice('cluster','从模板选择','查找官方应用和基础服务。可预览并一键拉起。',()=>discoverServices());
   if((choices.sources||[]).some(s=>!s.registered&&!s.official))
     choice('machines','站点已授权来源','从当前站点提供的来源中选择。',registerApp);
@@ -1750,7 +1758,7 @@ function githubBuildFields(after,source={}){
   const account=githubAccount();
   after.after(account,$('githubBuildFields').content.cloneNode(true));
   const f=namedFields();
-  if(f.repository&&!f.repository.readOnly)githubRepositoryChooser(f.repository,account);
+  if(f.repository&&!f.repository.readOnly)githubRepositoryAccess(f.repository,account);
   f.build_provider.value=source.build_provider||'devops';
   f.branch.value=source.branch==='HEAD'?'':source.branch||'';
   f.workflow.value=source.workflow||'';
@@ -1791,7 +1799,7 @@ function githubEditor(project,service){
   const f=intakeForm('githubFields','publish_github',service?'从 GitHub 更新':'从 GitHub 部署',
     project?.project||'添加仓库',service?'按应用的构建设置检查更新。新填的域名会新增一个地址，保留已有入口。':
       project?'使用已登记的固定版本。需要变更分支或构建方式时，请先在应用详情中编辑构建设置。':
-      '选择 GitHub App 已授权的仓库，或填写仓库地址。核对版本后再上线。');
+      '粘贴 GitHub 仓库地址，自动检查读取权限。核对版本后再上线。');
   if(project){
     f.repository.value=project.repository;
     f.project.value=project.project;
@@ -1881,7 +1889,7 @@ function environmentDraft(f){
 }
 function githubDraft(f){
   const repository=f.repository.value.trim(),domain=f.domain.value.trim().toLowerCase();
-  validate(f.repository,/^https:\/\/github\.com\/[a-z0-9][a-z0-9-]*\/[a-z0-9._-]+\/?$/i.test(repository),errorText.invalid_github_url);
+  validate(f.repository,githubRepositoryName(repository),errorText.invalid_github_url);
   validate(f.domain,!domain||domain.includes('.')&&domain.split('.').every(part=>/^[a-z0-9][a-z0-9-]{0,62}$/.test(part)&&!part.endsWith('-')),errorText.invalid_domain);
   const draft={environment:f.environment.value,...(domain?{domain}:{})};
   if(f.repository.dataset.pinned!=='yes')draft.repository=repository;

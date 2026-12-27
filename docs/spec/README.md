@@ -29,7 +29,7 @@
 
 ## 设计目标
 
-[GitHub 接入和构建](goals/acceptance.md#github-use)要求管理台与 Agent 复用同一份来源和发布记录。匿名用户可以接入公开源码，登录后可使用本人获准的私有仓库。普通应用优先由 DevOps 构建，有现成 GitHub Actions 的项目可以选择取件。官方服务的持续更新使用独立的只读授权或已核验的交付通道。
+[GitHub 接入和构建](goals/acceptance.md#github-use)要求管理台与 Agent 复用同一份来源和发布记录。匿名用户可以接入公开源码，私仓按地址匹配个人或组织安装，也可使用本人授权。普通应用优先由 DevOps 构建，有现成 GitHub Actions 的项目可以选择取件。官方服务的持续更新使用独立的只读授权或已核验的交付通道。
 
 [应用和环境的两种视图](architecture/deployment.md#views)共享一份状态。[资源装配](reference/runtime.md#assembly)应让 Agent 只给出应用和目标环境就能获得确定方案。授权、容量、依赖健康、持久数据和影响范围有疑问时必须在动手前停下。
 

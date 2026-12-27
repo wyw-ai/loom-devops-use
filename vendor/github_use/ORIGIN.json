@@ -1,14 +1,14 @@
 {
-  "commit": "abe7a8b206ba181d1d87a1a6c2b11be9c915e931",
+  "commit": "3befb211d3e4ac8da77a6ffa2bb62c63b6f4a87f",
   "license": "NOASSERTION",
   "path": "apps/github-use",
   "repository": "https://github.com/wyw-ai/loom-oi-apps",
   "sha256": {
     "broker.py": "e4159dc860a224a11aba803cdf96a835496ef159159b23cac3aafcb720cbaec6",
-    "github_read.py": "459656b2853755db1758f581d294e560428c11f2bd730467fadec864785eddfe",
-    "managed.py": "eb62ce7569bfe938cbf2dbb64741cc795e5487e0ccf7ce50af9439585c88fff8",
+    "github_read.py": "82b0645034ec2126e37b8de5dcd66d1e2aa75b26977609f9e5324ad0addaacfd",
+    "managed.py": "63001a26b183f6704cbcfce3cc10fb64aa0ca496c8e3b0791d68e26590192e7f",
     "register.py": "6cd70665f069f9dc92784332738431d049cde9d48bfdf1080ddb0a7467f395fd",
-    "web_app.py": "7ffb69a99878f0a1b4dd0a38e3648b7fdc987cefcb3c2d58e2fd989d39919473",
-    "web_manifest.py": "e024e2c81b6ecbcd2c0f3cd0ce4b8ecc3860191b266400b0d4b878ca4d438e89"
+    "web_app.py": "a32d6bf5f95e8d8942ec0e49c0fc2ed68b8758a5713b6ee6e11dfe6ea618e387",
+    "web_manifest.py": "6e6f32216eb9c32eb21f83462506eef2959b6f3b802816bd242c8ec18d67fe61"
   }
 }

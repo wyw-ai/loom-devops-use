@@ -20,7 +20,7 @@ from sdk.contract import check, digest, fields, label, new, require
 ACTIONS = ("preview_github", "publish_github", "configure_environment")
 BUILD_FIELDS = ("build_provider", "branch", "workflow", "artifact")
 BUILD_HINT = ("登记前用 inspect(query=仓库地址) 查重，省略 view。公开源码可直接读取。"
-              "已授权仓库可直接读取，权限不足时在「设置 → GitHub App 绑定」核对，或连接个人 GitHub。"
+              "私仓按完整 HTTPS 地址自动匹配个人或组织授权，无需选择账号。未覆盖时在「设置 → GitHub App 绑定」核对。"
               "branch 默认 HEAD。build_provider 默认 devops，选择 github_actions 时须填写 workflow"
               "（如 build.yml）和 artifact（精确产物名）。只读取对应提交的成功构建。")
 
@@ -400,7 +400,7 @@ def _snapshot(db, actor, target, port, pool, policy_hash):
         options = settings(target)
         provenance = {}
         commit = github.fetch(target["repository"], root, actor=actor,
-                              scope=github_managed.scope(db, db.base_site(), actor),
+                              scope=github_managed.read_scope(db, db.base_site(), actor),
                               provenance=provenance, **options)
         version = github.prepare(root, target["project"], port=port,
                                  repository=target["repository"], provenance=provenance,

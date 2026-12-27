@@ -117,6 +117,9 @@ class Handler(BaseHTTPRequestHandler):
                         require(not self.headers.get("Authorization"), "denied")
                         origin = sessions.origin(self.headers)
                         scope = github_managed.scope(db, site, actor)
+                        read_only = scope is None
+                        if read_only and req["action"] in ("github_app.check", "github_app.status"):
+                            scope = github_managed.read_scope(db, site, actor)
                         session = digest([str(db.site_id), actor, origin, self.headers["X-Loom-Console"]])
                     elif req["action"] in ("github.status", "github.login", "github.logout", "github.poll"):
                         from providers.github_access import account
@@ -139,7 +142,7 @@ class Handler(BaseHTTPRequestHandler):
             if github_control:
                 # The same broker handles both replicas. Never hold a DB slot
                 # or wake a deployment worker while GitHub answers.
-                result = github_app.call(actor, origin, session, req["action"], req["input"], scope=scope)
+                result = github_app.call(actor, origin, session, req["action"], req["input"], scope=scope, read_only=read_only)
             elif linked_status:
                 # Host probes must not hold a database slot or wake the executor.
                 if not self.server.probes.acquire(blocking=False):

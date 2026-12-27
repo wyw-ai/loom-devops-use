@@ -225,7 +225,8 @@ class Catalog:
                 ref = "connect-{}-{}".format(self.key(env), digest([self.site_hash, env])[:20])
                 row = dict(env, intent=intent, ref=ref, title=INTENTS[intent],
                            required=["repository"], optional=["domain", "application", "port", *intake.BUILD_FIELDS],
-                           build_providers=["devops", "github_actions"], hint=intake.BUILD_HINT)
+                           build_providers=["devops", "github_actions"],
+                           hint="用 preview(ref, repository=仓库地址) 登记并首发。" + intake.BUILD_HINT)
                 yield row, "publish_github", dict(environment=env["environment"]), None
             return
         if wanted & {"register", "switch_source", "remove", "build"}:
@@ -388,6 +389,8 @@ class Catalog:
                     "这里查询的是已登记来源。手上有 GitHub 仓库地址时，用 options(intent='github_register') "
                     "取得独立登记候选，再用 preview(ref, changes={repository: 仓库地址})，无需选环境。"
                     "登记不会上线。若要直接首发才选 connect。"))
+            elif args.get("intent") == "connect":
+                result.update(next="stop", hint="没有匹配的 GitHub 首发环境。请核对环境筛选和站点授权。仓库地址仅在 preview 中填写。")
             elif args.get("intent") == "register":
                 result.update(next="stop", hint="没有可登记的获准来源。请管理员先核对或批准来源。"
                               "仅登记不需要上线，不能改走 GitHub 发布。")

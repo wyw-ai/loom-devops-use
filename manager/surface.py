@@ -42,7 +42,7 @@ HINT = {
     "route_set": "新建不用填 route。域名填 domain 完整名称，裸 IP 仅填 edge 节点名。protocol 用小写 http/https/websocket/tcp/udp，port 是对外端口。policy 可用 round_robin、least_conn 或 weighted 配 weights。https 需要 cert。",
     "route_remove": "只删除选定路由，保留应用、解析和线路。",
     "replica": "从 inspect(view=replicas,deployment=...) 选择 replica 和可执行 intent，drain 摘流、resume 恢复、restart 重启。",
-    "github_register": "登记 GitHub 地址，无需环境或域名。登记后用 launch 发布固定快照。" + intake.BUILD_HINT,
+    "github_register": "用 preview(ref, changes={repository: 仓库地址}) 登记，无需环境或域名。登记后用 launch 发布固定快照。" + intake.BUILD_HINT,
 }
 
 
@@ -124,7 +124,7 @@ def choices(db, site, grant, kind):
             info["build_providers"] = ["devops", "github_actions"]
             if kind == "app_edit":
                 optional += " " + " ".join(intake.BUILD_FIELDS)
-                hint = "可修改名称、描述或构建设置。更改构建设置会核对并固定新快照，现有部署保持不变。" + intake.BUILD_HINT
+                hint = "可修改名称、描述或构建设置。更改构建设置时沿用已登记的仓库地址，重新匹配授权并固定新快照，现有部署保持不变。" + intake.BUILD_HINT
         if "transports" in info:
             modes = "，".join(TRANSPORT_HELP[t] for t in info["transports"])
             hint += "新线路省略 transport 使用 default_transport。control_port 是可选的隧道接入口。" + modes + "。"
@@ -151,6 +151,8 @@ def options(db, site, grant, args):
     result["total"] = len(rows)
     if rows:
         result["hint"] = "用 preview(ref,changes={...}) 填写候选的业务字段。"
+    elif kind == "github_register":
+        result.update(state="no_match", next="stop", hint="没有获准的 GitHub 登记候选。请站点管理员核对来源策略、资源池和当前身份的登记权限。")
     elif kind == "line_bind":
         result.update(state="no_match", hint="查 inspect(view=network) 核对节点和环境授权。新节点用 edge_add，外部管理的线路不可在此调整。")
     else:

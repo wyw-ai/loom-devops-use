@@ -45,13 +45,13 @@ def describe(source):
         private = (current.get("origin") or {}).get("private") is True
         if (current.get("origin") or {}).get("authorization") == "github_app":
             view["authorization"] = "github_app"
-            view.setdefault("hint", "该版本通过 GitHub App 读取。后续检查会重新核对操作者和仓库范围，可在「设置 → GitHub App 绑定」查看。")
+            view.setdefault("hint", "该版本通过 GitHub App 读取。后续取件按已登记的仓库地址自动匹配当前身份可用的个人或组织授权。")
         elif private or config.get("build_provider") == "github_actions":
             view["authorization"] = "personal"
-            view.setdefault("hint", "检查上游时优先使用已获准的 GitHub App 仓库，其余仓库按当前操作者的个人 GitHub 授权读取。")
+            view.setdefault("hint", "后续取件按已登记的仓库地址优先匹配当前身份可用的 GitHub App 授权，无需指定账号。")
         else:
             view["authorization"] = "personal_or_public"
-            view.setdefault("hint", "公开源码无需登录。私有仓库可在「设置 → GitHub App 绑定」授权或使用个人 GitHub 连接。")
+            view.setdefault("hint", "公开源码无需登录。站点按仓库地址自动匹配当前身份可用的 GitHub App 授权。")
     if config["kind"]=="github_release":
         if "github_service" in config:
             view["delivery"] = "github_use"

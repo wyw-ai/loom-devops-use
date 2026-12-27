@@ -47,6 +47,8 @@ async function mockSite(page,scenario) {
       : {authenticated:false});
     if (!user) return reply({error: 'denied'}, 403);
     if (action === 'github.status') return reply({authenticated:false,methods:scenario==='github'?[]:['device']});
+    if (action === 'github_app.check') return reply({repository:'example/hello',owner:'example',
+      state:scenario==='register'?'unmatched':'public',can_manage:true});
     if (action === 'github.login') return reply({pending:true,user_code:'EXAMPLE-CODE',interval:5});
     if (action === 'github.poll') return reply({authenticated:true,login:'example-owner'});
     if (action === 'options') return reply({items:[],hint:'暂无可用的部署位置'});
@@ -152,6 +154,7 @@ async function run(page, scenario) {
   if (scenario === 'register') {
     await el('taskBody').getByText('GitHub 仓库',{exact:true}).click();
     await field('repository').fill(repo.repository);
+    await el('githubSource').getByText(/未匹配到 example 的授权/).waitFor();
     assert.equal(await field('build_provider').inputValue(),'devops');
     assert.ok(await field('workflow').isHidden());
     const guide=el('fields').locator('.github-guide');
@@ -224,6 +227,8 @@ async function run(page, scenario) {
     await el('preview').click();
     await page.locator('#message[data-error]').waitFor();
     await field('repository').fill(repo.repository);
+    await el('githubSource').getByText(/公开仓库/).waitFor();
+    assert.deepEqual(inputs('github_app.check'),[{repository:repo.repository}]);
     await field('domain').fill('https://' + domain);
     await el('preview').click();
     await el('message').filter({hasText: '域名'}).waitFor();
