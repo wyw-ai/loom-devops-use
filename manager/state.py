@@ -318,7 +318,8 @@ def public(value):
 
 def page(items, actor, query):
     offset = 0
-    scope = digest([actor, {k: v for k, v in query.items() if k != "cursor"}, items])
+    # A cursor pins the result set and the next offset, not a fixed page size.
+    scope = digest([actor, {k: v for k, v in query.items() if k not in ("cursor", "limit")}, items])
     if "cursor" in query:
         n, sep, hash_value = query["cursor"].partition(".")
         require(

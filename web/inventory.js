@@ -394,6 +394,14 @@ function updateComparison(data,d){
   summary.append(node('div','comparison-values',version(review?'登记 Release':'当前 Release',data.current,data.origin),svg('right'),
     version(label,data.candidate,data.candidate_origin)));
   if(review)summary.append(reviewPanel(review));
+  const repo=data.repository_check;
+  if(repo){
+    const text=repo.state==='readable'?
+      'GitHub App 可读 · 已登记 '+repo.recorded_commit.slice(0,8)+' · 默认分支 '+repo.head.slice(0,8)+
+      (repo.different?'。提交不同，尚未核实可发布的制品。':'。提交一致，仍需核验运行制品。'):
+      repo.state==='unmatched'?'未匹配到仓库授权，请在设置中检查 GitHub App 绑定。':'暂时无法核对仓库和历史提交。';
+    summary.append(node('p','source-guidance',text));
+  }
   const current=data.current_release_id;
   const outdated=current&&d.release_id&&current!==d.release_id;
   if(outdated)summary.append(node('p','danger','部署已变化。请刷新页面后再发布。'));

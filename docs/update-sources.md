@@ -156,6 +156,8 @@ python -m manager.adoption --site "$STATE" --deployment "$DEPLOYMENT"
 
 集群中的执行器空闲时会按环境绑定复核已接管的运行实例。每个执行器一次最多复核一份，跳过已冻结的组合和归属变动的实例。复核失败不会延长有效期。接管后暂不支持单独停机，因为停机后无法继续核验运行身份。
 
+若已接管的本地包登记了 GitHub 仓库与提交，且调用身份有站点 GitHub App 读取权限，检查更新还会核对该提交与默认分支的 HEAD。结果见 `repository_check`。仅查询登记的仓库，不接受调用者指定其他地址。提交不同只说明源码记录有差异，不能自动替换 OIC 制品或推断需要重启。
+
 ## 长连接服务的滚动更新与重启
 
 当至少两个 Docker 副本均接流量、应用可自行收尾且客户端支持重连时，站点管理员可在 `site.json` 的 `environments.<环境>.slots.<位置>.units.<单元>` 中与 `members` 同级设置 `"graceful_stop_seconds": 35`（整数 1–120 秒）。OIS 自身收尾约需 22 秒。未配置时仍按原规则等待旧 worker 退出或确认目标 TCP 连接排空。

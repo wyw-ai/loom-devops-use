@@ -60,6 +60,24 @@ class Takeover(TestCase):
         self.assertIsNone(self.inspect()["running_replicas"])
         self.assertEqual((self.t.data / "file").read_text(), "kept")
 
+    def test_drift_clears_registered_health_even_without_replica_projection(self):
+        from manager.state import Grant
+        self.row.update(state="drift", ready=False, reason="network_changed")
+        self.record()
+        site = self.db.site()
+        result = {"health": "healthy"}
+        api.add_consistency(self.db, site, Grant(site, "@local"), self.db.get("deployment", self.key), result)
+        self.assertEqual(result["health"], "unknown")
+        self.assertEqual(result["registered_health"], "healthy")
+
+    def test_page_size_can_change_without_changing_scope(self):
+        from manager.state import page
+        rows = [1, 2, 3]
+        cursor = page(rows, "operator", dict(limit=1))["cursor"]
+        self.assertEqual(page(rows, "operator", dict(limit=5, cursor=cursor))["items"], [2, 3])
+        with self.assertRaisesRegex(Refusal, "stale_cursor"):
+            page(rows, "other", dict(limit=5, cursor=cursor))
+
     def test_no_stop_without_a_restartable_baseline(self):
         self.record()
         op = self.t.ask("preflight", dict(action="change_runtime",
@@ -178,3 +196,18 @@ class IndependentUnits(TestCase):
             info = api.call(db, "@local", "interaction.inspect", dict(deployment=k))
             self.assertEqual(info["consistency"]["state"], "verified")
             self.assertEqual(info["running_replicas"], 1)
+            args = dict(deployment=k, updates=True)
+            with patch("providers.github_app.reader", return_value=object()) as reader, \
+                    patch("providers.github_access.metadata") as metadata:
+                self.assertNotIn("repository_check", api.call(db, "@local", "interaction.inspect", args))
+                reader.assert_not_called()
+                with patch("providers.github_managed.read_scope", return_value=f.root):
+                    metadata.side_effect = [dict(repository="demo/notes", commit=c * 40) for c in "ba"]
+                    result = api.call(db, "@local", "interaction.inspect", args)
+                    self.assertTrue(result["repository_check"]["different"])
+                    self.assertFalse(result["repository_check"]["artifact_verified"])
+                    self.assertEqual(result["update_state"], "blocked")
+                    self.assertFalse(result["change"])
+                    metadata.side_effect = [dict(repository="other/notes", commit="a" * 40)]
+                    bad = api.call(db, "@local", "interaction.inspect", args)
+                    self.assertEqual(bad["repository_check"], dict(state="unavailable"))

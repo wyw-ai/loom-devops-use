@@ -452,7 +452,8 @@ def query(db, site, grant, action, args):
             )
             if display:
                 answer["name"] = display
-        describe_units(db, site, answer, answer)
+        # The infrastructure display name is not necessarily the runtime slot.
+        describe_units(db, site, record, answer)
         add_consistency(db, site, grant, record, answer)
         if answer.get("ingress"):
             answer["routes"] = routing.paths(site, answer)
@@ -521,7 +522,7 @@ def add_consistency(db, site, grant, dep, result, *, summary=False):
         view = describe(db, site, grant, dep, summary=summary)
         if view:
             result["consistency"] = view
-            if view["state"] != "verified" and "running_replicas" in result:
+            if view["state"] != "verified" and ("health" in result or "running_replicas" in result):
                 result.update(running_replicas=None, registered_health=result.get("health"), health="unknown")
 
 
@@ -675,4 +676,10 @@ def call(db, actor, action, args, request=None):
         if action in CHANGES or action == "healthcheck":
             return accept(db, site, grant, action, args, request)
         result=query(db, site, grant, action, args)
-        return origins.checked(result,checked) if action=="check_updates" else result
+        if action == "check_updates":
+            if isinstance(checked, dict):
+                from providers import github_managed
+                if not github_managed.read_scope(db, site, actor):
+                    checked = None
+            return origins.checked(result, checked)
+        return result

@@ -179,6 +179,28 @@ def github_refresh(db, actor, key, model, policy):
         return version["revision"]
 
 
+def _repository_check(actor, scope, repository, commit):
+    """Check an operator-recorded source. No archive, build, or candidate is created."""
+    from providers import github, github_app, github_access
+    try:
+        slug = github.canonical(repository).removeprefix("https://github.com/")
+        require(re.fullmatch(r"[0-9a-f]{40}", commit), "invalid_github_revision")
+        reader = github_app.reader(actor, slug, scope=scope)
+        if not reader:
+            return dict(state="unmatched")
+        result = {}
+        for key, ref in (("head", "HEAD"), ("recorded_commit", commit)):
+            info = github_access.metadata(reader, "resolve", dict(repository=slug, ref=ref))
+            sha = info["commit"]
+            require(info["repository"].lower() == slug.lower() and re.fullmatch("[0-9a-f]{40}", sha)
+                    and (ref == "HEAD" or sha == commit), "invalid_github_revision")
+            result[key] = sha
+        return dict(result, state="readable", different=commit != result["head"],
+                    artifact_verified=False, hint="已核实历史提交和默认分支。源码变化不代表已有可发布的制品。")
+    except (Refusal, OSError, ValueError, TypeError, KeyError, AttributeError):
+        return dict(state="unavailable")
+
+
 def refresh(db,actor,args):
     """Authorize before touching the origin. Never do remote I/O under the PG lock."""
     with db.atomic():
@@ -192,10 +214,29 @@ def refresh(db,actor,args):
                 "source_denied")
         require(args.get("component","project")=="project","unknown_component")
         src=site["sources"].get(key,{})
+        check = None
         if not src.get("upstream") or describe(src)["mode"]!="auto":
-            return None
+            from providers import github_managed
+            # Only a recorded, currently running local snapshot may supply the
+            # repository. Never accept an arbitrary URL in an update check.
+            source = describe(src)
+            if source["kind"] != "manual" or not db.get("adoption", dep["deployment"], False):
+                return None
+            running = db.get("release", dep["release_id"])
+            proof = actual(site, grant, running) or {}
+            repo, commit = proof.get("repository"), proof.get("commit")
+            if not (repo and commit and repo == source.get("repository") and commit == source.get("ref")
+                    and running["source"] == key and running["revision"] == src.get("current")):
+                return None
+            scope = github_managed.read_scope(db, site, actor)
+            if scope is None:
+                return None
+            check = dict(source=key, release_id=dep["release_id"], repository=repo, commit=commit)
         if db.pending():
-            return False
+            return None if check else False
+    if check:
+        check["repository_check"] = _repository_check(actor, scope, repo, commit)
+        return check
     try:
         if src.get("github"):
             rev=github_refresh(db,actor,key,model,src)
@@ -215,6 +256,15 @@ def refresh(db,actor,args):
 
 
 def checked(result, observed):
+    if isinstance(observed, dict):
+        proof = result.get("origin") or {}
+        source = result.get("update_source") or {}
+        if (source.get("kind") == "manual" and observed["source"] == result["source"]
+                and observed["release_id"] == result["current_release_id"]
+                and observed["repository"] == proof.get("repository") == source.get("repository")
+                and observed["commit"] == proof.get("commit") == source.get("ref")):
+            result["repository_check"] = observed["repository_check"]
+        return result
     if observed is not None and observed != (result["source"],result["candidate"]):
         result.update(update_state="unavailable",change=False,
                       hint="未能核实最新版本。候选仅为已登记的快照，请检查上游交付、在途操作和来源授权后重试。")
