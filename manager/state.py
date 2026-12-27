@@ -215,6 +215,10 @@ class Store:
 
     def site(self):
         site = self.base_site()
+        handoffs = self.all("unit_handoff")
+        if handoffs:
+            from manager.adoption import materialize as attach
+            attach(site, handoffs)
         if site.get("github"):
             from manager.intake import materialize, _catalog
             return materialize(site, _catalog(self))

@@ -49,6 +49,8 @@ class Rollout(unittest.TestCase):
             return dict(instance_ref="oic", running=True, status=dict(host_id="lab", channel_id="lab"))
         if args == ("inspect", "registry"):
             return dict(self.package, instances=[deepcopy(self.row)], references=["mirror"])
+        if args == ("validate", self.conf["releases"][self.old]):
+            return dict(valid=True, app="registry")
         self.assertEqual(args[:3], ("app", "rollout", "mirror"))
         self.assertEqual(args[4:6], ("--revision", self.row["revision"]))
         app = self.app(snapshot(Path(args[3]).parent))
@@ -71,6 +73,12 @@ class Rollout(unittest.TestCase):
     def invoke(self, intent="apply", version=None, count=1, key="op"):
         policy = local_oic.rollout_policy(self.slot, {"replicas": count}, intent, key)
         local_oic.reconcile(self.conf, intent, "registry", version or self.old, rollout=policy)
+
+    def test_first_explicit_handoff_can_use_pool_without_stopping_old_worker(self):
+        self.invoke(version=self.new, count=2)
+        self.assertEqual(self.applied, 1)
+        self.assertEqual(self.package, self.app(self.new))
+        self.assertEqual(self.row["ready_replicas"], 2)
 
     def test_lost_release_reply_recovers_only_the_expected_revision_and_policy(self):
         self.invoke()

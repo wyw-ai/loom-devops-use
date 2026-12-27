@@ -26,6 +26,8 @@
 
 先用 `inspect(deployment=…,updates=true)` 核对运行出处、更新来源和候选。只要求检查时到此为止。旧包没有证据时说明未核验。未绑定、仅手工登记、检查失败或仓库分歧时按[状态说明](docs/spec/reference/actions.md#updates)处理，不把已登记版本当成上游最新版。
 
+已有部署返回 `consistency` 时先检查 `blockers`。有差异时报告具体单元，核对过期时请执行宿主刷新。历史仓库地址仅用于追溯，不能直接作为自动更新依据。部分接管的组合禁止整组覆盖，按已经独立的应用分别检查。参见[已有部署核对](docs/update-sources.md#existing)。
+
 用户要求更新且有可用候选时，用 `options(intent="update",deployment=…)` 核对来源、原 Release 和目标。用本次 `ref` 和检查所得的 `revision`（取 `candidate`）预览，确认获准后再提交。若候选变化，重新检查。跟进原操作并核验版本、出处和健康。回滚选择 `rollback` 候选中的原 Release。管理器自更新同样处理，CI 收件不代表上线。
 
 ## 关联公网节点与环境

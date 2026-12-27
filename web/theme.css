@@ -790,6 +790,21 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
 .origin-record dl:empty{display:none}
 .release-version .version>.ref{margin:0;padding:0;display:inline;font-weight:600;text-align:inherit;font-size:13px}
 .data-table .provenance-unknown,.provenance-unknown{color:var(--amber);font-size:12px}
+.review-link{margin-top:6px;border-radius:8px}
+.review-link:hover{text-decoration:underline}
+.binding-suggestion{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:16px;padding:14px;background:var(--lavender);border-radius:12px}
+.binding-suggestion>.grow{flex:1 1 16em;min-width:0}
+.binding-suggestion small{margin-top:5px;color:var(--second)}
+.deployment-review{display:grid;gap:8px;padding:14px 16px;border:1px solid var(--line);border-radius:14px;margin-block:15px;overflow-wrap:anywhere}
+.deployment-review>p{color:var(--second)}
+.deployment-review>.review-blocked{color:var(--amber);font-weight:520}
+.deployment-review>.actions small{margin-left:auto}
+.deployment-review code{margin-inline-start:6px;font-size:12px}
+.deployment-review>.text,.review-units summary{width:fit-content}
+.review-units summary{cursor:pointer;color:var(--purple);font-size:13px}
+.review-unit{padding-top:10px;margin-top:10px;border-top:1px solid var(--line);display:grid;gap:4px;font-size:13px}
+.review-unit>.actions{justify-content:space-between}
+.review-digests{display:flex;flex-wrap:wrap;gap:4px 16px;color:var(--second);font-size:12px}
 @media(max-width:700px){
   .update-source{padding:15px}
   .source-lead{align-items:flex-start;flex-wrap:wrap;gap:10px}
@@ -801,6 +816,8 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
   .comparison-values>.ico{transform:rotate(90deg)}
   .comparison>.actions button{white-space:normal}
   .release-version .origin-identity .external{justify-content:flex-end}
+  .release-version .review-link{margin-left:auto}
+  .deployment-review{padding:12px}
 }
 @media(prefers-reduced-motion:no-preference){
   .update-controls button[aria-busy] .ico{animation:source-check 1s linear infinite}

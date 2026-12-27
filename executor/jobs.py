@@ -66,6 +66,13 @@ def run(db, op):
             raise Refusal("outcome_unknown")
     if a != "healthcheck":
         recheck(db, site, grant, plan)
+        from manager.adoption import GUARDED, reobserve
+        if old and a in GUARDED:
+            reobserve(db, site, old)
+        if a == "save_project" and inputs.get("mode") == "update":
+            for dep in db.all("deployment").values():
+                if dep.get("state") != "removed" and dep["project"] == op["project"]:
+                    reobserve(db, site, dep)
     else:
         grant.check(a, op)
         require(old and old["revision"] == deployed["revision"], "stale_plan")

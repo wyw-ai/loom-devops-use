@@ -64,6 +64,15 @@ def _check_status(status, local):
             and host.get("channel_id") == local["channel"], "unexpected_host")
 
 
+def _installed_version(conf, package, source):
+    """Resolve a reported path to one pre-approved release. Never open the reported path."""
+    matches = [version for version, path in conf["releases"].items()
+               if isinstance(path, str) and str(Path(path)) == source]
+    require(len(matches) == 1, "unexpected_package")
+    validate(conf, package, matches[0])
+    return matches[0]
+
+
 def _execution(local):
     allowed = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "USERPROFILE", "HOME"}
     options = dict(cwd=Path(local["config"]).parent,
@@ -218,8 +227,12 @@ def _reconcile(conf, intent, package, digest, rollout):
     path = directory / (slot + ".json")
     require(directory.resolve() == directory and not path.is_symlink(), "invalid_path")
     binding = fingerprint([local.get("user"), instance, settings])
-    record = loads(path.read_bytes()) if path.exists() else {}
-    require(not record or record["binding"] == binding, "unexpected_instance")
+    try:
+        record = loads(path.read_bytes())
+    except FileNotFoundError:
+        record = {}
+    else:
+        require(record and record["binding"] == binding, "unexpected_instance")
 
     def call(*args, **kwargs):
         return _cli(local, *args, **kwargs)
@@ -343,18 +356,33 @@ def _reconcile(conf, intent, package, digest, rollout):
             require(adoption and intent == "apply", "explicit_adoption_required")
             view = call("inspect", package)
             rows = view.get("instances")
+            # A first publication may already target the next version. Establish
+            # ownership of the exact *old* package before the normal upgrade path.
+            baseline = _installed_version(conf, package, view.get("source"))
+            previous = Path(releases[baseline])
             require(view.get("name") == package and not view.get("registry")
                     and view.get("sha256") == adoption["sha256"]
-                    and view.get("source") == str(source)
                     and isinstance(rows, list) and len(rows) == 1
                     and view.get("references") == [instance]
-                    and source.resolve() == source and source.is_file()
-                    and snapshot(source.parent) == digest,
+                    and previous.resolve() == previous and previous.is_file()
+                    and not directory.is_relative_to(previous.parent)
+                    and snapshot(previous.parent) == baseline,
                     "unexpected_package")
             check_instance(rows[0])
             require(rows[0]["revision"] == adoption["revision"], "unexpected_instance")
+            if baseline != digest:
+                active = rows[0]
+                count = active.get("replicas", 1)
+                require(active.get("ready") is True and active.get("registered") is True
+                        and active.get("autostart") is True
+                        and type(count) is int and count > 0 and active.get("ready_replicas", 1) == count,
+                        "service_not_registered")
+                proof = call("validate", str(previous))
+                require(proof.get("valid") is True and proof.get("app") == package
+                        and snapshot(previous.parent) == baseline, "rollback_unverified")
+                require(call("inspect", package) == view, "unexpected_instance")
             record.update(binding=binding,
-                          packages=[dict(digest=digest, sha256=adoption["sha256"])],
+                          packages=[dict(digest=baseline, sha256=adoption["sha256"])],
                           revision=adoption["revision"])
             _save(path, record)
         old, row = inspect()
@@ -362,6 +390,8 @@ def _reconcile(conf, intent, package, digest, rollout):
         path.unlink(missing_ok=True)
         return
     else:
+        # A disappearing adoption target never authorizes a replacement install.
+        require(record or not conf.get("adoption"), "not_installed")
         require(intent == "apply" and not record.get("revision"), "not_installed")
 
     if row and intent not in ("stop", "undeploy", "probe"):

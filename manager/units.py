@@ -19,6 +19,8 @@ def members(site, dep, release):
     slot = slot_for(site, dep)
     spec = release.get("spec", {})
     for unit in spec.get("sequence", list(slot.get("units", {}))):
+        if unit in dep.get("handed_off", ()):
+            continue
         conf = slot.get("units", {}).get(unit, {})
         if "compose" in spec:
             conf = next((s for s in spec["compose"]["steps"] if s["service"] == unit), {})
@@ -97,11 +99,25 @@ def inventory(db, site, grant, key):
         if grant.has("actions", "change_runtime") and grant.has("intents", "restart") and (
                 len(replicas) == 1 and key != site.get("self_deployment_ref")):
             actions.append("restart")
+        if dep.get("handed_off"):
+            actions = []
         items.append(dict(row, status="drained" if drained else dep["state"],
                           health=dep.get("health", "unknown"), actions=actions))
     from manager.rollout import profile
     slot = slot_for(site, dep)
     result = dict(deployment=key, items=items, max_replicas=slot.get("max_replicas"))
+    from manager.adoption import describe
+    if review := describe(db, site, grant, dep):
+        result["consistency"] = review
+        by_name = {u["name"]: u for u in review.get("units", [])}
+        for item in items:
+            if review["blockers"]:
+                item["actions"] = [a for a in item["actions"] if a == "logs"]
+            evidence = by_name.get(item["unit"])
+            if not evidence or review["state"] == "unknown":
+                item["health"] = "unknown"
+            elif evidence["state"] != "match":
+                item["health"] = "unknown" if evidence["ready"] else "unhealthy"
     if snapshot := cluster_snapshot(db, site, dep):
         pairs, counts = snapshot
         result.update(runtime="cluster", cluster=pairs, **counts)

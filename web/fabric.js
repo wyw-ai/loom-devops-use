@@ -439,7 +439,7 @@ async function envNodes(ds,v,byHost){
   if(missing.length)appendOverview(node('p','guidance','以下部署未能读取，数量仅包含本次可见项。'+missing.join('、')));
   rows.sort((a,b)=>(a.d.name+a.m.replica).localeCompare(b.d.name+b.m.replica));
   $('count').textContent=byHost?hosts.size:rows.length;
-  $('list').replaceChildren(byHost?inventoryTable(['主机','承载应用','运行单元','副本数'],
+  $('list').replaceChildren(byHost?inventoryTable(['主机','承载应用','运行单元','实例数'],
     [...hosts].map(([key,list])=>[itemName(key,'查看运行副本',svg('machines','directory-art'),()=>{
       const body=picker(key,'仅展示当前环境中已登记的运行副本。宿主机访问由站点单独授权。');
       body.append(replicaTable(list));
@@ -460,8 +460,10 @@ async function deploymentNodes(d,v){
       node('p','guidance','按节点逐个更新。管理端和执行端都确认新版本后，才会继续下一步。'));
     return;
   }
-  $('details').replaceChildren(stepsBar(badge(items.items.length+' 个副本'),badge(uniqueValues(items.items,m=>m.host).length+' 台主机'),
-    ...(items.max_replicas?[button('扩缩容',()=>runtimeAction('scale',d),'normal')]:[])),
+  const units=uniqueValues(items.items,m=>m.unit);
+  const counts=units.length>1?[badge(units.length+' 个单元'),badge(items.items.length+' 个实例')]:[badge(items.items.length+' 个副本')];
+  $('details').replaceChildren(stepsBar(...counts,badge(uniqueValues(items.items,m=>m.host).length+' 台主机'),
+    ...(items.max_replicas&&!reviewRequired(d.consistency,false)?[button('扩缩容',()=>runtimeAction('scale',d),'normal')]:[])),
     ...(items.rolling?[node('p','guidance','逐个更新 · 最多不可用 '+items.rolling.max_unavailable+' 个 · 临时新增上限 '+items.rolling.max_surge+' 个 · 就绪观察 '+items.rolling.min_ready_seconds+' 秒 · 排空 '+items.rolling.drain_timeout+' 秒')]:[]),
     replicaTable(items.items.map(m=>({d,m}))),
     node('p','guidance','操作取决于运行时支持和站点授权。仅在提供受控终端时显示登录入口。'));

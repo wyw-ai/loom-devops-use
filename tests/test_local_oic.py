@@ -29,6 +29,8 @@ class LocalOIC(unittest.TestCase):
         self.exact_absence = True
         self.package_queries = 0
         self.status_identity = "instance_ref"
+        self.rollback_valid = True
+        self.validated = []
         self.lost = ""
         self.failed_run = False
         self.export_changes = False
@@ -62,6 +64,10 @@ class LocalOIC(unittest.TestCase):
             self.assertEqual(input, b"")
         if cmd == "status":
             out = dict({self.status_identity: "oic"}, running=True, status=self.host)
+        elif cmd == "validate":
+            self.assertEqual(args, [self.view["source"]])
+            self.validated.extend(args)
+            out = dict(valid=self.rollback_valid, app="registry")
         elif cmd == "packages":
             self.package_queries += 1
             out = dict(apps=[], bundles=[])
@@ -321,6 +327,89 @@ class LocalOIC(unittest.TestCase):
             self.action()
         self.assertEqual(self.effects, [])
         self.assertFalse(receipt.exists())
+
+    def prepare_handoff(self):
+        self.action()
+        receipt, = Path(self.local["state_dir"]).glob("*.json")
+        receipt.unlink()
+        self.effects.clear()
+        self.conf["adoption"] = dict(sha256=self.view["sha256"], revision=self.row["revision"])
+        return receipt, self.release("2")
+
+    def test_first_update_verifies_installed_release_then_follows_normal_upgrade(self):
+        path, new = self.prepare_handoff()
+        self.action(version=new)
+        self.assertEqual(self.validated, [self.conf["releases"][self.version]])
+        self.assertEqual(self.effects, ["stop", "upgrade", "start"])
+        self.assertEqual(loads(path.read_bytes())["packages"][0]["digest"], new)
+        self.action(version=self.version)
+        self.assertEqual(self.view["source"], self.conf["releases"][self.version])
+
+    def test_first_update_cannot_claim_unverified_or_ambiguous_old_package(self):
+        receipt, new = self.prepare_handoff()
+        releases = self.conf["releases"]
+        for subject, change in (
+            (releases, {"c" * 64: releases[self.version]}),
+            (self.conf["adoption"], {"revision": "a" * 64}),
+            (self.conf["adoption"], {"sha256": "c" * 64}),
+            (self.row, {"registered": False}),
+            (self.row, {"ready": False}),
+            (self.row, {"owner": "foreign"}),
+            (self.override, {"references": ["reader", "someone-else"]}),
+            (self.override, {"registry": {"publisher": "vendor"}}),
+            (self.override, {"source": str(self.root / "outside" / "app.yaml")}),
+        ):
+            with self.subTest(change=change), patch.dict(subject, change), self.assertRaises(Refusal):
+                self.action(version=new)
+            self.assertFalse(receipt.exists())
+            self.assertEqual(self.effects, [])
+        self.rollback_valid = False
+        with self.assertRaisesRegex(Refusal, "rollback_unverified"):
+            self.action(version=new)
+        self.rollback_valid = True
+        Path(releases[self.version]).write_text("tampered")
+        with self.assertRaises(Refusal):
+            self.action(version=new)
+        self.assertFalse(receipt.exists())
+        self.assertEqual(self.effects, [])
+
+    def test_missing_or_malformed_receipt_never_authorizes_implicit_upgrade(self):
+        path, new = self.prepare_handoff()
+        path.write_text("{}")
+        with self.assertRaises(Refusal):
+            self.action(version=new)
+        self.assertEqual(path.read_text(), "{}")
+        path.unlink()
+        with self.assertRaisesRegex(Refusal, "explicit_adoption_required"):
+            self.action("probe", version=new)
+        del self.conf["adoption"]
+        with self.assertRaisesRegex(Refusal, "explicit_adoption_required"):
+            self.action(version=new)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.effects, [])
+
+    def test_disappeared_adoption_target_is_not_replaced(self):
+        path, new = self.prepare_handoff()
+        self.view = None
+        with self.assertRaisesRegex(Refusal, "not_installed"):
+            self.action(version=new)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.effects, [])
+
+    def test_live_revision_changed_during_validation_fails_before_attachment(self):
+        path, new = self.prepare_handoff()
+
+        def mutate_after_validate(argv, **kwargs):
+            result = self.command(argv, **kwargs)
+            if argv[5] == "validate":
+                self.row["revision"] = digest("new-revision")
+            return result
+
+        self.cli.side_effect = mutate_after_validate
+        with self.assertRaisesRegex(Refusal, "unexpected_instance"):
+            self.action(version=new)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.effects, [])
 
     def test_redacted_failure(self):
         self.cli.side_effect = None

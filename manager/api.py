@@ -41,6 +41,7 @@ def accept(db, site, grant, action, args, request):
         dep = db.get("deployment", args["deployment"])
         grant.check(action, dep)
         require(dep["state"] == "running", "not_running")
+        require(not dep.get("handed_off"), "group_frozen")
         if "incident" in args:
             require(
                 db.get("incident", args["incident"])["deployment"] == dep["deployment"],
@@ -269,6 +270,8 @@ def discover(db, site, grant, args):
             ):
                 if kind == "deployment":
                     describe_units(db, site, data, item)
+                    if grant.has("actions", "status"):
+                        add_consistency(db, site, grant, data, item, summary=True)
                 if grant.has("actions","status"):
                     origins.decorate(db,site,grant,kind,data,item)
                 rows.append(dict(item, kind=kind))
@@ -366,7 +369,7 @@ def query(db, site, grant, action, args):
         require(grant.has("sources", running["source"]), "source_denied")
         current = source_identity(running)
         candidate = recommended_source(site, info)
-        return dict(
+        result = dict(
             current_release_id=dep["release_id"],
             current=current["revision"],
             current_source=current["source"],
@@ -379,6 +382,10 @@ def query(db, site, grant, action, args):
             change=current != candidate,
             **origins.comparison(site,grant,running,candidate),
         )
+        add_consistency(db, site, grant, dep, result)
+        if result.get("consistency", {}).get("blockers"):
+            result.update(change=False, update_state="blocked", hint=result["consistency"]["hint"])
+        return result
     target = args["target"]
     kind, key = next(iter(target.items()))
     grant.check(action, target)
@@ -446,6 +453,7 @@ def query(db, site, grant, action, args):
             if display:
                 answer["name"] = display
         describe_units(db, site, answer, answer)
+        add_consistency(db, site, grant, record, answer)
         if answer.get("ingress"):
             answer["routes"] = routing.paths(site, answer)
         if site.get("edge_control"):
@@ -507,6 +515,16 @@ def _unit(
     return item
 
 
+def add_consistency(db, site, grant, dep, result, *, summary=False):
+    from manager.adoption import describe
+    if dep.get("state") != "removed" and dep.get("release_id"):
+        view = describe(db, site, grant, dep, summary=summary)
+        if view:
+            result["consistency"] = view
+            if view["state"] != "verified" and "running_replicas" in result:
+                result.update(running_replicas=None, registered_health=result.get("health"), health="unknown")
+
+
 def describe_units(db, site, deployment, result):
     from manager.units import cluster_snapshot, members
 
@@ -516,6 +534,12 @@ def describe_units(db, site, deployment, result):
     if deployment.get("deployment") == site.get("self_deployment_ref") and site.get("self_deployment_ref"):
         result["self_managed"] = True
     services, versions = deployment_units(db, site, deployment, release=release)
+    if deployment.get("handed_off"):
+        services = [name for name in services if name not in deployment["handed_off"]]
+        versions = {k: v for k, v in versions.items() if k in services}
+        result.update(services=services, unit_versions=versions, unit_count=len(services),
+                      running_replicas=None, group_frozen=True)
+        return
     if services:
         result["services"] = services
     if versions:
@@ -532,9 +556,13 @@ def describe_units(db, site, deployment, result):
         env = site["environments"].get(deployment.get("environment"), {})
         slot = env.get("slots", {}).get(deployment.get("name"))
         if slot and slot.get("project") == deployment.get("project") and release.get("project") == deployment.get("project"):
-            count = sum(1 for _ in members(site, deployment, release))
-            if count:
-                result["running_replicas"] = count
+            from collections import Counter
+            counts = Counter(r["unit"] for r in members(site, deployment, release))
+            if len(counts) > 1:
+                result.update(unit_count=len(counts), unit_replicas=dict(counts))
+            if counts:
+                result["running_replicas"] = (next(iter(counts.values()))
+                                              if len(set(counts.values())) == 1 else None)
 
 
 def deployment_units(db, site, deployment, *, release=None):

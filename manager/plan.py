@@ -101,6 +101,7 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
     dep = members.get(existing)
     if existing:
         require(dep and grant.sees(dep), "not_found")
+        require(not dep.get("handed_off"), "group_frozen")
     if dep and action != "set_ingress":
         require(not ingress.infrastructure(site, dep), "infrastructure_managed")
     project = dep["project"] if dep else args["project"]
@@ -151,6 +152,20 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
             revision=version,
             manifest=path,
         )
+        if model and (model["source"], model["manifest"]) != (record["source"], path):
+            from manager import adoption, source_binding
+            for key, deployment in members.items():
+                if deployment["project"] != project or not db.get("adoption", key, False):
+                    continue
+                require(grant.sees(deployment) and grant.has("actions", "status"), "denied")
+                view = adoption.describe(db, site, grant, deployment, summary=True)
+                require(view["state"] == "verified" and
+                        set(view["blockers"]) <= {"source_unbound"}, "adoption_blocked")
+                running = db.get("release", deployment["release_id"])
+                selection = source_binding.plan(site, model, running, grant=grant)
+                require(selection["source"] == record["source"] and selection["manifest"] == path,
+                        "source_binding_conflict")
+                lock.setdefault("observations", {})[key] = db.get("adoption", key)["fingerprint"]
         if model:
             record.update({k: model[k] for k in ("display_name", "description") if k in model})
         first = candidate_for(record, source["current"])
@@ -230,6 +245,14 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
             if d["environment"] == envname
             or any(b.get("ref") == ref for b in d["bindings"].values())
         ]
+        if existing:
+            from manager.adoption import protect
+            protect(db, site, grant, dep, action, lock)
+            # An enrolled receipt can only be renewed on a running instance.
+            # Do not strand an operator without a verifiable start path.
+            if action == "change_runtime" and args["intent"] == "stop" and "observation" in lock:
+                raise Refusal("adoption_blocked", blockers=["stopped_baseline_unsupported"],
+                              hint="接管核对依赖运行中的实例，暂不支持单独停机。")
         if action in ("deploy", "publish", "rollback"):
             require(not env.get("taken_over"), "in_use")
             spec = candidate["spec"]

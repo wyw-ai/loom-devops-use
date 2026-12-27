@@ -25,6 +25,10 @@ PERSONAL_LOGIN = ("请本人在已绑定的 RA 或管理台连接个人 GitHub�
                   "请站点管理员为当前身份启用个人授权。勿向 Agent 提供令牌或设备码。")
 APP_APPROVAL = "组织仓库可能需要组织所有者批准。勿向 Agent 提供令牌或设备码。"
 HINT = {
+    "group_frozen": "原组合已拆分，禁止整组写入。请在独立应用中核对版本。",
+    "adoption_blocked": "接管核对未通过，请检查部署详情中的差异和回退条件。",
+    "live_state_changed": "运行实例已变化。请在执行宿主重新核对，勿沿用原计划。",
+    "source_binding_conflict": "关联的运行版本与目标来源不匹配，请核实制品回执。",
     "github_port_required": "无法确定唯一的监听端口，请确认后补充 port。",
     "application_selection_required": "仓库包含多个应用。请按 candidates 选择 application 后重新预览，github_register 填 changes.application，connect 填 application。不要同时发布无关应用。",
     "invalid_application_manifest": "请检查仓库中的清单路径、格式和服务归属。显式声明有误时不能改用自动推断。可用 docs(query='invalid_application_manifest') 查约定。",
@@ -148,6 +152,8 @@ def prepare(db, site, grant, args):
         if proof:
             result["candidate_origin"] = proof
     if item.get("readonly"):
+        if item.get("consistency", {}).get("blockers"):
+            return dict(result, state="blocked", code="adoption_blocked", hint=item["hint"])
         return dict(result, state="blocked", code="read_only")
     result.update(preview(db, site, grant, dict(action=action, input=inputs), registration=create))
     if result.pop("needs_allocation", False):
@@ -225,6 +231,7 @@ def public_names(row):
 DIRECTORY_FIELDS = frozenset("""
     kind application environment deployment name display_name state health
     version release_id replicas running_replicas max_replicas self_managed ingress_status infrastructure
+    unit_count consistency
 """.split())
 
 

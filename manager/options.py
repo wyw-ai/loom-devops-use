@@ -110,6 +110,19 @@ class Catalog:
                 or kind in RUNTIME and not self.grant.has("intents", kind)):
             info["readonly"] = True
         dep = self.deps.get(info.get("deployment"), {})
+        if dep and kind in ("update", "rollback", "reuse", "restart", "scale", "stop", "start"):
+            from manager.adoption import describe
+            view = describe(self.db, self.site, self.grant, dep, summary=True)
+            if view:
+                info["consistency"] = view
+                if kind == "stop":
+                    info.update(readonly=True, hint="接管核对依赖运行中的实例，暂不支持单独停机。")
+                if view["blockers"] and (kind in ("update", "reuse")
+                                         or set(view["blockers"]) - {"source_unbound", "source_conflict"}):
+                    info.update(readonly=True, hint=view["hint"])
+            if not self.grant.local and "updates_only" in self.grant.data:
+                if dep["deployment"] not in self.grant.data["updates_only"]:
+                    info.update(readonly=True, hint="此部署未获得本次发布授权。")
         state = [dep.get(k) for k in ("revision", "ingress_revision", "policy_revision", "state")]
         app = self.apps.get(info["application"])
         # First segment narrows preview to one application/placement before joining releases.
