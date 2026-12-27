@@ -2,6 +2,9 @@ ARG PYTHON_IMAGE=python:3.14-slim-bookworm
 FROM ${PYTHON_IMAGE}
 WORKDIR /opt/loom
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+# github-use signs via the system CLI. Keep pre-provisioned images buildable offline.
+RUN if ! command -v openssl >/dev/null; then apt-get update && \
+      apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*; fi
 ARG DEVOPS_BUNDLE_WIREGUARD=0
 RUN if [ "$DEVOPS_BUNDLE_WIREGUARD" = 1 ]; then \
       apt-get update && \

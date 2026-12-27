@@ -12,7 +12,7 @@ async function run(page,mobile){
   const oauth=git+'/login/oauth/authorize?state='+'c'.repeat(43);
   const repos=['one','two','long'.repeat(23)].map(name=>({full_name:owner+'/'+name,default_branch:'trunk'}));
   const calls=[],errors=[],visits=[];
-  let connected=false,first=!mobile,badUrl=false,expired=false,admin=true;
+  let connected=false,first=!mobile,badUrl=false,expired=false,admin=true,configured=true,problem='';
   page.setDefaultTimeout(6000);
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*',async route=>{
@@ -22,9 +22,13 @@ async function run(page,mobile){
     if(url===here||url.startsWith(here+'github/callback?'))
       return route.fulfill({contentType:'text/html; charset=utf-8',body:html});
     if(url===registration||url===install||url===oauth){
+      if(req.headers().referer||req.headers().authorization||req.headers()['x-loom-console'])errors.push('console headers at GitHub');
       visits.push({url,body:req.postData(),method:req.method()});
       if(url===registration)return jump('code=manifest-return&state='+'a'.repeat(43));
       if(url===install)return jump('installation_id=61&setup_action=install&state='+'b'.repeat(43));
+      // Exercise a user-initiated cross-site return as well as immediate redirects.
+      if(!mobile)return route.fulfill({contentType:'text/html',
+        body:'<a href="'+here+'github/callback?code=oauth-return&amp;state='+'c'.repeat(43)+'">Authorize</a>'});
       return jump('code=oauth-return&state='+'c'.repeat(43));
     }
     if(url!==here+'v1/call'){
@@ -43,6 +47,10 @@ async function run(page,mobile){
     if(action==='interaction.preview')return reply({state:'ready',approval:'approved',plan_ref:'plan',...input.changes});
     if(!action.startsWith('github_app.')){errors.push('unexpected call '+action);return route.abort()}
     if(req.headers()['x-loom-console']!=='test')errors.push('no browser session');
+    if(problem)return route.fulfill({status:409,json:{error:problem}});
+    if(!configured)return reply({configured:false,connected:false,repositories:[]});
+    if(action==='github_app.check')return reply({repository:input.repository.toUpperCase(),
+      private:input.repository===owner+'/two',commit:'a1b2c3d4'.repeat(5)});
     if(action==='github_app.start'){
       if(badUrl)return reply({url:'https://github.com.example.org/login/oauth/authorize'});
       if(first)return reply({url:registration,manifest:draft});
@@ -71,11 +79,15 @@ async function run(page,mobile){
   assert.equal(inputs('github_app.status').length,0);
   await settings();
   await picker.getByText('未绑定',{exact:true}).waitFor();
+  assert.match(await picker.innerText(),/Only select repositories.*Install/);
+  assert.match(await picker.innerText(),/Authorize/);
   await fits();
   if(mobile)await click('前往 GitHub 绑定');
   else{
+    assert.match(await picker.innerText(),/组织私有仓库.*组织所有者/);
     await page.getByLabel('GitHub 组织名（可选）').fill(owner);
     await click('创建并绑定 GitHub App');
+    await page.getByRole('link',{name:'Authorize'}).click();
   }
   await picker.getByText('已绑定',{exact:true}).waitFor();
   assert.equal(page.url(),here);
@@ -88,14 +100,28 @@ async function run(page,mobile){
   }
   assert.deepEqual(inputs('github_app.finish').slice(-2),[
     {state:'b'.repeat(43),installation_id:61,setup_action:'install'},{state:'c'.repeat(43),code:'oauth-return'}]);
+  for(const [i,c] of calls.entries())if(c.action==='github_app.finish')assert.equal(calls[i-1].action,'browser_resume');
+  assert.equal(inputs('discover').length,2);
+  assert.deepEqual(await page.evaluate(()=>history.state),{githubBinding:true});
+  await page.reload();
+  await picker.getByText('已绑定',{exact:true}).waitFor();
+  assert.equal(inputs('github_app.finish').length,mobile?2:3);
+  assert.equal(inputs('github_app.status').length,2);
   assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
   assert.equal(inputs('interaction.preview').length,0);
   await fits();
   await page.getByLabel('搜索仓库名称').fill('TWO');
   assert.equal(await picker.locator('.gh-repo').count(),1);
+  assert.equal(inputs('github_app.check').length,0);
+  await click('验证读取 '+owner+'/two');
+  await picker.getByText('已读取私有仓库 · a1b2c3d4').waitFor();
+  assert.deepEqual(inputs('github_app.check'),[{repository:owner+'/two'}]);
+  assert.equal(inputs('interaction.options').length,0);
+  await fits();
   await picker.locator('.gh-repo').click();
   const repository=page.locator('#fields [name=repository]');
   await repository.waitFor();
+  await page.waitForFunction(()=>history.state===null);
   assert.equal(await repository.inputValue(),git+'/'+owner+'/two');
   assert.ok(await page.locator('#fields .github-login').isHidden());
   admin=false;
@@ -103,6 +129,12 @@ async function run(page,mobile){
   await picker.getByText('已绑定',{exact:true}).waitFor();
   assert.equal(await picker.getByText('解除绑定').count(),0);
   assert.equal(await picker.getByText('重新授权').count(),0);
+  await click('验证读取 '+owner+'/one');
+  await picker.getByText('已读取公开仓库 · a1b2c3d4').waitFor();
+  problem='github_access_denied';
+  await click('验证读取 '+owner+'/one');
+  await picker.getByText(/当前授权无法读取/).waitFor();
+  problem='';
   await picker.getByText(owner+'/one',{exact:true}).click();
   admin=true;
   assert.equal(await repository.inputValue(),git+'/'+owner+'/one');
@@ -123,11 +155,28 @@ async function run(page,mobile){
   await picker.getByRole('alert').waitFor();
   assert.deepEqual(inputs('github_app.start').at(-1),{existing:true});
   assert.equal(page.url(),here);
+  problem='github_login_expired';
+  await page.goto(here+'github/callback?state='+'e'.repeat(43)+'&code=expired-code');
+  await picker.getByRole('alert').filter({hasText:'授权已过期'}).waitFor();
+  assert.equal(page.url(),here);
+  assert.doesNotMatch(await picker.innerText(),/expired-code/);
+  problem='';
   const finishes=inputs('github_app.finish').length;
   admin=false;
   await click('重新检查');
   await picker.getByText(/请联系站点管理员绑定/).waitFor();
   assert.equal(await picker.getByText('前往 GitHub 绑定').count(),0);
+  configured=false;
+  await click('重新检查');
+  await picker.getByText('无权限',{exact:true}).waitFor();
+  assert.doesNotMatch(await picker.innerText(),/启用|前往 GitHub 绑定|创建并绑定/);
+  problem=mobile?'github_https_required':'github_origin_mismatch';
+  await click('重新检查');
+  await picker.getByRole('alert').filter({hasText:mobile?'HTTPS':'首次注册时使用的管理台地址'}).waitFor();
+  problem='';
+  await page.goto(here+'github/callback?state='+'z'.repeat(43)+'&code=bad%2Fcode');
+  await picker.getByText(/授权回调不完整/).waitFor();
+  assert.equal(page.url(),here);
   await page.goto(here+'github/callback?setup_action=request&state='+'p'.repeat(43));
   await picker.getByText(/正在等待组织批准/).waitFor();
   assert.equal(page.url(),here);
@@ -135,9 +184,10 @@ async function run(page,mobile){
   await picker.getByText('已取消 GitHub 授权。').waitFor();
   assert.equal(page.url(),here);
   expired=true;
-  await page.goto(here+'github/callback?state=old&code=old');
+  await page.goto(here+'github/callback?state='+'x'.repeat(43)+'&code=old');
   await page.locator('#login').waitFor();
   assert.equal(page.url(),here);
+  assert.equal(await page.evaluate(()=>history.state),null);
   assert.equal(inputs('github_app.finish').length,finishes);
   assert.deepEqual(errors,[]);
 }

@@ -49,6 +49,10 @@ assert.match(origin,/^http:\/\/127\.0\.0\.1:\d+$/);
       await click('设置');
       await page.getByLabel('GitHub 组织名（可选）').fill('Acme');
       await click('创建并绑定 GitHub App');
+      await click('验证读取 Acme/Private');
+      await page.locator('#picker').getByText('已读取私有仓库 · cccccccc').waitFor();
+      assert.equal(calls.filter(([a])=>a==='github_app.check').length,1);
+      assert.ok(!calls.some(([a])=>a.startsWith('interaction.')));
       await page.locator('#picker .gh-repo').filter({hasText:'Acme/Private'}).click();
       assert.equal(page.url(),origin+'/');
       const preview=page.waitForResponse(r=>r.url()===origin+'/v1/call' &&

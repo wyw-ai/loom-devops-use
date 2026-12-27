@@ -4,10 +4,11 @@ import re
 from urllib.parse import urlsplit
 
 from providers import github_access as access
+from providers import github_managed
 from sdk.contract import fields, label, require
 
 
-ACTIONS = {"github_app." + action for action in ("start", "finish", "status", "disconnect")}
+ACTIONS = {"github_app." + action for action in ("start", "finish", "status", "disconnect", "check")}
 LOGIN = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?"
 INVALID = "github_configuration"
 
@@ -33,11 +34,19 @@ def _reader(cfg, web):
     return access.endpoint(cfg, entry.get("key_file"))
 
 
-def reader(actor, repository):
+def _configuration(actor, scope, origin=None):
+    # A pre-existing external broker keeps its ACL, identity and current installation.
+    cfg = access.configuration()
+    if "web_app" in cfg:
+        return cfg
+    return github_managed.configuration(scope, actor, origin)
+
+
+def reader(actor, repository, *, scope=None):
     """Only an explicit site ACL + broker approval can select an installation."""
     if not actor:
         return None
-    cfg = access.configuration()
+    cfg = _configuration(actor, scope)
     web = _config(cfg, actor)
     if not web:
         return None
@@ -119,14 +128,26 @@ def _status(reply):
     return result
 
 
-def call(actor, origin, session, action, args):
+def call(actor, origin, session, action, args, *, scope=None):
     require(action in ACTIONS, "denied")
-    cfg = access.configuration()
+    cfg = _configuration(actor, scope, origin)
     if action == "github_app.status" and "web_app" not in cfg:
         fields(args)
         return dict(configured=False, connected=False, repositories=[])
-    web = _config(cfg, actor, admin=action != "github_app.status")
+    web = _config(cfg, actor, admin=action not in ("github_app.status", "github_app.check"))
     require(web and web.get("origin") == origin, "denied")
+    if action == "github_app.check":
+        from providers.github import canonical
+        fields(args, "repository")
+        name = args["repository"]
+        require(isinstance(name, str) and
+                canonical("https://github.com/" + name) == "https://github.com/" + name)
+        # Check the installation itself. An anonymous/personal fallback would mask lost access.
+        info = access.metadata(_reader(cfg, web), "resolve", dict(repository=name, ref="HEAD"))
+        require(isinstance(info.get("repository"), str) and info["repository"].lower() == name.lower()
+                and type(info.get("private")) is bool and isinstance(info.get("commit"), str)
+                and re.fullmatch("[0-9a-f]{40}", info["commit"]), INVALID)
+        return {k: info[k] for k in ("repository", "private", "commit")}
     control = access.endpoint(cfg, web.get("control_key_file"))
     require(control != _reader(cfg, web), INVALID)
     op = action.split(".")[1]

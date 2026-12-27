@@ -1,4 +1,5 @@
 """Rebuild the independent host, management package and trusted device catalog."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from ci import bootstrap, build
+from ci import bootstrap, build, vendor_github_use
 
 
 class Bootstrap(TestCase):
@@ -83,6 +84,47 @@ class Bootstrap(TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
         self.assertIn(b"--consumer-env", result.stdout)
         self.assertIn(b"--grant-id", result.stdout)
+
+    def test_github_use_ships_in_manager_and_offline_docker_context(self):
+        directory = self.root / "generation"
+        host = self.root / "host"
+        prefix = "vendor/github_use/"
+        files = {prefix + name for name in (*vendor_github_use.FILES, "ORIGIN.json")}
+        with ZipFile(self.manager / "manager.zip") as package, \
+             ZipFile(self.dist("github") / "devops-host-linux-amd64.zip") as kit:
+            self.assertIn("providers/github_managed.py", package.namelist())
+            origin = json.loads(package.read(prefix + "ORIGIN.json"))
+            self.assertEqual(origin["repository"], vendor_github_use.REPOSITORY)
+            self.assertEqual(origin["path"], vendor_github_use.SOURCE)
+            self.assertRegex(origin["commit"], "^[0-9a-f]{40}$")
+            self.assertEqual(origin["sha256"], {
+                name: hashlib.sha256(package.read(prefix + name)).hexdigest()
+                for name in vendor_github_use.FILES
+            })
+            self.assertEqual({n for n in package.namelist() if n.startswith(prefix)}, files)
+            rules = kit.read(".dockerignore").decode().splitlines()
+            for name in files:
+                self.assertEqual(kit.read(name), package.read(name))
+                self.assertIn("!" + name, rules)
+            package.extractall(directory)
+            kit.extractall(host)
+        subprocess.run([sys.executable, "-E", "-S", "-B", "release.py", "rebuild"],
+                       cwd=host, check=True, timeout=30, stdout=subprocess.DEVNULL)
+        self.assertEqual((host / "rebuild/manager.zip").read_bytes(), (self.manager / "manager.zip").read_bytes())
+        # A manager-only upgrade must work with no checkout or extra Python wheels.
+        state = self.root.resolve() / "site"
+        result = subprocess.run(
+            [sys.executable, "-E", "-S", "-B", directory / prefix / "managed.py",
+             "--state", state, "--origin", "https://devops.example.com"],
+            cwd=self.root, input=b"", capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+        ready = json.loads(result.stdout)
+        self.assertRegex(ready["base_url"], r"^http://127\.0\.0\.1:[1-9][0-9]*$")
+        for field in ("read_key_file", "control_key_file"):
+            path = Path(ready[field])
+            self.assertEqual(path.parent, state / "manager")
+            self.assertTrue(path.is_file())
 
     def test_rejects_wrong_cpu_and_unlinked_release(self):
         self.bridge.write_bytes(b"\x7fELF" + bytes(80))

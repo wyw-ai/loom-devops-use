@@ -271,6 +271,10 @@ dd button{display:inline}
 .gh-settings{display:flex;flex-direction:column;align-items:stretch;gap:16px;padding:20px 25px 8px}
 .gh-settings>p{line-height:1.75;color:var(--second)}
 .gh-settings>button{align-self:start}
+.gh-steps{margin:0;padding-left:1.4em;font-size:13px;line-height:1.7;color:var(--second)}
+.gh-steps li+li{margin-top:8px}
+.gh-steps li::marker{color:var(--purple);font-weight:620}
+.gh-steps b{color:var(--ink)}
 .gh-account,.gh-tools,.gh-wait{display:flex;align-items:center;gap:12px}
 .gh-account{padding:14px;background:var(--bg);border:1px solid var(--line);border-radius:15px}
 .gh-account .mark{color:var(--purple);background:var(--lavender)}
@@ -282,6 +286,10 @@ dd button{display:inline}
 .gh-directory{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 .gh-repos{overflow:auto;max-height:min(38dvh,352px);overscroll-behavior:contain}
 .gh-repos>p{padding:12px 0}
+.gh-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+.gh-proof{grid-column:1/-1}
+.gh-proof:not(:empty){margin:-6px 9px 10px 39px;color:var(--second)}
+.gh-proof code{font-size:inherit;color:var(--green)}
 .gh-repo{width:100%;padding:12px 9px;border-radius:10px;gap:12px;text-align:left;color:var(--muted)}
 .gh-repo:hover{background:var(--soft);color:var(--purple)}
 .gh-repo:focus-visible{outline-offset:-2px}

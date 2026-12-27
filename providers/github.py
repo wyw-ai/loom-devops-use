@@ -201,13 +201,13 @@ def _broker_snapshot(bound, slug, root, revision, branch, workflow, artifact, pr
     return commit
 
 
-def fetch(url, destination, *, revision=None, actor=None, branch="HEAD", build_provider="devops",
+def fetch(url, destination, *, revision=None, actor=None, scope=None, branch="HEAD", build_provider="devops",
           workflow=None, artifact=None, provenance=None, service=None):
     """Publish a complete tree into an empty or absent site-owned directory."""
     slug = canonical(url).removeprefix("https://github.com/")
     validate_options(build_provider, branch, workflow, artifact)
     proof = {} if provenance is None else provenance
-    app = None if service else github_app.reader(actor, slug)
+    app = None if service else github_app.reader(actor, slug, scope=scope)
     bound = app or github_access.binding(service or actor, service=bool(service))
     if service:
         require(bound and github_access.metadata(bound, "status", {}).get("mode") == "installation",

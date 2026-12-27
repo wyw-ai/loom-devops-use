@@ -352,6 +352,10 @@ async function connect(resume=false){
     loginRef=auth.ref;
     if(!resume)sessionChanges?.postMessage({login:loginRef});
     scheduleExpiry(auth.expires_at);
+    if(resume&&githubReturn?.input){
+      githubReturn=await githubFinish(githubReturn.input);
+      if(githubReturn.redirecting)return;
+    }
     const index=await discover();
     notice('');$('welcome').hidden=true;$('app').hidden=false;
     install(index);await restoreView();
@@ -360,11 +364,13 @@ async function connect(resume=false){
     if(id===epoch)signout();
     throw e;
   }finally{
+    const redirecting=!!githubReturn?.redirecting;
     githubReturn=null;
+    if(!loginRef&&history.state?.githubBinding)history.replaceState(null,'');
     form.classList.remove('busy');
     $('credential').disabled=form.querySelector('button').disabled=false;
-    form.hidden=false;
-    $('restoring').hidden=true;
+    form.hidden=redirecting;
+    $('restoring').hidden=!redirecting;
     if(!loginRef)$('credential').focus({preventScroll:true});
   }
 }
@@ -446,7 +452,7 @@ function addApplication(){
     const b=itemName(title,subtitle,svg(icon,'directory-art'),()=>{$('picker').close();run()},'resource');
     b.append(svg('right'));body.append(b);
   }
-  choice('repository','GitHub 仓库','从已授权仓库中选择，或粘贴仓库地址。',()=>networkEditor('github_register'));
+  choice('repository','GitHub 仓库','绑定 GitHub App 选择私有仓库，或粘贴仓库地址。',()=>networkEditor('github_register'));
   choice('cluster','从模板选择','查找官方应用和基础服务。可预览并一键拉起。',()=>discoverServices());
   if((choices.sources||[]).some(s=>!s.registered&&!s.official))
     choice('machines','站点已授权来源','从当前站点提供的来源中选择。',registerApp);

@@ -213,7 +213,7 @@ async function run(page, scenario) {
   } else if (scenario === 'github') {
     await el('taskBody').getByText('从 GitHub 登记并发布').click();
     await field('repository').waitFor();
-    await el('fields').getByText(/请站点管理员为当前身份启用/).waitFor();
+    await el('fields').getByText(/读取私有仓库.*设置 → GitHub App 绑定/).waitFor();
     assert.equal(await el('fields').getByText('连接 GitHub',{exact:true}).count(),0);
     await el('fields').locator('.github-guide summary').click();
     assert.ok(await el('editor').locator('.scroll').evaluate(e=>e.scrollWidth<=e.clientWidth));

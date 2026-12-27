@@ -12,10 +12,13 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 import zipfile
 
-from providers import github, github_app
+from providers import github, github_app, github_managed
 from sdk.contract import Refusal
 
 ORIGIN = "https://console.example.com"
@@ -77,6 +80,78 @@ class Routing(unittest.TestCase):
         self.assertFalse(self.control()["configured"])
         self.assertIsNone(github_app.reader("operator", REPO["full_name"]))
         self.rpc.assert_not_called()
+
+    def test_check_uses_only_the_read_identity_and_returns_a_commit(self):
+        self.rpc.return_value = dict(repository="acme/private", private=True,
+                                     commit=COMMIT, access_token="never")
+        data = dict(repository=REPO["full_name"])
+        self.assertEqual(self.control("reader", "check", data),
+                         dict(repository="acme/private", private=True, commit=COMMIT))
+        self.assertEqual(self.rpc.call_args.args[0][1], (self.root / "read").read_text())
+        self.assertEqual(self.rpc.call_args.args[1:], ("resolve", dict(data, ref="HEAD")))
+        for extra in (dict(ref="main"), dict(repository="bad/path/evil")):
+            with self.assertRaises(Refusal):
+                self.control("reader", "check", {**data, **extra})
+        self.rpc.return_value["repository"] = "somebody/else"
+        with self.assertRaises(Refusal):
+            self.control("reader", "check", data)
+        with self.assertRaises(Refusal):
+            self.control("stranger", "check", data)
+
+    def test_external_acl_is_authoritative_even_for_local_admin(self):
+        with patch("providers.github_managed.configuration") as managed:
+            with self.assertRaises(Refusal):
+                github_app.call("stranger", ORIGIN, "b" * 64, "github_app.start", {}, scope=self.root)
+            managed.assert_not_called()
+
+
+class Managed(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.db = SimpleNamespace(path=Path(tmp).resolve(), site_id=uuid.uuid4())
+        self.addCleanup(github_managed.close)
+        self.enterContext(patch.dict(os.environ, LOOM_GITHUB_BINDINGS_FILE=""))
+        self.site = dict(grants={
+            "admin": dict(actions=["*"], approvals=["*"]),
+            "agent": dict(actions=["*"], approvals=["save_project"]),
+            "operator": dict(actions=["discover","save_project"], approvals=["save_project"],
+                             token_env="LOOM_DEVOPS_LOCAL_CONSOLE")})
+        self.root = github_managed.scope(self.db, self.site, "admin")
+
+    def test_fresh_and_upgraded_operator_only(self):
+        self.assertEqual(github_managed.scope(self.db, self.site, "operator"), self.root)
+        self.assertIsNone(github_managed.scope(self.db, self.site, "unknown"))
+        self.assertIsNone(github_managed.scope(self.db, self.site, "agent"))
+        self.site["grants"]["operator"]["approvals"].clear()
+        self.assertIsNone(github_managed.scope(self.db, self.site, "operator"))
+        self.assertIsNone(github_app.reader("admin", "Acme/Public", scope=self.root))
+        self.assertFalse(self.root.exists())
+        for origin in ("http://console.example.com", "https://a@b", "https://example.com/anything"):
+            with self.assertRaisesRegex(Refusal, "github_https_required"):
+                github_managed.configuration(self.root, "admin", origin)
+
+    def test_packaged_broker_start_and_restart(self):
+        def control(action, args=None, session="c" * 64):
+            return github_app.call("admin", ORIGIN, session, "github_app." + action, args or {},
+                                   scope=self.root)
+        expected = dict(configured=True, connected=False, can_manage=True,
+                        registration_required=True, repositories=[])
+        self.assertEqual(control("status"), expected)
+        response = control("start", dict(organization="Acme"))
+        self.assertEqual(response["manifest"]["redirect_url"], ORIGIN + "/github/callback")
+        self.assertEqual(urlsplit(response["url"]).path, "/organizations/Acme/settings/apps/new")
+        state = parse_qs(urlsplit(response["url"]).query)["state"][0]
+        files = list((self.root / "manager").glob("*.key"))
+        self.assertEqual(len(files), 2)
+        before = [p.read_bytes() for p in files]
+        github_managed.close()
+        self.assertEqual(control("status"), expected)
+        self.assertEqual(before, [p.read_bytes() for p in files])
+        with self.assertRaisesRegex(Refusal, "github_login_expired"):
+            control("finish", dict(state=state, code="e" * 32), session="d" * 64)
+        self.assertIsNone(github_app.reader("admin", "Acme/Public", scope=self.root))
+        with self.assertRaisesRegex(Refusal, "github_access_denied"):
+            control("check", dict(repository="Acme/Private"))
 
 
 @unittest.skipUnless(os.getenv("LOOM_TEST_GITHUB_USE"), "set LOOM_TEST_GITHUB_USE to trusted github-use source")

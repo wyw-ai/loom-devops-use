@@ -388,7 +388,7 @@ def _expire(db, root, data):
 
 @contextmanager
 def _snapshot(db, actor, target, port, pool, policy_hash):
-    from providers import github
+    from providers import github, github_managed
 
     if port is not None:
         require(type(port) is int and 0 < port <= 65535, "invalid_port")
@@ -400,6 +400,7 @@ def _snapshot(db, actor, target, port, pool, policy_hash):
         options = settings(target)
         provenance = {}
         commit = github.fetch(target["repository"], root, actor=actor,
+                              scope=github_managed.scope(db, db.base_site(), actor),
                               provenance=provenance, **options)
         version = github.prepare(root, target["project"], port=port,
                                  repository=target["repository"], provenance=provenance,

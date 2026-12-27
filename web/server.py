@@ -14,7 +14,7 @@ from manager.api import call
 from manager.maintenance import tick
 from manager.state import Grant
 from manager.supervision import tick as supervise
-from providers import github_app
+from providers import github_app, github_managed
 from sdk.contract import Refusal, compact, digest, fields, loads, require
 from web import sessions
 from web.page import render
@@ -116,6 +116,7 @@ class Handler(BaseHTTPRequestHandler):
                     if github_control:
                         require(not self.headers.get("Authorization"), "denied")
                         origin = sessions.origin(self.headers)
+                        scope = github_managed.scope(db, site, actor)
                         session = digest([str(db.site_id), actor, origin, self.headers["X-Loom-Console"]])
                     elif req["action"] in ("github.status", "github.login", "github.logout", "github.poll"):
                         from providers.github_access import account
@@ -138,7 +139,7 @@ class Handler(BaseHTTPRequestHandler):
             if github_control:
                 # The same broker handles both replicas. Never hold a DB slot
                 # or wake a deployment worker while GitHub answers.
-                result = github_app.call(actor, origin, session, req["action"], req["input"])
+                result = github_app.call(actor, origin, session, req["action"], req["input"], scope=scope)
             elif linked_status:
                 # Host probes must not hold a database slot or wake the executor.
                 if not self.server.probes.acquire(blocking=False):
