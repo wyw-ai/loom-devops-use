@@ -1,7 +1,7 @@
 'use strict';
 // Only the content area follows a selected item.
-const pages={project:'应用',environment:'环境',distribution:'分发仓库',zone:'根域名管理',edge:'网关管理',search:'搜索结果'};
-const appSections={info:'详情',release:'发布',locations:'环境'};
+const pages={project:'应用',environment:'环境',distribution:'分发仓库',downloads:'下载中心',zone:'根域名管理',edge:'网关管理',search:'搜索结果'};
+const appSections={info:'详情',build:'构建',release:'发布',locations:'环境'};
 const envSections={apps:'应用',nodes:'运行副本',hosts:'主机',resources:'资源与依赖',network:'公网与线路',activity:'操作记录'};
 let locationView={},returnView={},networkState=null;
 const inEnvironment=()=>page==='environment'&&!!locationView.key;
@@ -163,23 +163,29 @@ function reviewPanel(c){
 function applicationList(){
   const apps=projectRows();
   const packages=distribution.standalone(apps);
-  heading('应用','管理来源、版本、运行和分发情况。','应用列表');
+  const hasRuntime=apps.some(r=>!r.build_only);
+  heading('应用','管理来源、构建、版本、运行和分发情况。','应用列表');
   pageButton('添加应用',()=>addApplication());
   const rows=apps.map(r=>{
     const ds=deploymentsOf(r.project),src=sourceFor(r.project),git=githubProject(r.project);
     const available=uniqueValues(ds,d=>d.environment);
     const versions=uniqueValues(ds,d=>d.version);
     const source=r.update_source?.label||src?.update_source?.label||(git?repoName(git.repository):src?.source||r.source);
-    return [itemName(appTitle(r),r.description||source||(r.display_name?r.project:''),mark(r),()=>showPage('project',r.project),'app-name'),
+    const identity=itemName(appTitle(r),r.description||source||(r.display_name?r.project:''),mark(r),()=>showPage('project',r.project),'app-name');
+    if(r.build_only){
+      const delivery=badge(distribution.applications().includes(r.project)?'构建与分发':'仅构建');
+      return hasRuntime?[identity,'—','—','—',delivery,svg('right')]:[identity,delivery,svg('right')];
+    }
+    return [identity,
       versions.length?versions.join('、'):'—',
       available.length?stepsBar(...available.map(n=>button(n,()=>showPage('project',r.project,'locations'),'ref'))):'未关联',
       runCount(ds),healthOf(ds),svg('right')];
   });
   for(const key of packages){
     const identity=itemName(key,'分发仓库',mark({project:key}),()=>showPage('project',key,'distribution'),'app-name');
-    rows.push(apps.length?[identity,'—','—','—',badge('仅分发'),svg('right')]:[identity,badge('仅分发'),svg('right')]);
+    rows.push(hasRuntime?[identity,'—','—','—',badge('仅分发'),svg('right')]:[identity,badge('仅分发'),svg('right')]);
   }
-  setList(rows,apps.length||!packages.length?['应用名称 / 来源','登记版本','已关联环境','运行副本','状态','']:['应用名称 / 来源','交付方式',''],
+  setList(rows,hasRuntime||!rows.length?['应用名称 / 来源','登记版本','已关联环境','运行副本','状态','']:['应用名称 / 来源','交付方式',''],
     '还没有登记应用。点击「添加应用」从 GitHub 或模板开始。','directory');
 }
 function environmentList(){
@@ -429,12 +435,15 @@ function updateComparison(data,d){
 }
 async function appOverview(app,ds,v){
   const github=githubProject(app.project),src=sourceFor(app.project);
-  if(ds.length)releaseButton(app,ds);
-  else pageButton('首次发布',()=>launchApp(app));
   const body=node('div','inventory',node('p','hint','正在读取应用…'));
   appendOverview(viewCard('基本信息',body,can('save_project')?button('编辑基本信息',()=>networkEditor('app_edit',app),'text','filter'):null));
-  $('count').textContent=ds.length;
-  $('list').append(appDeploymentTable(ds));
+  if(app.build_only)$('listTitle').textContent='更新来源';
+  else{
+    if(ds.length)releaseButton(app,ds);
+    else pageButton('首次发布',()=>launchApp(app));
+    $('count').textContent=ds.length;
+    $('list').append(appDeploymentTable(ds));
+  }
   const metadata=await call('status',{target:{project:app.project}});
   if(v!==revision)return;
   const source=metadata.update_source||app.update_source||src?.update_source||
@@ -442,11 +451,13 @@ async function appOverview(app,ds,v){
       {kind:'unbound',mode:'unbound',label:'未绑定更新源'});
   const managedGithub=github||source.kind==='github'&&source.build_provider;
   const canSwitch=!managedGithub&&can('save_project');
-  const actions=stepsBar(button('查看 Release',()=>showPage('project',app.project,'release'),'text','box'));
+  const actions=stepsBar(app.build_only?button('查看构建',()=>showPage('project',app.project,'build'),'text','hammer'):
+    button('查看 Release',()=>showPage('project',app.project,'release'),'text','box'));
   if(managedGithub&&can('save_project'))actions.append(button('编辑构建设置',
     ()=>networkEditor('app_edit',{project:app.project,buildSettings:true}),'text','filter'));
   if(canSwitch)actions.append(button('更换来源',()=>changeOptions('switch_source',{application:app.project}),'text','branch'));
-  appendOverview(viewCard('更新来源',sourceCard(ds,source,canSwitch),actions));
+  if(app.build_only)$('list').append(sourceCard(ds,source,canSwitch),actions);
+  else appendOverview(viewCard('更新来源',sourceCard(ds,source,canSwitch),actions));
   const cell=(label,value)=>node('div','',node('small','',label),node('div','',value));
   body.replaceChildren(node('div','app-identity',cell('应用标识',app.project),cell('名称',metadata.display_name||app.display_name||app.project),
     cell('描述',metadata.description||app.description||'未填写'),metadata.endpoints?.length?cell('对外端点',metadata.endpoints.join('、')):null));
@@ -482,7 +493,8 @@ function releases(app,ds,v){
       const used=ds.filter(d=>d.release_id===item.release_id).map(d=>d.environment+' / '+nameOf(d));
       return [itemName(item.revision,item.release_id?.slice(-12),mark(app),()=>releaseDetails(item)),
         originView(item.origin,true),formatTime(item.created),used.join('、')||'未使用',
-        button('发布到环境',()=>changeOptions('reuse',{application:app.project},{release:item.release_id}),'text')];
+        item.package?button('查看构建',()=>showPage('project',app.project,'build'),'text'):
+          button('发布到环境',()=>changeOptions('reuse',{application:app.project},{release:item.release_id}),'text')];
     });
     box.append(inventoryTable(['Release','来源','构建时间','关联部署','操作'],rows,'还没有可用的版本。'));
     if(r.cursor)box.append(button('更多版本',()=>load(r.cursor),'text more'));
@@ -492,17 +504,19 @@ function releases(app,ds,v){
 function showApp(v,key,section){
   const app=projectRows().find(r=>r.project===key);
   const distributable=distribution.applications().includes(key);
+  const sections=app?.build_only?{info:'详情',build:'构建'}:appSections;
   if(distributable&&(!app||section==='distribution')){
     heading(app?appTitle(app):key,'查看各平台的软件包和分发记录。','软件包');
-    if(app)setSections({...appSections,distribution:'分发'});
+    if(app)setSections({...sections,distribution:'分发'});
     return distribution.show(v,key);
   }
   if(!app)return showPage('project');
   const ds=deploymentsOf(key);
-  heading(appTitle(app),[app.description,uniqueValues(ds,d=>d.environment).length+' 个环境',ds.length+' 份部署'].filter(Boolean).join(' · '),
-    ({info:'运行概况',release:'发布记录',locations:'关联环境'})[section]);
-  setSections(distributable?{...appSections,distribution:'分发'}:appSections);
+  heading(appTitle(app),app.build_only?app.description:[app.description,uniqueValues(ds,d=>d.environment).length+' 个环境',ds.length+' 份部署'].filter(Boolean).join(' · '),
+    ({info:'运行概况',build:'构建历史',release:'发布记录',locations:'关联环境'})[section]);
+  setSections(distributable?{...sections,distribution:'分发'}:sections);
   if(section==='info')return appOverview(app,ds,v);
+  if(section==='build')return builds.show(app,v);
   if(section==='release')return releases(app,ds,v);
   return appEnvironments(app,ds);
 }
@@ -555,8 +569,12 @@ async function showEnv(v,key,section){
 async function showPage(next,key='',section='',fromBrowser=false){
   if(!fromBrowser)nav(false);
   if(next==='search'&&page!=='search')returnView=locationView;
-  if(next==='project'&&key&&!Object.hasOwn(appSections,section)&&section!=='distribution')section='info';
-  if(next==='project'&&key&&section==='distribution'&&!distribution.applications().includes(key))section='info';
+  if(next==='project'&&key){
+    const buildOnly=projectRows().find(r=>r.project===key)?.build_only;
+    if(section==='distribution'&&!distribution.applications().includes(key))section='';
+    if(section!=='distribution'&&buildOnly&&section!=='info')section='build';
+    if(section!=='distribution'&&!Object.hasOwn(appSections,section))section='info';
+  }
   if(next==='environment'&&key&&!Object.hasOwn(envSections,section))section='apps';
   if(next==='edge'&&key&&!Object.hasOwn(gatewaySections,section))section='overview';
   page=next;
@@ -589,11 +607,12 @@ async function showPage(next,key='',section='',fromBrowser=false){
     resources=found.items;renderList();return;
   }
   if(next==='project'&&!key)return applicationList();
+  if(next==='downloads')return builds.downloads(v);
   if(next==='distribution'){
     heading(pages.distribution,'对比 OIApp 和 Bundle 的版本，发布到指定 Registry。已安装的设备不会自动升级。','软件包');
     return distribution.show(v);
   }
-  if(next==='project'&&(section==='distribution'||!projectRows().some(r=>r.project===key)))return showApp(v,key,section);
+  if(next==='project'&&(['distribution','build'].includes(section)||!projectRows().some(r=>r.project===key)))return showApp(v,key,section);
   if((choices.network||['zone','edge'].includes(next))&&(!networkState||['zone','edge'].includes(next)||section==='network')){
     $('list').append(node('p','empty','正在读取站点…'));
     try{await readNetwork(v)}

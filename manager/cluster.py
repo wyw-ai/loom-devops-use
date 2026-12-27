@@ -37,6 +37,8 @@ def _start(db, op, node, epoch):
         target = next((n for n in pool if n in live), pool[0])
         op["rollout"] = dict(remaining=[target], done=[], verb="job", artifact="",
                              pool=pool, attempted=[])
+        if plan["bound"].get("package"):
+            op["rollout"]["remote_build"] = True
     else:
         require(op["project"] == site.get("sources", {}).get("devops", {}).get("project")
                 and op["project"] in ("devops", "devops-manager") and op["action"] in
@@ -74,6 +76,9 @@ def _send(db, op, node, epoch):
         (db.site_id, key, oid, target, roll["artifact"], roll["verb"], node, epoch))
     fabric.emit(db, "command", "manager", "executor-" + target, key,
                 dict(operation_id=oid, target=target, verb=roll["verb"], artifact=roll["artifact"]))
+    if roll.get("remote_build"):
+        db.db.execute("UPDATE loom_devops.dispatch SET deadline=clock_timestamp()+interval '2 hours' "
+                      "WHERE site_id=%s AND request_id=%s", (db.site_id, key))
     roll["request"] = key
     save(db, op, "dispatched", owner=node, epoch=epoch, target=target, request_id=key)
 
@@ -145,7 +150,8 @@ def _advance(db, op, node, epoch):
     require(row and row[0] == roll["remaining"][0], "dispatch_conflict")
     if roll["verb"] == "job" and len(roll.get("pool", [])) > 1:
         # UPDATE dispatch above owns the same row locked by remote._next.
-        # Once a target recorded intent an external write may have happened.
+        # Only remote builds can move after execution started. Their job ID,
+        # build-use instance and source remain pinned across dispatches.
         live = fabric.live_executors(db, roll["pool"])
         other = next((n for n in roll["pool"] if n in live and n not in roll["attempted"]), None)
         if row[0] not in live and other:
@@ -153,9 +159,12 @@ def _advance(db, op, node, epoch):
                 UPDATE loom_devops.dispatch d SET settled_at=clock_timestamp()
                 WHERE d.site_id=%s AND d.request_id=%s AND NOT EXISTS
                   (SELECT 1 FROM loom_devops.executions x WHERE x.site_id=d.site_id
-                     AND x.request_id=d.request_id)
-                RETURNING target""", (db.site_id, key)).fetchone()
+                     AND x.request_id=d.request_id AND (NOT %s OR x.status <> 'running'))
+                RETURNING target""", (db.site_id, key, bool(roll.get("remote_build")))).fetchone()
             if retired:
+                if roll.get("remote_build"):
+                    db.db.execute("""UPDATE loom_devops.executions SET status='superseded'
+                        WHERE site_id=%s AND request_id=%s AND status='running'""", (db.site_id, key))
                 roll["attempted"].append(row[0])
                 roll["remaining"] = [other]
                 roll.pop("request")

@@ -41,6 +41,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_GET(self):
+        if self.path.startswith(("/artifacts/", "/downloads/")):
+            return self.download()
         if self.path == "/edge/runtime.py":
             return self.send_result(200, edge_control.runtime_source(), "application/octet-stream")
         if self.path == "/health":
@@ -50,6 +52,39 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/" or self.path.partition("?")[0] == "/github/callback":
             return self.send_result(200, render().encode("utf-8"), "text/html")
         self.send_result(404, {})
+
+    def download(self):
+        from manager.builds import download
+        from sdk.manifest import sha
+        import shutil
+        if not self.server.connections.acquire(blocking=False):
+            return self.send_result(503, dict(error="manager_busy"))
+        try:
+            with closing(self.server.reopen()) as db:
+                info, path = download(db, self.path[1:].split("/"),
+                                      lambda: sessions.authenticate(db, db.base_site(), self.headers))
+        except (Refusal, OSError, ValueError):
+            return self.send_result(404, {})
+        except psycopg.Error:
+            return self.send_result(503, {})
+        finally:
+            self.server.connections.release()
+        try:
+            if path.is_symlink() or path.stat().st_size != info["size"] or sha(path) != info["sha256"]:
+                return self.send_result(409, dict(error="artifact_corrupt"))
+            stream = path.open("rb")
+        except OSError:
+            return self.send_result(404, {})
+        with stream, suppress(ConnectionError):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(info["size"]))
+            self.send_header("Content-Disposition", 'attachment; filename="' + info["name"] + '"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Artifact-SHA256", info["sha256"])
+            self.end_headers()
+            shutil.copyfileobj(stream, self.wfile, 256 * 1024)
 
     def health(self):
         # Unauthenticated liveness for the host probe. Holding the port and
@@ -83,6 +118,8 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def do_POST(self):
+        if self.path.startswith("/artifacts/"):
+            return self.download()
         try:
             require(self.path in ("/v1/call", "/edge/enroll", "/edge/sync"), "unknown_endpoint")
             n = int(self.headers.get("Content-Length", "0"))

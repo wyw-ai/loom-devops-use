@@ -857,7 +857,7 @@ async function previewNetwork(id){
     if(intent==='github_register'&&pre.code==='application_selection_required'){
       const group=node('div','choice-list');
       for(const item of pre.candidates){
-        const hint=[item.inferred?'自动推断':item.manifest,...(item.services||[]),
+        const hint=[item.inferred?'自动推断':item.manifest,...(item.services||[]),item.build_only?'仅构建':'',
           item.ports?.length?'端口 '+item.ports.join(' / '):'',
           item.dependencies?.length?'依赖 '+item.dependencies.join('、'):''].filter(Boolean).join(' · ');
         const row=button('',()=>{
@@ -906,7 +906,9 @@ async function previewNetwork(id){
       if(pre.discovery){
         const d=pre.discovery;
         details['部署清单']=d.inferred?'自动推断 · '+d.manifest:d.manifest;
-        details['运行单元']=d.units;
+        if(d.build_targets)details['构建目标']=Object.entries(d.build_targets).map(([name,t])=>name+' · '+t.platform+' → '+t.outputs.join('、'));
+        if(d.build_only)details['交付方式']='仅构建文件';
+        else details['运行单元']=d.units;
         if(d.dependencies.length)details['依赖']=d.dependencies;
         if(d.shares.length)details['共享约定']=d.shares;
         if(d.protocol)details['入口协议']=d.protocol.toUpperCase();

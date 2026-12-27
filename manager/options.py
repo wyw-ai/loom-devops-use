@@ -59,7 +59,7 @@ class Catalog:
         self._indexed = True
         for rid, rel in self.db.release_index(self.apps).items():
             src = self.site["sources"].get(rel.get("source"))
-            if (rel.get("pruned") or not src or not self.grant.sees(rel)
+            if (rel.get("pruned") or rel.get("package") or not src or not self.grant.sees(rel)
                     or not self.grant.has("sources", rel["source"])
                     or src.get("project") != rel["project"]
                     or src["revisions"].get(rel["revision"], {}).get("digest") != rel["digest"]
@@ -148,7 +148,7 @@ class Catalog:
                 item["official"] = src["official"]
             conf = self.site["sources"][sid]
             if src["registered"]:
-                if "build" in wanted and "current" in src:
+                if "build" in wanted and "current" in src and not record.get("build_only"):
                     yield self.choice("build", "build", dict(project=app, revision=src["current"]),
                                       dict(item, revision=src["current"], revisions=src["revisions"]))
                 if "remove" in wanted:
@@ -178,6 +178,8 @@ class Catalog:
     def places(self, wanted):
         if wanted & {"launch", "reuse"}:
             for slot in self.choices["slots"]:
+                if self.apps.get(slot["project"], {}).get("build_only"):
+                    continue
                 yield dict(application=slot["project"], environment=slot["environment"],
                            name=slot["name"]), None
         if wanted - {"launch", "register", "switch_source", "build", "remove"}:
@@ -197,6 +199,8 @@ class Catalog:
         catalog = intake.choices(self.db, self.site, self.grant) or {}
         for source in catalog.get("projects", []):
             app = source["project"]
+            if self.apps.get(app, {}).get("build_only"):
+                continue
             for env in catalog["environments"]:
                 if (env["host"] not in source["hosts"] or env["offline"] or env["paused"] or
                         env["remaining"] <= 0 or env["used"] >= env["capacity"]):

@@ -39,6 +39,26 @@ endpoints:
 
 构建上下文是仓库根目录。`public` 是端点名，不自动开放公网。容器端口和 HTTP 探针都可从这份 Dockerfile 推断，示例显式写出便于核对。端口、健康路径或应用标识变化时一起复查。
 
+## build.targets
+
+只构建安装包或可下载文件时可在仓库根目录使用下方清单。附带服务时保留服务的 units。构建节点以获准仓库与指定提交为输入，清单引用构建机预置的配方，outputs 填文件名。下载目标不分配环境、端口或域名。
+
+~~~yaml
+version: 2
+project: desktop
+units: {}
+build:
+  targets:
+    windows-x64:
+      platform: windows/amd64
+      recipe: desktop-win
+      requires: [node, rust]
+      outputs: [setup.exe]
+      distribution: download
+~~~
+
+登记后用 inspect(view="builds", application="desktop") 查看实际匹配节点。用 options(intent="package", application="desktop") 预览并提交构建，按 operation_id 确认结果，文件默认私有。仅在明确需要公开下载时预览并提交 share_artifact。查看下载中心用 inspect(view="downloads")，撤销用 unshare_artifact。OIApp 及 Bundle 的 Registry 发布继续使用 distribute。
+
 ## 清单字段 · 单元、输入与端点
 
 - 每个文件只放一份 YAML 或 JSON 映射。必填 `version: 2`、`project` 和非空 `units`。应用标识和依赖别名用字母或数字开头，后续允许字母、数字及 `_.@-`，总长不超过 127。清单不支持 YAML 锚点、别名或重复键。

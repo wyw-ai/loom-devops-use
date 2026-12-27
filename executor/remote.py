@@ -37,9 +37,11 @@ def _next(db, target):
                d.deadline<=clock_timestamp(),i.payload,x.status
         FROM loom_devops.dispatch d JOIN loom_devops.bus_inbox i USING(site_id,request_id)
         LEFT JOIN loom_devops.executions x USING(site_id,request_id)
+        LEFT JOIN loom_devops.documents o ON o.site_id=d.site_id AND o.kind='operation' AND o.id=d.operation_id
         WHERE d.site_id=%s AND d.target=%s AND i.recipient=%s AND i.sender='manager'
           AND i.kind='command' AND d.settled_at IS NULL AND (x.status IS NULL OR x.status='running')
-        ORDER BY i.created_at LIMIT 1 FOR UPDATE OF d SKIP LOCKED""",
+        ORDER BY x.status IS NULL DESC, COALESCE((o.data->>'poll_after')::bigint,0),
+                 i.created_at LIMIT 1 FOR UPDATE OF d SKIP LOCKED""",
         (db.site_id, target, "executor-" + target)).fetchone()
 
 
@@ -49,17 +51,26 @@ def _complete(db, target, key, oid, artifact, status):
             UPDATE loom_devops.executions SET status=%s
             WHERE site_id=%s AND request_id=%s AND target=%s AND status='running'
             RETURNING request_id""", (status, db.site_id, key, target)).fetchone()
+        if not updated and db.db.execute("""SELECT 1 FROM loom_devops.executions
+                WHERE site_id=%s AND request_id=%s AND target=%s AND status='superseded'""",
+                (db.site_id, key, target)).fetchone():
+            return
         require(updated, "duplicate_result")
         fabric.emit(db, "receipt", "executor-" + target, "manager", key,
                     dict(operation_id=oid, target=target, artifact=artifact, status=status))
 
 
 def _job(db, op, resume):
-    if not resume:
+    package = op.get("rollout", {}).get("remote_build")
+    if (not resume or package) and "executor_result" not in op:
         try:
             jobs.run(db, op)
+            if package and "executor_result" not in op:
+                return None
         except Refusal as error:
-            jobs.finish(db, op, "unknown" if op["status"] == "running" else "failed", code=error.code)
+            if error.code == "build_reassigned":
+                return None
+            jobs.finish(db, op, "unknown" if op["status"] == "running" and not package else "failed", code=error.code)
     if "executor_result" not in op:
         # A non-repeatable provider may have accepted a command before a crash.
         jobs.finish(db, op, "unknown", code="outcome_unknown")
@@ -119,6 +130,8 @@ def tick(db, target, root, home):
             return _complete(db, target, key, oid, artifact, "unknown")
     if verb == "job":
         state = _job(db, op, prior)
+        if state is None:
+            return
     else:
         try:
             grant = Grant(site, op["actor"])

@@ -57,16 +57,37 @@ def verify(path, entry):
 
 @contextlib.contextmanager
 def atomic(path):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        tmp = Path(f.name)
-        try:
+    f = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    tmp = Path(f.name)
+    try:
+        with f:
             yield f
             f.flush()
             os.fsync(f.fileno())
-            os.fchmod(f.fileno(), 0o640)
-            os.replace(tmp, path)
-        finally:
-            tmp.unlink(missing_ok=True)
+            if os.name != "nt":
+                os.fchmod(f.fileno(), 0o640)
+        # Windows inherits the private directory ACL and requires a closed handle.
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def publish_lock(path):
+    with path.open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            yield
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -99,13 +120,11 @@ def submit(policy, entry):
 
 
 def publish(policy, entry, src):
-    import fcntl
     rule = checked(entry, policy)
     target, sha = Path(policy["directory"]), entry["sha256"]
     dest, acl = target / (sha + ".zip"), target / "access.json"
-    with (target / ".publish.lock").open("a") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        access = json.loads(acl.read_text()) if acl.exists() else {}
+    with publish_lock(target / ".publish.lock"):
+        access = json.loads(acl.read_text(encoding="utf-8")) if acl.exists() else {}
         if sha in access and access[sha] != rule["channels"]:
             raise ValueError("digest already published under a different access policy")
         verify(src, entry)
@@ -123,7 +142,7 @@ def publish(policy, entry, src):
 
 
 def publish_all(policy, source):
-    index = json.loads((source / "manifest.json").read_text())
+    index = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
     if index["schema"] != 1 or not index["releases"]:
         raise ValueError("missing releases")
     for entry in sorted(index["releases"], key=lambda x: x["kind"]):
@@ -170,4 +189,4 @@ if __name__ == "__main__":
     if args.command == "serve":
         serve(args.directory, args.port, args.fallback)
     else:
-        publish_all(json.loads(args.policy.read_text()), args.build)
+        publish_all(json.loads(args.policy.read_text(encoding="utf-8")), args.build)

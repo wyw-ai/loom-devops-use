@@ -484,7 +484,7 @@ async function offers(page) {
   await el('list').locator('.app-name').filter({hasText:'atlas'}).waitFor();
   assert.equal(await el('appCount').innerText(),'2');
   assert.equal(await el('envCount').innerText(),'2');
-  assert.deepEqual(await el('menu').locator('[data-page]').evaluateAll(rows=>rows.map(r=>r.dataset.page)),['project','environment','distribution','zone','edge']);
+  assert.deepEqual(await el('menu').locator('[data-page]').evaluateAll(rows=>rows.map(r=>r.dataset.page)),['project','environment','distribution','downloads','zone','edge']);
   assert.equal(await el('envSelect').count(),0);
   assert.doesNotMatch(await el('menu').innerText(),/atlas/);
   await el('list').locator('.app-name').filter({hasText:'atlas'}).click();

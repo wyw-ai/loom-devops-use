@@ -878,3 +878,70 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
 .rolling-limits input{box-sizing:border-box;width:100%;min-width:0;font-variant-numeric:tabular-nums}
 .role-version{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .role-version code{font-size:.86em;letter-spacing:0}
+
+/* Build recipes and artifacts share the console's application and table layout. */
+.build-form,.build-inputs,.build-recipe,.build-body,.builder-list,.build-file,.download-filters{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+.build-form{border-top:1px solid var(--line);padding:20px 23px;overflow-wrap:anywhere}
+#list>.update-source+.actions{padding:0 16px 15px}
+.build-inputs{grid-template-columns:repeat(2,minmax(0,1fr))}
+.build-inputs label{display:grid;gap:7px;color:var(--second);font-size:13px;font-weight:550}
+.build-inputs select,.download-filters select{font-size:14px;text-overflow:ellipsis;font-weight:450}
+.build-recipe{grid-template-columns:repeat(4,minmax(0,1fr));padding:15px 18px;background:var(--bg);border-radius:12px;gap:13px}
+.build-recipe small{margin-bottom:4px}
+.build-recipe b{font-size:13px;font-weight:550}
+.build-warning{color:var(--amber)}
+.build-form>.line{gap:12px}
+.build-form .line p{flex-basis:220px}
+.build-form .primary{margin-left:auto}
+.build-body{padding:19px 24px 4px;gap:14px}
+.builder,.build-file{padding:15px;border:1px solid var(--line);border-radius:14px}
+.builder dl,.build-body dl{margin:0;gap:8px;padding:14px}
+.builder dl{margin-top:12px}
+.builder .directory-art{width:42px;height:42px}
+.build-file{gap:7px}
+.build-digest,.build-download{display:inline-flex;align-items:center;gap:7px}
+.build-digest{min-width:0;max-width:100%;color:var(--second);font-variant-numeric:tabular-nums}
+.build-digest code{font-size:12px;overflow-wrap:anywhere}
+.build-digest .icon{height:30px;width:30px}
+.build-digest .ico,.build-file .ico{width:16px;height:16px}
+.build-download:hover{text-decoration:none;color:var(--purple);border-color:var(--wire)}
+.build-note{border-radius:11px;padding:12px 15px;line-height:1.7;background:var(--lavender);color:var(--purple)}
+.build-log{padding:16px;margin:0;background:#1e1e2c;color:#e2e4f3;tab-size:2;font-size:12px}
+.build-pager{justify-content:center;margin:0;padding:12px;gap:16px;border-top:1px solid var(--line)}
+.build-table td:last-child,.build-table th:last-child{text-align:right}
+.build-table td:last-child button{margin-left:auto;white-space:nowrap}
+.badge.working{background:var(--lavender);color:var(--purple)}
+.download-filters{grid-template-columns:minmax(200px,2fr) repeat(2,minmax(120px,1fr)) auto;gap:12px}
+.download-filters .entry{background:var(--paper);margin:0;min-width:0}
+.download-filters .entry input{height:40px}
+.download-filters .entry .ico{width:16px;height:16px}
+.download-filters select{font-size:13px}
+@media(max-width:980px){
+  .build-recipe{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .build-table .identity .mark{display:none}
+}
+@media(max-width:700px){
+  .content:has(.build-form,.download-filters) .heading>div:first-child{flex:1}
+  #app:has([data-page=downloads][aria-current],[data-section=build][aria-current]) #reload{display:flex}
+  .build-table .identity .mark{display:grid}
+  .build-table tr{grid-template-columns:minmax(0,1fr)}
+  .download-filters{grid-template-columns:minmax(0,1fr) auto;gap:10px}
+  .download-filters .entry{grid-column:1;grid-row:1}
+  .download-filters button{grid-column:2;grid-row:1}
+  .build-form,.build-body{padding:15px 16px}
+  .build-inputs{grid-template-columns:minmax(0,1fr)}
+  .build-form .primary{width:100%}
+  .build-body{padding-bottom:0}
+  .build-body dl{grid-template-columns:74px minmax(0,1fr)}
+  .build-body .builder dl{grid-template-columns:58px minmax(0,1fr)}
+  .build-body :is(.builder,.build-file){padding:12px}
+  .build-body .builder .directory-art{width:32px;height:32px}
+}
+@media(max-width:460px){
+  .download-filters{grid-template-columns:repeat(2,minmax(0,1fr)) auto}
+  .download-filters .entry{grid-column:1/-1}
+  .download-filters button{grid-column:3;grid-row:2}
+  .download-filters select{padding-inline:5px}
+  .build-recipe{padding:12px}
+  .build-file .spacer{display:none}
+}

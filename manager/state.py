@@ -141,6 +141,26 @@ class Store:
             )
         }
 
+    def build_index(self, project):
+        # Project both visibility scopes in one query. Omit the full source manifest
+        # and defer logs and release contents until we know which page is visible.
+        for oid, operation, candidate, package in self.db.execute(
+            """SELECT o.id, o.data::text, json_build_object(
+                  'project', c->'project', 'environment', c->'environment',
+                  'deployment', c->'deployment', 'data', c->'data', 'actor', c->'actor',
+                  'revision', c->'revision', 'source', c->'source',
+                  'commit', c#>'{origin,commit}')::text,
+                  (p.data#>'{bound,package}')::text
+               FROM loom_devops.documents o JOIN loom_devops.documents p
+                 ON p.site_id=o.site_id AND p.kind='plan' AND p.id=o.data->>'plan_ref'
+               CROSS JOIN LATERAL (SELECT p.data#>'{bound,candidate}' AS c) AS candidates
+               WHERE o.site_id=%s AND o.kind='operation'
+                 AND o.data->>'action' IN ('build','publish') AND c->>'source' IS NOT NULL
+                 AND (%s::text IS NULL OR o.data->>'project'=%s)
+               ORDER BY o.seq DESC""", (self.site_id, project, project)
+        ):
+            yield oid, loads(operation), loads(candidate), loads(package) if package else None
+
     def release_index(self, projects):
         # Choices only need identity and visibility. Keep manifests, unit
         # configuration and artifact lists out of the candidate join.
@@ -151,7 +171,7 @@ class Store:
                     'project', data->'project', 'actor', data->'actor',
                     'environment', data->'environment', 'deployment', data->'deployment',
                     'source', data->'source', 'revision', data->'revision',
-                    'digest', data->'digest', 'pruned', data->'pruned'
+                    'digest', data->'digest', 'pruned', data->'pruned', 'package', data->'package'
                 )::text FROM loom_devops.documents
                 WHERE site_id=%s AND kind='release' AND data->>'project'=ANY(%s)
                 ORDER BY seq DESC""", (self.site_id, list(projects))
@@ -316,7 +336,8 @@ def public(value):
     return {
         k: v
         for k, v in value.items()
-        if k not in ("spec", "bound", "grant", "args", "token", "request", "network_tx")
+        if k not in ("spec", "bound", "grant", "args", "token", "request", "network_tx",
+                     "read_logs_at", "poll_after", "submitted")
     }
 
 

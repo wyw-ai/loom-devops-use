@@ -40,6 +40,20 @@ class RegistryBuild(unittest.TestCase):
                     "--publisher", "fixture", *args])
         return json.loads((self.out / "manifest.json").read_bytes())["releases"]
 
+    def test_build_use_ships_without_node_recipes_or_artifacts(self):
+        self.source("loom-oi-apps", {
+            "apps/build-use/app.yaml": "app: {code: build-use}\nruntime: {command: [python, -B, worker.py]}",
+            "apps/build-use/worker.py": "import builds",
+            "apps/build-use/builds.py": "pass",
+            "apps/build-use/oic.yaml": "private",
+            "apps/build-use/out/demo.exe": "private",
+        })
+        releases = self.catalog("--only", "build-use")
+        self.assertCountEqual([r["manifest"]["platform"] for r in releases], ["linux", "windows"])
+        for release in releases:
+            with zipfile.ZipFile(self.out / release["path"]) as z:
+                self.assertEqual(set(z.namelist()), {"app.yaml", "worker.py", "builds.py"})
+
     def test_edge_use_package_excludes_site_and_state(self):
         self.source("loom-oi-apps", {
             "apps/edge-use/app.yaml": "app: {code: edge-use}\nruntime: {command: [python3, -B, worker.py]}",

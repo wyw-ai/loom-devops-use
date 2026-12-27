@@ -1,5 +1,12 @@
 # Agent 与管理台如何管理应用
 
+<a id="build-use"></a>
+## 构建与下载
+
+用 `inspect(view="builds", application=应用名)` 看固定版本、可选目标、匹配节点、历史和制品。安装包用 `options(intent="package", application=应用名)`，按目标挑一个 ref，`preview(ref)` 自动选空闲节点。需要固定时只传 `changes.node` 中的候选 ID。无匹配时检查配方、工具链、授权和忙闲。确认来源与影响后 `apply(plan_ref, confirm=true)`，按原 operation_id 轮询，完成后再次查 builds。仅构建不公开。
+
+需要公开下载才选择 `share_artifact`，核对 release_id、文件和摘要后预览、提交。通过 `inspect(view="downloads")` 取 public_url。撤销用 `unshare_artifact`。站点相对地址从此管理台访问。私有地址只接受有权用户的本站认证。服务使用 `build`、`reuse` 或 `launch`，OIApp 与 Bundle 使用 `distribute`。不要把下载、分发、上线或设备安装当作同一步。
+
 ## 公开 Action
 
 同一 OIApp 只公开以下任务接口。RA 的 target 只选调用实例。站点内部的授权、检查、事务、发布和恢复由管理器负责。管理台与 Agent 使用相同的候选、预检和提交结果。网页还提供管理员配置、官方目录和精细变更表单。

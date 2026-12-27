@@ -330,6 +330,8 @@ def _enroll(db, site, data, actor, host, key, version, *, registration=False):
         require(model and model["revision"] == key["edit"]["expected_revision"], "stale_plan")
         record = dict(model, revision=model["revision"] + 1, **key["edit"]["metadata"])
     if not key.get("release_id"):
+        from manager.builds import describe
+        record = describe(record, version.get("discovery"))
         entry = dict(
             host=previous["host"] if previous else host, project=project, source=source,
             repository=key["repository"], kind=version["kind"], port=version["port"],
@@ -349,6 +351,7 @@ def _allocate(db, site, data, actor, key, version):
     record = _enroll(db, site, data, actor, host, key, version)
     pinned = data["projects"][project]["revisions"][version["revision"]]
     discovery = pinned.get("discovery", {})
+    require(not discovery.get("build_only"), "build_target_required")
     require(not discovery.get("missing"), "deployment_inputs_required", missing=discovery.get("missing", []))
     name = "git-" + project
     ref = deployment_ref(env, name)

@@ -150,6 +150,8 @@ def deployment_choices(site, grant, projects, deployments):
         )
         if source.get("current") in revisions:
             item["current"] = source["current"]
+        if current_source and projects[project].get("build_only"):
+            item["build_only"] = True
         if source.get("upstream"):
             item["update_source"]=origins.describe(source)
         annotate(item, source, grant)
@@ -210,7 +212,7 @@ def discover(db, site, grant, args):
                 "release_id",
                 "state",
                 "revision",
-                "display_name", "description", "replicas", "rolling",
+                "display_name", "description", "replicas", "rolling", "build_only",
                 "capabilities",
                 "purpose",
                 "observed_at",

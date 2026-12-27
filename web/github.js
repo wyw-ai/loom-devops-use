@@ -225,6 +225,7 @@ function githubAppDialog({callback,owner,id,onClose}={}){
   },{once:true});
   $('taskScope').textContent='设置';
   body.replaceChildren(root);
+  if(!onClose)body.prepend(builds.settingsTabs('github'));
   const active=()=>dialog.open&&root.isConnected;
   const reload=()=>request('status');
   function failure(message){

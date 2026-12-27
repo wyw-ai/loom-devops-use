@@ -4,6 +4,8 @@
 
 ## v2 应用清单
 
+交付安装包时可用 [build.targets](../architecture/builds.md) 声明平台、配方、工具和输出。仅构建的应用使用空对象 `units: {}`，无需部署位置。下文运行单元的要求适用于部署到环境的服务。
+
 新应用按[部署约定](../../application-deployment.md)提供一份有效清单，引用 Compose 服务、Dockerfile 与上下文、原生制品或 OIApp。`project` 是独立发布标识。按固定快照校验全部归属，再只编译选中的应用。作者无需维护第二份展开后的清单。显式 v1 清单仍可直接走原有执行契约。
 
 环境可采用[组合定义](../../../catalog/loom.yaml)中的 `contracts` 和 `suites`。`slots.<位置>.sharing_group` 默认是 `default`。获准提供方用 `outputs` 给出可核验的稳定标识，外部资源用 `deployment` 指向实际提供它的部署。`shared_bindings.<组>.<约定/角色>` 可指定获准的资源或部署引用。确认操作时固化引用、契约与输出摘要。若引用、输出或契约变化，要求单独处理迁移。

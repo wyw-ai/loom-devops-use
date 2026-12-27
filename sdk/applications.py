@@ -16,6 +16,8 @@ def candidates(root, project):
 def describe(row):
     doc = row["manifest"]
     return dict(application=row["project"], manifest=row["path"], inferred=row["inferred"],
+                **(dict(build_targets=doc["build"]["targets"], build_only=not doc["units"])
+                   if "build" in doc else {}),
                 units=list(doc["units"]), services=[u["compose"]["service"] for u in doc["units"].values()
                                                    if "compose" in u],
                 shares=sorted({d["share"] for d in doc.get("dependencies", {}).values() if "share" in d}),

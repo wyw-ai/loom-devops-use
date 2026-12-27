@@ -4,7 +4,7 @@ from pathlib import Path
 
 AREAS = {
     "application": ("github_register", "app_edit", "register", "switch_source", "connect", "remove"),
-    "version": ("build", "launch", "update", "reuse", "rollback"),
+    "version": ("build", "package", "share_artifact", "unshare_artifact", "launch", "update", "reuse", "rollback"),
     "distribution": ("distribute",),
     "runtime": ("replica", "start", "stop", "restart", "scale", "undeploy"),
     "resource": ("launch", "update", "reuse", "undeploy"),
@@ -15,6 +15,8 @@ AREAS = {
 }
 
 INTENTS = {
+    "package": "构建下载文件", "share_artifact": "公开文件到下载中心",
+    "unshare_artifact": "撤销公开下载",
     "distribute": "向分发仓库发布 OIApp 或 Bundle，自动重组关联 Bundle",
     "gateway_attach": "关联已有 edge-use，可选择范围",
     "gateway_adopt": "接管已关联网关的指定配置",
@@ -73,6 +75,7 @@ TOOLS = {
         offset={"type": "integer", "minimum": 0, "description": "仅连续阅读，起始字符位置，从 0 计"},
         length={"type": "integer", "minimum": 1, "maximum": 4000, "description": "仅连续阅读，本次最多字数，按 next_offset 或 cursor 续读"}),
     "options": action(
+        "构建安装包或可下载文件用 intent=package，指定 application。默认私有，用户要求公开下载时用 share_artifact，撤销用 unshare_artifact。"
         "编写部署清单或查询依赖约定用 docs(doc='guide')。"
         "整套应用或跨仓部署先 inspect(view=assembly) 看可装项和顺序。接管已有 DevOps 或初始化新系统用 area=system。发布 OIApp 或 Bundle 到 Registry 用 intent=distribute 和 application 包名，自动重组受影响的 Bundle，不安装设备。"
         "应用、发布、域名、公网节点和线路变更先用此工具。按应用或来源、服务名、域名搜候选。"
@@ -113,11 +116,12 @@ TOOLS = {
         "查询发布进度、结果。提供 operation_id 或 plan_ref 之一。仅 succeeded 且 deployed 不为 false 才算完成，"
         "公网还要检查 routes。", **REF),
     "inspect": action(
+        "用 view=builds 查构建节点、目标、任务、日志与私有文件，view=downloads 查公开下载链接，均可按 application 筛选。"
         "从零部署全家桶或多应用先传 view=assembly，可选 environment。依次对 ready 项 preview(ref)、apply、get_operation，操作成功后重新查询，直到没有可发布项。应用查重传 query=GitHub 仓库完整网址或应用名，省略 view。首次接管、升级 DevOps 自身先查 view=system。"
         "view=inventory 仅查已连接宿主的运行对象和来源。已受管用 self_deployment 查更新。"
         "分发仓库和软件包用 view=distribution，可加 application 查已上架版本、候选及关联 Bundle。"
         "查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索。查单项时仅传 application、environment 或 deployment 之一，省略 view。更新前用 deployment 和 updates=true 核对真实来源与当前、候选版本。仅 available 通过 options(intent=update,deployment) 取新引用并用 candidate 作为 revision 预览。unavailable 或 diverged 时先核实。"
-        "用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。", view=string("", "network", "replicas","distribution","system","inventory","assembly"), **PACKAGE, **OBJECT, query=string(), updates=dict(type="boolean"), **PAGING),
+        "用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。", view=string("", "network", "replicas","distribution","system","inventory","assembly","builds","downloads"), **PACKAGE, **OBJECT, query=string(), updates=dict(type="boolean"), **PAGING),
     "history": action(
         "按应用、部署、环境三选一查看有权访问的历史操作、版本、备份或事件。分发历史用 view=distribution。宿主操作用 view=system。", view=string("","distribution","system"), **PACKAGE, **OBJECT,
         kind=string("", "operation", "release", "backup", "incident"), ref=string(), **PAGING),

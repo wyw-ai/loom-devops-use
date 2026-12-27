@@ -12,8 +12,16 @@ from sdk.contract import Refusal, digest, new, require
 
 
 def save(db, op, step, **evidence):
-    op["steps"].append(dict(at=now(), step=step, **evidence))
-    db.put("operation", op["operation_id"], op)
+    if step:
+        op["steps"].append(dict(at=now(), step=step, **evidence))
+    roll = op.get("rollout", {})
+    if roll.get("remote_build") and roll.get("request") and step != "dispatched":
+        with db.atomic():
+            current = db.get("operation", op["operation_id"])
+            require(current.get("rollout", {}).get("request") == roll["request"], "build_reassigned")
+            db.put("operation", op["operation_id"], op)
+    else:
+        db.put("operation", op["operation_id"], op)
 
 
 def finish(db, op, status, **facts):
@@ -64,7 +72,13 @@ def run(db, op):
             return finish(db, op, "failed", code="interrupted", recovery="restored")
         if a not in ("healthcheck", "build"):
             raise Refusal("outcome_unknown")
-    if a != "healthcheck":
+    package = bound.get("package")
+    if package and op["status"] == "running":
+        require(plan["site_hash"] == digest(site), "authority_changed")
+        grant.approved("build", plan)
+        if op.get("poll_after", 0) > now():
+            return
+    elif a != "healthcheck":
         recheck(db, site, grant, plan)
         from manager.adoption import GUARDED, reobserve
         if old and a in GUARDED:
@@ -76,8 +90,9 @@ def run(db, op):
     else:
         grant.check(a, op)
         require(old and old["revision"] == deployed["revision"], "stale_plan")
-    op["status"] = "running"
-    save(db, op, "started")
+    if not package or op["status"] != "running":
+        op["status"] = "running"
+        save(db, op, "started")
     if a in ("remove_project", "save_project"):
         project = op["project"]
         if a == "remove_project":
@@ -90,8 +105,13 @@ def run(db, op):
         return
     if a in ("build", "publish"):
         candidate = deepcopy(bound["candidate"])
-        save(db, op, "build", digest=candidate["digest"])
-        candidate["artifacts"] = rt.build(site, candidate)
+        if package:
+            from executor.packages import tick
+            if not tick(db, site, op, package, candidate):
+                return
+        else:
+            save(db, op, "build", digest=candidate["digest"])
+            candidate["artifacts"] = rt.build(site, candidate)
         rid = "rel-" + digest(candidate)[:32]
         op["release_id"] = rid
         with db.atomic():

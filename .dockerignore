@@ -45,6 +45,7 @@ vendor/github_use/*
 !web/*.py
 !web/app.js
 !web/inventory.js
+!web/builds.js
 !web/fabric.js
 !web/github.js
 !web/distribution.js

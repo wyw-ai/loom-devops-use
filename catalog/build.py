@@ -89,6 +89,7 @@ APPS.update({
     "loom-chat": App("loom-chat", "oiapp", "python", ("worker.py",), shared=("requirements.txt",)),
     "loom-chat-gateway": App("loom-chat", "oiapp/gateway", "python", ("worker.py",), shared=("requirements.txt",)),
     "loom-devops": App("loom-devops-use", "app", "python", ("worker.py",)),
+    "build-use": App("loom-oi-apps", "apps/build-use", "python", ("worker.py", "builds.py")),
     "github-use": App("loom-oi-apps", "apps/github-use", "python",
                       ("worker.py", "github_read.py", "broker.py", "register.py", "web_app.py",
                        "web_manifest.py", "requirements.txt")),
@@ -343,8 +344,16 @@ def smoke_windows_code_mode(archive):
                 if worker.wait(timeout=5):
                     raise RuntimeError(f"Code Mode exited with {worker.returncode:#x}")
             finally:
+                # Even a rejected response can be followed by a clean EOF.
+                # Let Windows release the worker's working directory before
+                # removing the extracted ZIP. Kill only a worker that hangs.
                 if worker.poll() is None:
-                    worker.kill()
+                    worker.stdin.close()
+                    try:
+                        worker.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        worker.kill()
+                        worker.wait(timeout=5)
         print("Windows Code Mode ZIP: ready, execute('return 6*7') = 42", flush=True)
 
 

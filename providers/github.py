@@ -343,6 +343,10 @@ def _application(root, project, port, allowed, implicit):
             chosen["missing"] = [v for v in chosen["missing"] if v != "default_endpoint"]
     spec = compile_spec(chosen) if doc["version"] == 2 else manifest(root, path, chosen["project"])
     resolved = spec["document"]
+    if not resolved["units"] and resolved.get("build"):
+        require(port is None, "endpoint_port_mismatch")
+        return dict(kind="package", port=None, health=None, manifest=path,
+                    digest=snapshot(root), discovery=describe(chosen))
     # Restrict imports to the site's build policy, including explicit manifests.
     # Never interpret a repository's native command, OIC package or host path.
     require(allowed is True, "github_dockerfile_disabled")

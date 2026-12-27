@@ -4,11 +4,12 @@
 
 | 要解决的问题 | 阅读位置 |
 | --- | --- |
+| 如何发现构建节点、构建桌面软件并分发文件 | [交付目标](goals/acceptance.md#build-use) · [节点、执行与制品](architecture/builds.md) · [Agent 与管理台](reference/actions.md#build-use) |
 | 如何通过已有运维能力只读接入旧版，再接管 DevOps 或首次初始化 | [首次准备与交接](../host-management.md#handoff) · [验收条件](goals/acceptance.md#system-lifecycle) · [管理归属和执行权](architecture/deployment.md#system-lifecycle) · [宿主操作](reference/actions.md#system-lifecycle) |
 | 怎样把 OIApp 及受影响的 Bundle 一起发布到 Registry，保持设备不变 | [分发验收](goals/acceptance.md#distribution) · [批次与依赖归属](architecture/deployment.md#distribution) · [Agent 操作](reference/actions.md#distribution) · [站点与 CI](../registry.md#setup) |
 | 同一仓库如何交付多个服务，如何从主干构建更新指定部署 | [站点接入与制品清单](../update-sources.md#server-ci) · [交付与发布分工](architecture/deployment.md#sources) · [检查结果与更新步骤](reference/actions.md#updates) · [来源与更新验收](goals/acceptance.md#updates) |
 | 已有 Caddy、Nginx 如何登记、接管和归还 | [网关归属验收](goals/ingress.md#ownership) · [网关分工](architecture/ingress.md) · [交互契约](reference/ingress.md#gateway) |
-| 页面与对象如何对应，如何验收从接入到回滚 | [五个入口与应用详情](architecture/console.md) · [跨入口验收](goals/acceptance.md#console) |
+| 页面与对象如何对应，如何验收从接入到回滚 | [管理台入口与应用详情](architecture/console.md) · [跨入口验收](goals/acceptance.md#console) |
 | 如何按 N 个副本滚动，交接发布权，检查执行器 | [运行边界](architecture/distributed.md#replica-set) · [故障验收](goals/acceptance.md#replica-set) · [操作](reference/actions.md#replica-set) |
 | 怎样部署 DevOps 自己、更新期间如何继续接收请求 | [Compose 启动与自更新](../self-host.md) · [活动版本与执行权](architecture/distributed.md#local) |
 | 多台管理器怎样交接，跨主机如何防止重复执行 | [多副本与执行权](architecture/distributed.md#cluster) · [跨主机目标](architecture/distributed.md#topology) · [故障验收](architecture/distributed.md#tests) |

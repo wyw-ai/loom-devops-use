@@ -39,12 +39,33 @@ def _project(text):
     return label(project)
 
 
+def _build(build):
+    fields(build, "targets")
+    targets = build["targets"]
+    require(type(targets) is dict and 0 < len(targets) <= 32, "invalid_build_targets")
+    for name, target in targets.items():
+        label(name)
+        fields(target, "platform recipe outputs distribution", "requires")
+        label(target["recipe"])
+        names(target.get("requires", []))
+        require(isinstance(target["platform"], str)
+                and re.fullmatch("[a-z0-9_-]+/[a-z0-9_-]+", target["platform"])
+                and target["distribution"] == "download", "invalid_build_target")
+        files = names(target["outputs"])
+        require(0 < len(files) <= 32 and len({n.casefold() for n in files}) == len(files),
+                "invalid_build_outputs")
+
+
 def _validate(root, doc):
-    fields(doc, "version project units", "inputs dependencies provides endpoints maintenance")
+    fields(doc, "version project units", "inputs dependencies provides endpoints maintenance build")
     require(type(doc["version"]) is int and doc["version"] == 2, "wrong_manifest")
     label(doc["project"])
     units, deps = doc["units"], doc.get("dependencies", {})
-    require(type(units) is dict and units and type(deps) is dict, "invalid_units")
+    if "build" in doc:
+        _build(doc["build"])
+    require(type(units) is dict and type(deps) is dict and
+            (units or ("build" in doc and not (deps or doc.get("provides") or doc.get("endpoints")))),
+            "invalid_units")
     names(doc.get("inputs", []))
     for key, value in deps.items():
         label(key)

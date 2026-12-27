@@ -229,7 +229,7 @@ def public_names(row):
 # Directory entries locate a deployment. Full receipts and routes belong to the
 # detail views, which remain accessible without a separate note-reading tool.
 DIRECTORY_FIELDS = frozenset("""
-    kind application environment deployment name display_name state health
+    kind application environment deployment name display_name state health build_only
     version release_id replicas running_replicas max_replicas self_managed ingress_status infrastructure
     unit_count consistency
 """.split())
@@ -281,7 +281,9 @@ def interact(db, actor, action, args, request=None):
             Grant(db.site(), actor).check("discover", {})
         from sdk.documentation import lookup
         return lookup(args)
-    from manager import distribution, gateways
+    from manager import distribution, gateways, builds
+    if builds.handles(action, args):
+        return builds.interact(db, actor, action, args)
     if distribution.handles(action, args):
         return distribution.interact(db, actor, action, args)
     if action == "options" and isinstance(args.get("intent"), str) and args["intent"] in gateways.TASKS:

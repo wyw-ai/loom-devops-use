@@ -33,6 +33,10 @@ dependencies:
 
 整套部署看 inspect(view="assembly",environment=环境)，按依赖顺序发布。遇到 shared_binding_conflict 先核对共享组和迁移影响。
 
+## 构建与下载
+
+用 inspect(view="builds") 查节点，安装包选 package。默认私有，分享用 share_artifact。示例查 docs(doc="deployment",section="build.targets")。
+
 ## 更新、回滚与故障
 
 用 `inspect(deployment=部署,updates=true)` 检查更新。需要更新时选 `options(intent="update",deployment=部署)`，用候选中的固定版本预览。查版本和历史操作用 `history`。回滚选 `options(intent="rollback",deployment=部署)`，核对原有数据与共享依赖。失败先用 `diagnose` 查原因，单看容器启动不能证明业务就绪。

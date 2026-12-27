@@ -2,7 +2,6 @@
 import hashlib
 import io
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -103,7 +102,6 @@ class RegistryReceiverTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     publish.verify(path, self.entry)
 
-    @unittest.skipUnless(os.name == "posix", "site uses Linux file locks")
     @patch.object(publish, "submit")
     def test_failed_submission_can_resume_without_exposing_package(self, submit):
         submit.side_effect = [OSError("offline"), None, None]

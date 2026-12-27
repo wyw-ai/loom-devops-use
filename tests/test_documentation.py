@@ -10,6 +10,11 @@ from sdk.contract import Refusal
 
 
 class Documentation(TestCase):
+    def test_build_section_is_addressable_from_guide(self):
+        section = dict(doc="deployment", section="build.targets")
+        self.assertIn('section="build.targets"', docs.lookup(dict(doc="guide"))["text"])
+        self.assertIn("share_artifact", docs.lookup(section)["text"])
+
     def test_quick_reference_matches_guide_and_compiles(self):
         from sdk.manifest import manifest
         index = docs.lookup({})

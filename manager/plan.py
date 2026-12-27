@@ -172,6 +172,8 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
         if model:
             record.update({k: model[k] for k in ("display_name", "description") if k in model})
         first = candidate_for(record, source["current"])
+        from manager.builds import describe
+        record = describe(record, first["spec"].get("application"))
         effect["source_digest"] = first["digest"]
         effect.update(
             previous_registration=(
@@ -195,6 +197,12 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
         if action in ("publish", "build"):
             require(grant.has("sources", model["source"]), "source_denied")
             candidate = candidate_for(model, args["revision"])
+            if action == "build" and "build_target" in args:
+                from manager.builds import bind
+                bound["package"] = bind(candidate, args)
+                effect["package"] = bound["package"]
+            else:
+                require(candidate["spec"]["sequence"], "build_target_required")
             if candidate["spec"].get("application"):
                 effect.update(discovery=candidate["spec"]["application"])
                 require(not candidate["spec"]["missing"], "deployment_inputs_required",
@@ -205,6 +213,7 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
             if action == "rollback":
                 require(args["release_id"] in dep["versions"], "not_recoverable")
             candidate = db.get("release", args["release_id"])
+            require(not candidate.get("package"), "not_deployable")
             require(
                 candidate["project"] == project and not candidate.get("pruned")
                 and candidate.get("release_id") == args["release_id"],

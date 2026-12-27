@@ -153,6 +153,7 @@ def request_sync(path, source, expected):
 
 def github_refresh(db, actor, key, model, policy):
     from manager import intake
+    from manager.builds import describe
     from sdk.manifest import snapshot
     with db.atomic():
         site=db.before_intake()
@@ -175,6 +176,9 @@ def github_refresh(db, actor, key, model, policy):
         # can advertise a verified candidate or call a running version current.
         require(snapshot(db.path / "github" / version["digest"]) == version["digest"], "source_changed")
         intake._pin(db, info, version)
+        refreshed = describe(model, version.get("discovery"))
+        if refreshed != model:
+            db.put("project", model["project"], dict(refreshed, revision=model["revision"] + 1))
         db.put("catalog","github",data)
         return version["revision"]
 

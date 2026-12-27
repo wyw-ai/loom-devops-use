@@ -10,6 +10,8 @@ const paths = {
   stack:'m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
   box:'m3 7 9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5',
   grid:'M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h7v7h-7z',
+  download:'M12 3v12m-5-5 5 5 5-5M3 15v4q0 2 2 2h14q2 0 2-2v-4',
+  hammer:'M4 4q6-4 11 1l6 6-4 4-3-3-2-1-9 10-2-2 9-10-1-2q-1-2-5-3zM14 12l4-4',
   flow:'M9 3h6v5H9zM3 16h6v5H3zm12 0h6v5h-6zM6 16v-4h12v4M12 8v4',
   clock:'M3 11a9 9 0 1 1 2 7M3 5v6h5m4-4v6l3 2',
   folder:'M2 7q0-3 3-3h5l2 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2zM2 10h20',
@@ -403,7 +405,7 @@ const poolFor=name=>pools().find(p=>p.environment===name);
 const githubProject=name=>choices.onboarding?.projects?.find(p=>p.project===name);
 const basePools=()=>pools().filter(p=>p.base);
 const canConfigure=()=>choices.onboarding?.can_manage===true;
-const buildKind=kind=>kind==='static'?'静态站点':kind==='dockerfile'?'Dockerfile':kind==='official'?'官方应用':kind;
+const buildKind=kind=>kind==='package'?'仅构建':kind==='static'?'静态站点':kind==='dockerfile'?'Dockerfile':kind==='official'?'官方应用':kind;
 const buildProvider=value=>value==='github_actions'?'GitHub Actions':'DevOps 构建';
 const branchName=value=>!value||value==='HEAD'?'默认分支':value;
 const repoName=url=>url.replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/i,'');
@@ -475,6 +477,7 @@ function help(){
   const items=[
     ['grid','应用','在「添加应用」登记 GitHub 仓库，或从模板选择「仅登记」「一键拉起」。在发布页管理 Release、重启和回滚。','project'],
     ['box','分发仓库','对比 OIApp 和 Bundle 版本，预览关联变更，发布后查看仓库回执。已安装的设备不会自动升级。','distribution'],
+    ['download','下载中心','按应用或平台查找已公开的制品，核对 SHA-256 后下载。在「应用 → 构建」发起构建、查看日志和管理公开链接。','downloads'],
     ['server','环境',r?'例如应用 '+r.project+' 在 '+r.environment+' 中的部署名为 '+nameOf(r)+'。打开环境查看资源、运行副本和线路。':'查看主机、依赖分配、运行副本和线路。','environment'],
     ['world','根域名管理','将根记录、泛解析或单个名称关联到公网节点。外部 DNS 还需要在域名服务商处配置解析。','zone'],
     ['flow','网关管理','新建公网入口，或关联已安装 edge-use 的网关。先核对现有监听、路由与归属，再选择本站托管的配置。线路就绪后可在应用的「环境」页添加域名或裸 IP 入口。','edge']
@@ -763,7 +766,7 @@ function catalogRow(r){
     const src=sourceFor(r.project);
     const deps=deploymentsOf(r.project);
     labels=[github?repoName(github.repository):src?.source,github&&buildKind(github.kind),src?.current&&'推荐 '+src.current,
-      deps.length+' 个部署',deps.length&&new Set(deps.map(x=>x.environment)).size+' 个环境'];
+      !r.build_only&&deps.length+' 个部署',deps.length&&new Set(deps.map(x=>x.environment)).size+' 个环境'];
     action=github?'查看应用':'查看版本';
   }else if(r.kind==='environment'){
     const services=catalog.filter(d=>d.kind==='deployment'&&d.environment===r.environment&&d.state!=='removed'&&!d.infrastructure)
