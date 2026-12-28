@@ -387,7 +387,7 @@ def interact(db, actor, action, args, request=None):
                 raise
             return dict(state="blocked", code=error.code, hint=HINT.get(error.code,
                         "按 options 的 required、optional 和 hint 填写 changes，核对站点权限及约束。"),
-                        **{k:v for k,v in error.details.items() if k in ("missing","extra","candidates")})
+                        **{k:v for k,v in error.details.items() if k in ("missing","unexpected_count","candidates")})
     if action == "preview" and (label(args["ref"]).startswith("connect-") or
                                 args["ref"].split("-")[-1].startswith("git")):
         if args["ref"].startswith("connect-"):
@@ -427,7 +427,7 @@ def interact(db, actor, action, args, request=None):
                 if error.code == "denied":
                     raise
                 result = dict(state="blocked", code=error.code,
-                              **{k: v for k, v in error.details.items() if k in ("missing", "extra", "dependency", "candidates")})
+                              **{k: v for k, v in error.details.items() if k in ("missing", "unexpected_count", "dependency", "candidates")})
             if result.get("code") in HINT:
                 result.setdefault("hint", HINT[result["code"]])
             return public_names(result)

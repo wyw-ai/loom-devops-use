@@ -10,6 +10,32 @@ from app import worker
 
 
 class WorkerScope(unittest.TestCase):
+    def test_field_hints_on_blocked_and_http_error_never_echo_input(self):
+        ctx = dict(access_identity="trusted", instance_ref="example")
+        grant = dict(identity="trusted", instance_ref="example", actions=["preview"], grant_file="/unused")
+        config = dict(allowed_callers=[grant], port=8850)
+        frame = dict(context=ctx, handler="preview", input={}, call_id="test")
+        for status in (200, 400):
+            with self.subTest(status=status), patch("app.worker.Path") as path, patch(
+                    "app.worker.urllib.request.build_opener") as client:
+                path.return_value.is_symlink.return_value = False
+                path.return_value.read_text.return_value = "test"
+                detail = dict(missing=["ref"], unexpected_count=1, extra=["untrusted-key"],
+                              message="untrusted-value")
+                if status == 200:
+                    detail.update(state="blocked", code="invalid_fields")
+                    client.return_value.open.return_value = io.BytesIO(json.dumps(detail).encode())
+                else:
+                    detail.update(error="invalid_fields")
+                    client.return_value.open.side_effect = worker.urllib.error.HTTPError(
+                        "http://127.0.0.1", 400, "", {}, io.BytesIO(json.dumps(detail).encode()))
+                result = worker.invoke(config, frame)
+                self.assertEqual(result["missing"], ["ref"])
+                self.assertIn("ref", result["allowed_fields"])
+                self.assertEqual(result["unexpected_count"], 1)
+                self.assertNotIn("untrusted", str(result))
+                self.assertNotIn("extra", result)
+
     def test_inventory_without_host_points_application_search_to_the_manager(self):
         grant = dict(identity="trusted", instance_ref="example", actions=["inspect"])
         frame = dict(context=dict(access_identity="trusted", instance_ref="example"),

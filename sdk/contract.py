@@ -62,7 +62,7 @@ def fields(obj, required="", opt=""):
         not missing and not extra,
         "invalid_fields",
         missing=sorted(missing),
-        extra=sorted(extra),
+        unexpected_count=len(extra),
     )
 
 

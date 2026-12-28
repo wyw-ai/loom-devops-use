@@ -245,6 +245,20 @@ def read_policy(path):
     return json.loads(private_text(path, 65536), object_pairs_hook=unique)
 
 
+def field_error(name, detail):
+    # Missing fields originate in the manager schema. Unknown keys can contain user data.
+    result = dict(state="blocked", code="invalid_fields",
+                  allowed_fields=list(ACTIONS[name]["input_schema"]["properties"]),
+                  hint="对照候选 required、optional。仅标注 parameter=changes 的字段放在 changes 中。")
+    missing = detail.get("missing")
+    if isinstance(missing, list) and all(isinstance(key, str) for key in missing):
+        result["missing"] = missing
+    count = detail.get("unexpected_count")
+    if type(count) is int and count >= 0:
+        result["unexpected_count"] = count
+    return result
+
+
 def invoke(config, frame, timeout=None):
     ctx = frame["context"]
     name = frame["handler"]
@@ -290,7 +304,10 @@ def invoke(config, frame, timeout=None):
     try:
         snapshot = name == "preview" or name == "inspect" and body["input"].get("updates") is True
         with client.open(request, timeout=timeout or (120 if snapshot else 25)) as r:
-            return distribution_result(json.load(r))
+            result = json.load(r)
+            if isinstance(result, dict) and result.get("code") == "invalid_fields":
+                return field_error(name, result)
+            return distribution_result(result)
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
             e.close()
@@ -306,11 +323,7 @@ def invoke(config, frame, timeout=None):
                 result["hint"] = ("查看详情只指定一个 application、environment 或 deployment。"
                                   "要按多个条件选择变更，请用 options。")
             elif code == "invalid_fields":
-                props = ACTIONS[name]["input_schema"]["properties"]
-                result["missing"] = detail.get("missing", [])
-                result["extra"] = detail.get("extra", [])
-                result["hint"] = "对照候选 required、optional。仅标注 parameter=changes 的字段放在 changes 中。"
-                result["allowed_fields"] = list(props)
+                return field_error(name, detail)
             return result
         return dict(error=code)
 

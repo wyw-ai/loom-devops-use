@@ -160,7 +160,7 @@ Bundle 升级先核对 dry-run 的成员包和全部待停实例。站点必须�
 
 下面登记的是运行单元的证据。需要查看整个 Release 的出处、绑定下一次更新的仓库或检查 CI 候选时，见[更新来源接入](update-sources.md)和[检查结果](spec/reference/actions.md#updates)。登记单元证据不会改变应用的更新来源。
 
-`discover` 与 `status` 为 Compose 子服务和 OIApp 单元返回 `unit_versions`，每项带 `kind`（`compose` / `oiapp` / `bundle`）、不可变 `digest`、清单里的包 `version`，以及 `repository`、`commit` 和 `provenance_status`。部署自身的 `version` 是发布快照，不是子服务版本；子服务行绝不回退到它。
+用 `inspect(query=应用名)` 找到部署，再用 `inspect(deployment=部署标识)` 查看 Compose 子服务和 OIApp 单元的 `unit_versions`，每项带 `kind`（`compose` / `oiapp` / `bundle`）、不可变 `digest`、清单里的包 `version`，以及 `repository`、`commit` 和 `provenance_status`。部署自身的 `version` 是发布快照，不是子服务版本；子服务行绝不回退到它。
 
 仓库与提交来自站点登记，并按不可变制品摘要绑定：Compose 用镜像 ID（`sha256:…`），OIApp 用 ZIP SHA-256。用 `devops.py` 登记：
 
@@ -168,7 +168,7 @@ Bundle 升级先核对 dry-run 的成员包和全部待停实例。站点必须�
 python3 -B devops.py --state /srv/ops/state provenance <project> records.json --verify-github
 ```
 
-`records.json` 以单元名为键，每项含 `digest`、`repository`（GitHub HTTPS 仓库 URL）、可选 `commit`（40 位提交）、`version`、`source_path`、`package_sha256`（OIC 自身包摘要，用于与运行实例交叉核对）与 `note`（部署补丁、平台内置制品等必要说明）。命令要求没有待处理操作，每个摘要必须匹配当前部署版本的对应单元。同一单元和摘要存在多个在用版本时，记录内必须填写 `release_id`。登记按 `site.provenance[release_id][unit]` 保存，允许幂等补齐信息，矛盾的来源或提交会报 `provenance_conflict`。旧格式记录需按版本重新登记。指定 `--verify-github` 时必须提供可核对的提交，`github_verified` 只证明仓库中存在该提交。制品构建过程还需独立证明。
+`records.json` 以单元名为键，每项含 `digest`、`repository`（GitHub HTTPS 仓库 URL）、可选 `commit`（40 位提交）、`version`、`source_path`、`package_sha256`（OIC 自身包摘要，用于与运行实例交叉核对）与 `note`（部署补丁、平台内置制品等必要说明）。命令要求没有待处理操作，每个摘要必须匹配当前部署版本的对应单元。同一单元和摘要存在多个在用版本时，记录内必须填写 `release_id`。登记按 `site.provenance[release_id][unit]` 保存，允许幂等补齐信息，矛盾的来源或提交会报 `provenance_conflict`。旧格式记录需按版本重新登记。指定 `--verify-github` 时，合并已有记录后必须有可核对的提交，否则返回 `commit_required`，`github_verified` 只证明仓库中存在该提交。制品构建过程还需独立证明。
 
 OIApp 单元另带 `host`/`channel`，用于区分同一包名在不同 OIC 上的实例；Bundle 标 `kind=bundle` 并附 `members`，不当作单个 OIApp。清单缺少版本时留空，绝不把摘要填进 `version`。详情页按当前服务过滤 `unit_versions`；同一仓库内的多个 OIApp 仍各有一条独立记录，不要在单服务详情里混合展示其他单元。
 

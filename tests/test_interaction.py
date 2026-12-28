@@ -295,7 +295,15 @@ class Interaction(TestCase):
 
     def test_preview_rejects_unrelated_or_incomplete_edits(self):
         item = self.option("launch")
-        self.blocked(item, "invalid_fields", manifest="app.json")
+        with self.assertRaisesRegex(Refusal, "invalid_fields") as failure:
+            self.call("preview", ref=item["ref"], **{"untrusted-key": "untrusted-value"})
+        result = failure.exception.details
+        self.assertEqual(result["unexpected_count"], 1)
+        self.assertNotIn("untrusted", str(result))
+        self.assertNotIn("extra", result)
+        blocked = self.blocked(item, "invalid_fields", manifest="app.json")
+        self.assertEqual(blocked["unexpected_count"], 1)
+        self.assertNotIn("app.json", str(blocked))
         self.blocked(item, "invalid_fields", domain="demo.test", ingress=[dict(domain="demo.test")])
         self.trial.start()
         before = self.db.all("plan")

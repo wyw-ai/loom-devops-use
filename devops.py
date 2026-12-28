@@ -41,7 +41,9 @@ def main():
     parser.add_argument("args", nargs="*")
     parser.add_argument("--port", type=int, default=8850)
     parser.add_argument("--wait", action="store_true")
-    parser.add_argument("--verify-github", action="store_true")
+    parser.add_argument("--verify-github", action="store_true",
+                        help="For provenance, verify that the recorded commit exists in GitHub. "
+                             "Requires a commit after merging records. Does not verify the artifact build.")
     o = parser.parse_args()
     if o.command == "pin":
         print(snapshot(Path(o.args[0]).resolve()))
