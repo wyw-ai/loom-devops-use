@@ -75,7 +75,7 @@ TOOLS = {
         offset={"type": "integer", "minimum": 0, "description": "仅连续阅读，起始字符位置，从 0 计"},
         length={"type": "integer", "minimum": 1, "maximum": 4000, "description": "仅连续阅读，本次最多字数，按 next_offset 或 cursor 续读"}),
     "options": action(
-        "先 inspect(view=hosts)。接入用 intent=host_join，可带 environment。已有设备从 devices 选 can_adopt=true，预览传 changes.source=ois 与 changes.oi_host=设备 host。机器就绪后指定应用扩容用 host_scale，加 node=主机标识、deployment=部署标识。"
+        "先 inspect(view=hosts)。接入用 intent=host_join，可带 environment。已有机器加 query=主机 host，选 connections 中 can_adopt=true 的连接，预览传 changes.source=ois 与 changes.oi_host=连接的 host。机器就绪后指定应用扩容用 host_scale，加 node=主机标识、deployment=部署标识。"
         "应用商店安装工具包、应用或套件用 intent=install，item 填 inspect(view=store) 的 key，"
         "environment 选环境，node 选机器。订阅软件源用 store_add，管理用 store_sync/store_enable/store_disable/store_remove 和 source_id。"
         "构建安装包或下载文件用 intent=package。名称不确定时用 query 搜索，application 只填目录中的准确标识。"
@@ -125,7 +125,7 @@ TOOLS = {
         "每轮只调用一次，不写轮询循环、不重提。失败看 code。构建成功看制品，用户要求公开才继续分享本次文件；"
         "部署成功还需确认 deployed 不为 false 和运行状态。", **REF),
     "inspect": action(
-        "查主机用 view=hosts，items 按同机执行器归并，instances 含已有部署。managed=false 只读，devices 是 OIS 候选，未接管不调度。"
+        "查主机用 view=hosts，items 按实际主机归并，instances 含已有部署。传 query=主机 host 精确查详情及 connections 中的 OIC 连接。managed=false 只读，confirmed=false 归属待核实。"
         "找应用商店、软件源、机器工具包、全家桶或套件用 view=store，可传 query，选择后 options(intent=install,item=key,environment=环境)。每页至多 50 条。"
         "用 view=builds 查构建节点、目标、任务、日志与私有文件，view=downloads 查公开下载链接，均可按 application 筛选。"
         "查看或更新 DevOps 自身用 view=manager，按 self_deployment 查版本和副本。日常构建、更新不依赖宿主接入。"
@@ -134,7 +134,7 @@ TOOLS = {
         "分发仓库和软件包用 view=distribution，可加 application 查已上架版本、候选及关联 Bundle。"
         "查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索。查单项时仅传 application、environment 或 deployment 之一，省略 view。更新前用 deployment 和 updates=true 核对真实来源与当前、候选版本。仅 available 通过 options(intent=update,deployment) 取新引用并用 candidate 作为 revision 预览。unavailable 或 diverged 时先核实。"
         "用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。", view=string("", "network", "replicas","distribution","manager","system","inventory","assembly","store","builds","downloads","hosts"),
-        include_devices=dict(type="boolean", description="主机列表省略或为 true 时查询 OIS 候选设备"), **PACKAGE, **OBJECT, query=string(), updates=dict(type="boolean"), **PAGING),
+        include_devices=dict(type="boolean", description="主机列表和详情默认发现 OIC 连接，false 仅读取本地记录"), **PACKAGE, **OBJECT, query=string(), updates=dict(type="boolean"), **PAGING),
     "history": action(
         "按应用、部署、环境三选一查看有权访问的历史操作、版本、备份或事件。商店安装历史用 view=store。分发历史用 view=distribution。宿主操作用 view=system。", view=string("","distribution","system","store"), **PACKAGE, **OBJECT,
         kind=string("", "operation", "release", "backup", "incident"), ref=string(), **PAGING),

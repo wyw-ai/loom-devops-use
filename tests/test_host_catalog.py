@@ -1,17 +1,19 @@
-"""Use the real journal, plans and native build; simulate only the local supervisor."""
+"""Exercise the self-hosting catalog and read-only OIS host discovery."""
 
 from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 from unittest import TestCase
 from unittest.mock import patch
 from zipfile import ZipFile
 
 from executor.jobs import drain
 from host import adapter, catalog
-from manager import fabric
+from manager import fabric, host_join
 from manager.interaction import interact
 from manager.state import Store
 from providers import runtime
@@ -205,3 +207,107 @@ class SelfHosting(TestCase):
             client.settimeout.assert_called_with(60)
             client.sendall.assert_called_with(
                 (compact(dict(action="apply", artifact=self.one)) + "\n").encode())
+
+
+class ConsumerHostCatalog(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        grant = Path(tmp.name).resolve() / "consumer"
+        grant.write_text("unit-test-read-only-consumer\n", encoding="ascii")
+        grant.chmod(0o600)
+        self.requests, self.responses = [], []
+        fixture = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                fixture.requests.append((self.path, self.headers["Authorization"],
+                                         self.headers["Loom-Expected-Instance"]))
+                status, body = fixture.responses.pop(0) if fixture.responses else (500, {})
+                self.send_response(status)
+                if status == 302:
+                    self.send_header("Location", "/wrong-destination")
+                self.end_headers()
+                self.wfile.write(compact(body).encode())
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        worker = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        self.cfg = dict(ois_url=f"http://127.0.0.1:{server.server_port}", instance_id="test-ois",
+                        catalog_grant_file=str(grant))
+
+    def page(self, *instances, **extra):
+        self.responses.append((200, dict(dict(instance_id="test-ois", instances=instances,
+                                              revision="v1"), **extra)))
+
+    def test_paged_oic_discovery_omits_sdk_peers_and_keeps_multiple_channels(self):
+        self.assertTrue(host_join.catalog_configured(self.cfg))
+        self.assertFalse(host_join.configured(self.cfg, discovery=True))
+        common = dict(host_id="box", host="box", channel="one", host_name="My PC")
+        sdk = dict(host_id="sdk", host="sdk", channel="peer", ready=True, app="sdk-app",
+                   actions=[dict(host="sdk", source=dict(channel="peer"))])
+        self.page(dict(common, ready=False, app="editor"), sdk, next_cursor="p_2")
+        self.page(dict(common, ready=True, app="worker"), dict(common, ready=False, app="db"),
+                  dict(common, channel="two", ready=False, app="oic"),
+                  workspace_hosts=[dict(host="workspace", channel="three", ready=True)])
+        self.assertEqual(host_join.ois_catalog(self.cfg), [
+            dict(host_id="box", channel_id="one", name="My PC", online=True, status="online"),
+            dict(host_id="box", channel_id="two", name="My PC", online=False, status="unknown"),
+            dict(host_id="workspace", channel_id="three", name="workspace", online=True, status="online")])
+        self.assertEqual(self.requests, [("/api/v1/consumer/instances?limit=100" + suffix,
+                                          "Bearer unit-test-read-only-consumer", "test-ois")
+                                         for suffix in ("", "&cursor=p_2")])
+
+    def test_static_actions_do_not_imply_liveness(self):
+        action = dict(host="one", routing_key="channel:c", source=dict(channel="c"))
+        self.page(dict(ready=True, actions=[action]),
+                  dict(host_id="two", channel="d", ready=True,
+                       actions=[dict(host="two", routing_key="channel:d", source=dict(channel="d"))]))
+        self.assertEqual(host_join.ois_catalog(self.cfg), [
+            dict(host_id="one", channel_id="c", name="one", online=False, status="unknown"),
+            dict(host_id="two", channel_id="d", name="two", online=True, status="online")])
+
+    def test_restart_changed_catalog_without_stale_rows(self):
+        self.page(dict(host_id="old", channel="old", app="oic", ready=True), next_cursor="n")
+        self.responses.append((409, {}))
+        self.page(revision="v2")
+        self.assertEqual(host_join.ois_catalog(self.cfg), [])
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(self.requests[0], self.requests[-1])
+
+    def test_bad_pages_never_leak_partial_inventory(self):
+        for bad in (dict(instance_id="other"), dict(revision="v2"), dict(next_cursor="n"),
+                    dict(instances="not a list"), dict(workspace_hosts=[dict(host="bad")])):
+            self.page(dict(host_id="old", channel="old", app="oic", ready=True), next_cursor="n")
+            self.page(**bad)
+            with self.subTest(bad=bad), self.assertRaisesRegex(Refusal, "^ois_unavailable$"):
+                host_join.ois_catalog(self.cfg)
+        self.assertFalse(self.responses)
+
+    def test_no_redirect_issuer_fallback_or_untrusted_url(self):
+        for bad in (dict(ois_url="http://example.invalid"), dict(ois_url="https://user@example.invalid"),
+                    dict(catalog_grant_file="relative"), dict(instance_id="bad\nheader")):
+            cfg = dict(self.cfg, **bad)
+            self.assertFalse(host_join.catalog_configured(cfg))
+            with self.assertRaisesRegex(Refusal, "^ois_unavailable$"):
+                host_join.ois_catalog(cfg)
+        self.assertFalse(self.requests)
+        for status in (302, 401, 403):
+            self.responses.append((status, {}))
+            with patch.object(host_join, "issuer", side_effect=AssertionError), self.assertRaisesRegex(
+                    Refusal, "^ois_unavailable$"):
+                host_join.ois_catalog(self.cfg)
+        self.assertEqual(len(self.requests), 3)
+
+    def test_timeout_discards_partial_pages(self):
+        self.page(dict(host_id="old", channel="old", app="oic", ready=True), next_cursor="n")
+        with patch.object(host_join, "monotonic", side_effect=[10, 10, 16]), self.assertRaisesRegex(
+                Refusal, "^ois_unavailable$"):
+            host_join.ois_catalog(self.cfg)
+        self.assertEqual(len(self.requests), 1)

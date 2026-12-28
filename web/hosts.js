@@ -2,7 +2,7 @@
 // A single machine can have both site-owned workloads and a managed executor.
 // Only the latter participates in fleet changes, even when grouped in one row.
 const hostCenter=(()=>{
-  const sources={script:'安装命令',ois:'从 OIS 导入',offline:'离线接入'};
+  const sources={script:'安装命令',ois:'通过已有连接接管',offline:'离线接入'};
   const capabilities={docker:'Docker 运行',python:'Python 运行',build:'构建',edge:'网关',workspace:'工作区'};
   const intents={host_join:'添加主机',host_environment:'新建环境',host_link:'关联环境',host_unlink:'解除关联',
     host_maintenance:'进入维护',host_resume:'结束维护',host_remove:'移除主机',host_scale:'调整副本数'};
@@ -13,19 +13,19 @@ const hostCenter=(()=>{
     pending(job)?'working':job.status==='succeeded'?'ok':'warn');
   const jobHint=job=>waiting(job)?'正在等待执行器领取任务。':
     job.status==='waiting'?'在目标主机上执行安装命令，接入后这里会自动更新。':job.hint||job.code&&explain(job.code)||'';
+  const verifyConnection='请在目标主机上设置 LOOM_OIC_CONFIG 指向现有 OIC 配置，再执行安装命令核验身份。';
   const problem=text=>node('p','guidance danger',text);
   const explain=code=>errorText[code]||code||'未能核对当前状态，请刷新重试。';
   const active=el=>el.isConnected&&$('picker').open;
   const name=h=>h.name||h.host;
   const label=h=>h.name&&h.name!==h.host?h.name+' · '+h.host:h.host;
   const grouped=h=>!!h.registrations?.length;
-  const managed=h=>!grouped(h)&&h.managed!==false;
-  const canAdopt=d=>d.online&&d.can_adopt!==false;
+  const managed=h=>!h.discovered&&!grouped(h)&&h.managed!==false;
   const managedEnvs=h=>managed(h)?h.managed_environments||h.environments:[];
   const placements=h=>h.instances.filter(i=>!i.runtime);
-  const sourceText=h=>grouped(h)?h.registrations.length+' 条接管记录':!managed(h)?'自动识别':
+  const sourceText=h=>h.discovered?'已发现':grouped(h)?h.registrations.length+' 条接管记录':!managed(h)?'自动识别':
     (sources[h.source]||h.source||'未报告')+(h.runtime?' · 含已有部署':'');
-  const executors=h=>h.executors?.length?h.executors.join('、'):h.executor||'尚未报到';
+  const executors=h=>h.discovered?'未接管':h.executors?.length?h.executors.join('、'):h.executor||'尚未报到';
   const roles=items=>items?.map(k=>capabilities[k]||k).join('、')||'尚未报告能力';
   const storage=value=>!Number.isFinite(value)?'—':value<1024?value+' MB':Number((value/1024).toFixed(1))+' GB';
   const capacity=(r={})=>[r.cpu&&r.cpu+' 核',r.memory_mb&&storage(r.memory_mb)+' 内存',
@@ -37,15 +37,16 @@ const hostCenter=(()=>{
   const attached=(data,env)=>data.items.filter(h=>h.environments.includes(env));
   const toHost=(id,registration='')=>showPage('host',id,registration);
   const toEnvironment=env=>showPage('environment',env,'hosts');
-  async function read(includeDevices=false){
-    const data=await siteCall('inspect',{view:'hosts',include_devices:includeDevices});
+  async function read(options={}){
+    const data=await siteCall('inspect',{view:'hosts',...options});
     if(!Array.isArray(data.items))throw Error(data.hint||data.code);
-    return {environments:[],devices:[],jobs:[],deployments:[],...data};
+    return {environments:[],jobs:[],deployments:[],...data};
   }
+  const snapshot=()=>read({include_devices:false});
   async function counts(){
     try{
       const result=new Map();
-      for(const h of (await read()).items)for(const e of h.environments)result.set(e,(result.get(e)||0)+1);
+      for(const h of (await snapshot()).items)for(const e of h.environments)result.set(e,(result.get(e)||0)+1);
       return result;
     }catch(e){
       if(e!==stale)notice('暂时无法统计关联主机。'+explain(e.message),true);
@@ -65,104 +66,76 @@ const hostCenter=(()=>{
         h.in_use&&!h.instances.length?'—':count+' / '+instances.length,svg('right')
       ];
     });
-    const empty=env?'还没有关联主机。':'暂未识别到运行主机。';
+    const empty=env?'还没有关联主机。':'暂无已确认的主机。';
     return inventoryTable(['主机 / 来源','状态','执行器 / 能力',...(env?[]:['关联环境']),'部署 / 实例',''],rows,
-      !enabled?empty:empty+(env?'可选择已有主机，或接入一台新机器。':'可接管下方的 OIS 设备，或选择「添加主机」接入新机器。'),'directory');
+      !enabled?empty:empty+(env?'可选择已有主机，或接入一台新机器。':'可选择「添加主机」接入新机器。'),'directory');
   }
-  async function discovery(v){
-    const summary=node('small','grow','正在查询 OIS…'),content=node('div');
-    summary.setAttribute('role','status');
-    $('list').append(node('section','host-discovery',node('div','sectionHead',node('h2','','OIS 设备'),summary),content));
-    let data;
-    try{data=await read(true)}catch(e){
-      if(e!==stale&&v===revision)summary.textContent='无法查询设备。'+explain(e.message);
-      return;
-    }
-    if(v!==revision)return;
-    const devices=data.devices;
-    if(!devices.length){
-      summary.textContent=data.devices_hint||data.hint||'暂无待接管的设备';
-      return;
-    }
-    summary.textContent=devices.filter(d=>d.online).length+' / '+devices.length+' 在线 · '+(data.devices_hint||
-      (data.enabled?'接管前需在设备上执行命令并核验身份。':'本站尚未启用接管。'));
-    // Only a verified runtime host can group identities. Names can collide.
-    const groups=new Map(),rows=[],folds=[];
-    for(const d of devices){
-      const key=d.runtime_host_id||d;
-      if(!groups.has(key))groups.set(key,[]);
-      groups.get(key).push(d);
-    }
-    for(const group of groups.values()){
-      const first=group[0],multiple=group.length>1,children=[];
-      const match=first.runtime_host_id?button(first.runtime_host,()=>toHost(first.runtime_host_id),'ref'):first.runtime_host||'未确认';
-      if(multiple){
-        const online=group.filter(d=>d.online).length;
-        const expand=button('展开',()=>toggle(expand.getAttribute('aria-expanded')!=='true'),'text');
-        const toggle=open=>{
-          expand.textContent=open?'收起':'展开';
-          expand.setAttribute('aria-expanded',String(open));
-          for(const child of children)child.closest('tr').hidden=!open;
-        };
-        rows.push([node('b','',group.length+' 个设备身份'),badge(online+' 个在线',online?'ok':'warn'),match,expand]);
-        folds.push(toggle);
-      }
-      for(const d of group){
-        const take=button('接管',()=>join(data,'',d),'normal','link');
-        take.disabled=!data.enabled||!canAdopt(d);
-        if(take.disabled)take.title=d.hint||(!d.online?'请等待设备上线。':data.hint||'暂不可接管。');
-        if(multiple)children.push(take);
-        rows.push([node('div',multiple?'host-alias':'',node('b','',name(d)),node('small','',d.host)),
-          statusBadge(d.online?'online':'offline'),multiple?d.hint||'同一主机':
-            node('div','',match,d.hint?node('small','',d.hint):null),take]);
-      }
-    }
-    const table=inventoryTable(['设备 / 标识','OIS 状态','关联运行主机','操作'],rows);
-    for(const toggle of folds)toggle(false);
-    content.append(table);
+  function hostList(data){
+    // The manager resolves identities. A candidate may be another connection
+    // to a known machine and must never inflate the host or online counts.
+    const verified=[],candidates=[];
+    for(const h of data.items)(h.discovered&&!h.confirmed?candidates:verified).push(h);
+    const unknown=verified.filter(h=>h.status==='unknown').length;
+    heading('主机',verified.filter(h=>h.online||h.runtime_online).length+' 台在线 · '+verified.filter(h=>h.maintenance).length+
+      ' 台维护中'+(unknown?' · '+unknown+' 台状态待核实':'')+(data.summary?' · 已关联 '+data.summary.deployments+' 个部署':''),'主机列表');
+    $('count').textContent=verified.length;
+    const list=$('list');
+    list.replaceChildren(hostTable(verified,null,data.enabled));
+    if(data.unresolved?.length)list.append(node('details','host-unresolved',
+      node('summary','','有 '+data.unresolved.length+' 个部署的位置待核实'),
+      inventoryTable(['应用 / 部署','环境','原因'],data.unresolved.map(d=>[
+        node('div','',node('b','',d.application),node('small','',d.deployment)),d.environment,d.reason]))));
+    if(candidates.length)list.append(node('section','host-pending',
+      node('div','sectionHead',node('h2','','归属待核实'),node('small','grow','可能属于已有主机，暂不计入主机总数。点击查看详情。')),
+      inventoryTable(['待核实记录','状态',''],candidates.map(h=>[
+        itemName(name(h),h.platform,svg('machines','directory-art'),()=>toHost(h.host),'host-candidate'),state(h),svg('right')]))));
+    if(data.devices_hint)list.append(node('p','host-notice',data.devices_hint));
   }
   async function show(v,key){
-    heading(key||'主机','正在读取主机与接入任务…','运行主机');
+    heading(key?'主机详情':'主机','正在读取主机与接入任务…','主机列表');
     let data;
-    try{data=await read()}catch(e){
+    try{data=await (key?read({query:key}):snapshot())}catch(e){
       if(v!==revision||e===stale)return;
-      heading(key||'主机','暂时无法读取主机信息','运行主机');
+      heading(key?'主机详情':'主机','暂时无法读取主机信息','主机列表');
       return empty(explain(e.message));
     }
     if(v!==revision)return;
     if(key){
-      const group=data.items.find(item=>item.host===key);
-      const h=locationView.section?group?.registrations?.find(r=>r.host===locationView.section):
-        group||data.items.flatMap(item=>item.registrations||[]).find(r=>r.host===key);
-      if(!h){heading('未找到主机','主机可能已移除，或不在当前可见范围。','主机详情');return empty('请返回主机列表重新选择。')}
+      const group=data.items.find(item=>item.host===key||item.registrations?.some(r=>r.host===key));
+      const h=locationView.section?group?.registrations?.find(r=>r.host===locationView.section):group;
+      if(!h){heading('未找到主机','主机可能已移除，或不在当前可见范围。','主机详情');return empty(data.devices_hint||'请返回主机列表重新选择。')}
       if(locationView.section){
         $('back').replaceChildren(svg('arrow'),'返回主机详情');
-        $('back').onclick=safe(()=>toHost(key));
+        $('back').onclick=safe(()=>toHost(group.host));
+      }
+      if(h!==group){
+        const connections=group.connections?.filter(c=>c.registration===h.host);
+        return detail(data,{...h,connections});
       }
       return detail(data,h);
     }
-    const {items,jobs,summary}=data;
-    const unknown=items.filter(h=>h.status==='unknown').length;
-    heading('主机',items.filter(h=>h.online||h.runtime_online).length+' 台在线 · '+items.filter(h=>h.maintenance).length+
-      ' 台维护中'+(unknown?' · '+unknown+' 台待核实':'')+(summary?' · 已关联 '+summary.deployments+' 个部署':''),'运行主机');
+    const {jobs}=data;
     pageButton('添加主机',data.enabled?()=>join(data):null);
     if(!data.enabled)appendOverview(node('p','guidance',data.hint||'本站尚未启用主机接入。'));
     const current=jobs.filter(pending);
     if(jobs.length)appendOverview(node('div','surface host-activity',
       svg('clock'),node('b','','主机任务'),node('small','grow',current.length?current.length+' 项进行中':'暂无进行中的任务'),
       button('查看任务',()=>history(jobs),'text','right')));
-    $('count').textContent=items.length;
-    $('list').append(hostTable(items,null,data.enabled));
-    if(data.unresolved?.length)$('list').append(node('details','host-unresolved',
-      node('summary','','有 '+data.unresolved.length+' 个部署的位置待核实'),
-      inventoryTable(['应用 / 部署','环境','原因'],data.unresolved.map(d=>[
-        node('div','',node('b','',d.application),node('small','',d.deployment)),d.environment,d.reason]))));
-    // OIS may be remote or unavailable. Never gate the site inventory on it.
-    return discovery(v);
+    // Show local hosts before waiting for the remote discovery service.
+    hostList(data);
+    const loading=node('p','host-notice','正在发现主机…');
+    loading.setAttribute('role','status');
+    $('list').append(loading);
+    try{
+      const full=await read();
+      if(v===revision)hostList(full);
+    }catch(e){
+      if(e!==stale&&v===revision)loading.textContent='暂时无法发现更多主机。'+explain(e.message);
+    }
   }
   async function environment(v,key){
     let data;
-    try{data=await read()}catch(e){
+    try{data=await snapshot()}catch(e){
       if(e!==stale&&v===revision)appendOverview(problem('无法读取关联主机。'+explain(e.message)));
       return;
     }
@@ -173,27 +146,54 @@ const hostCenter=(()=>{
       available.length?button('关联已有主机',()=>linkHost(available,key),'normal','link'):null,
       data.enabled?button('添加主机',()=>join(data,key),'primary','plus'):null));
   }
+  function connectionCard(data,h){
+    const connections=h.connections||[];
+    const rows=connections.map(c=>{
+      const registration=h.registrations?.find(r=>r.host===c.registration);
+      const action=c.linked?badge('已接管','ok'):button('接管主机',()=>join(data,'',h,c),'normal','link');
+      if(!c.linked)action.disabled=!data.enabled||!c.online||!c.can_adopt;
+      const hint=action.disabled?c.hint||(!c.online?'请等待连接上线。':data.hint||'暂不可接管。'):'';
+      return [node('div','',node('b','',name(c)),c.name&&c.name!==c.host?node('small','',c.host):null),
+        c.channel||'—',c.status==='unknown'?badge('待核实'):heartbeat(c.online),
+        node('div','',action,registration?node('small','',button(label(registration),()=>toHost(h.host,registration.host),'ref')):
+          hint?node('small','',hint):null)];
+    });
+    const content=rows.length?inventoryTable(['连接名称 / 标识','通道','状态','接管'],rows):
+      node('p','host-notice',data.devices_hint||'这台主机暂未关联 OIC 连接。');
+    const card=viewCard('OIC 连接',content,
+      rows.length?node('small','',connections.filter(c=>c.online).length+' / '+rows.length+' 在线'):null);
+    if(rows.length&&data.devices_hint)card.append(node('p','host-notice',data.devices_hint));
+    card.classList.add('host-connections');
+    return card;
+  }
   function detail(data,h){
     const instances=h.instances,remote=placements(h),linked=managedEnvs(h);
     const others=managed(h)?data.environments.filter(e=>!linked.includes(e)):[];
     const deployments=data.deployments.filter(d=>linked.includes(d.environment)&&
       (!d.shrink_only_host||d.shrink_only_host===h.host)&&
       (!shrinkOnly(h,d)||remote.some(i=>i.deployment===d.deployment)));
-    heading(name(h),[h.platform,sourceText(h),Object.keys(h.resources||{}).length?capacity(h.resources):''].filter(Boolean).join(' · '),'运行实例');
+    heading(name(h),[h.platform,h.discovered&&!h.confirmed?'归属待核实':sourceText(h),Object.keys(h.resources||{}).length?capacity(h.resources):''].filter(Boolean).join(' · '),'运行实例');
     $('crumbTitle').textContent=name(h);
     if(others.length)pageButton('关联环境',()=>linkEnvironment(h,others),'link');
     const box=node('div','inventory host-profile',state(h),pairs({
-      '主机标识':h.host,'已接管设备':grouped(h)?h.registrations.map(r=>r.oi_host):h.oi_host,'执行器':executors(h),
-      '最近心跳':formatTime(h.last_seen),'可用能力':managed(h)?roles(h.capabilities):null
+      [locationView.section?'接管记录标识':h.discovered&&!h.confirmed?'记录标识':'主机标识']:h.host,
+      '执行器':executors(h),'最近心跳':h.discovered?null:formatTime(h.last_seen),'可用能力':managed(h)?roles(h.capabilities):null
     }));
     if(h.hint)box.append(node('p','guidance',h.hint));
+    if(h.discovered){
+      if(!h.hint)box.append(node('p','guidance',h.confirmed?'接管并关联环境后，才可在这台主机上调度部署。':
+        '尚未确认对应的主机，请先核对下方连接。这条记录不计入主机总数。'));
+      $('records').hidden=true;
+      appendOverview(viewCard('主机信息',box),connectionCard(data,h));
+      return;
+    }
     if(grouped(h)){
       box.append(node('p','guidance','同一台机器有多条接管记录。请进入对应记录管理执行器、关联环境或调整副本。'),
         inventoryTable(['接管记录 / 标识','状态','执行器','关联环境',''],h.registrations.map(r=>[
           itemName(name(r),r.host,null,()=>toHost(h.host,r.host),'host-registration'),state(r),executors(r),
           r.environments.join('、')||'未关联',svg('right')])));
     }else if(!managed(h)){
-      if(!h.hint)box.append(node('p','guidance','根据执行器和已有部署自动识别。此处只读，管理实例请进入对应应用。'));
+      if(!h.hint)box.append(node('p','guidance','根据执行器和已有部署自动识别。管理已有实例请进入对应应用。'));
     }else{
       if(h.runtime)box.append(node('p','guidance','仅管理已接管的执行器。自动识别的部署仍由对应应用管理。'));
       if(h.in_use&&!remote.length)box.append(node('p','guidance','此主机仍承载实例，当前身份无法查看部署详情。'));
@@ -212,7 +212,9 @@ const hostCenter=(()=>{
       itemName(e,'',svg('server'),()=>toEnvironment(e)),instances.filter(i=>i.environment===e).length,
       linked.includes(e)?button('解除关联',()=>change(h,'host_unlink',e),'text'):
         h.registrations?.some(r=>r.environments.includes(e))?'接管记录':'自动识别']),'尚未关联环境。');
-    appendOverview(viewCard('主机信息',box),viewCard('关联环境',links));
+    appendOverview(viewCard(locationView.section?'接管记录':'主机信息',box));
+    if(!locationView.section||h.connections?.length)appendOverview(connectionCard(data,h));
+    appendOverview(viewCard('关联环境',links));
     setList(instances.map(i=>[projectRows().some(r=>r.project===i.application)?
       itemName(i.application,i.deployment,mark({project:i.application}),()=>showPage('project',i.application,'locations')):
       node('span','',node('b','',i.application),node('small','',i.deployment)),button(i.environment,()=>toEnvironment(i.environment),'ref'),
@@ -309,65 +311,42 @@ const hostCenter=(()=>{
       return {target:{intent:'host_environment',environment},summary:{'环境':environment},note:'仅创建环境，不会分配主机或启动应用。'};
     });
   }
-  function join(data,environment='',chosen=null){
-    const p=modal(chosen?'接管 OIS 设备':'添加主机',environment||'主机管理');
-    const modes=select(Object.entries(sources),chosen?'ois':'script'),field=node('input'),hint=node('p');
+  function join(data,environment='',host=null,connection=null){
+    const p=modal(connection?'接管主机':'添加主机',environment||'主机管理');
+    const modes=select([['script',sources.script],['offline',sources.offline]],'script'),field=node('input'),hint=node('p');
     field.placeholder='默认 Server';field.autocomplete='off';field.maxLength=80;
-    if(chosen){
-      modes.disabled=true;
-      field.value=(chosen.name||'').slice(0,field.maxLength);
+    if(connection){
+      if(host.confirmed!==false)field.value=(host.name||'').slice(0,field.maxLength);
+      p.append(pairs({'OIC 连接':label(connection),'通道':connection.channel}),node('p','',verifyConnection));
+    }else{
+      modes.onchange=()=>{
+        hint.textContent=modes.value==='offline'?'下载安装脚本，传到目标主机后执行。执行时仍需能连接本站。':
+          '在新主机上执行一次安装命令，主机会主动连接本站。已有连接可从主机详情接管。';
+      };
+      modes.onchange();
+      p.append(node('label','','接入方式',modes),hint);
     }
     const envs=select([['','暂不关联'],...data.environments.map(e=>[e,e])],environment);
-    const devices=select([['','请选择已接入的设备']]);
-    devices.required=true;
-    const device=node('label','','OIS 主机',devices);
     const group=node('fieldset','host-roles',node('legend','','用途'));
     for(const [key,title] of Object.entries(capabilities)){
       const box=node('input');box.type='checkbox';box.checked=key==='docker';box.value=key;
       group.append(node('label','',box,title));
     }
     const issue=node('small','danger');
-    const verify='请在所选设备上执行安装命令，接入时会核对 OIS 身份。';
-    modes.onchange=safe(async()=>{
-      device.hidden=modes.value!=='ois';
-      devices.disabled=true;
-      hint.textContent=({script:'在新主机上执行一次安装命令，主机会主动连接本站。',
-        ois:'正在核对 OIS 上的设备…',
-        offline:'下载安装脚本，传到目标主机后执行。执行时仍需能连接本站。'})[modes.value];
-      issue.textContent='';
-      if(!device.hidden){
-        devices.value='';
-        if(chosen){
-          options(devices,[[chosen.host,label(chosen)]],chosen.host);
-          hint.textContent=verify;
-          return;
-        }
-        try{
-          const latest=await read(true);
-          if(!active(p)||device.hidden)return;
-          const available=latest.enabled?latest.devices.filter(canAdopt):[];
-          options(devices,[['','请选择在线设备'],...available.map(d=>[d.host,label(d)])]);
-          devices.disabled=!available.length;
-          hint.textContent=devices.disabled?latest.devices_hint||latest.hint||'暂无可接管的在线设备，请在主机页查看设备状态。':verify;
-        }catch(e){if(e!==stale&&active(p)&&!device.hidden)hint.textContent=explain(e.message)}
-      }
-    });
-    modes.onchange();
-    p.append(node('label','','接入方式',modes),hint,device,
+    p.append(
       node('div','host-pair',node('label','','主机名称',field),node('label','','关联环境',envs)),
       group,node('small','','接入时会检查所选能力，按需装配已获准的工具包。'),issue);
     form(p,()=>{
-      const source=modes.value,selected=Array.from(group.querySelectorAll('input:checked'),b=>b.value);
+      const source=connection?'ois':modes.value,selected=Array.from(group.querySelectorAll('input:checked'),b=>b.value);
       issue.textContent='';
-      if(source==='ois'&&!devices.value){issue.textContent='请先选择可导入的 OIS 主机。';return}
       if(!selected.length){issue.textContent='请至少选择一种用途。';return}
       const changes={source,capabilities:selected};
       if(field.value.trim())changes.name=field.value.trim();
-      if(source==='ois')changes.oi_host=devices.value;
-      return {target:{intent:'host_join',...(envs.value?{environment:envs.value}:{})},changes,verb:chosen?'接管设备':undefined,
-        summary:{'接入方式':sources[source],'主机':changes.name||'Server','OIS 主机':changes.oi_host,
+      if(connection)changes.oi_host=connection.host;
+      return {target:{intent:'host_join',...(envs.value?{environment:envs.value}:{})},changes,verb:connection?'接管主机':undefined,
+        summary:{'接入方式':sources[source],'主机':changes.name||'Server','OIC 连接':changes.oi_host,'通道':connection?.channel,
           '关联环境':envs.value||'暂不关联','用途':roles(selected)},
-        note:(source==='ois'?verify:'接入后先核验主机与能力。')+'扩容需要另外确认应用和目标副本数。'};
+        note:(connection?verifyConnection:'接入后先核验主机与能力。')+'扩容需要另外确认应用和目标副本数。'};
     });
   }
   function linkHost(hosts,environment){
@@ -383,9 +362,9 @@ const hostCenter=(()=>{
   function action(h,intent,environment){
     return {target:{intent,node:h.host,...(environment?{environment}:{})},
       summary:{'主机':label(h),'操作':intents[intent],'环境':environment||managedEnvs(h),'远程副本':placements(h).length},
-      note:({host_link:'只增加此环境的主机选择，不移动已有实例。',host_unlink:'仅解除此环境的关联，保留其他环境和 OIS 设备。',
+      note:({host_link:'只增加此环境的主机选择，不移动已有实例。',host_unlink:'仅解除此环境的关联，保留其他环境和 OIC 连接。',
         host_maintenance:'暂停这台主机在所有关联环境的新调度，现有实例继续运行。',host_resume:'恢复所有关联环境的新调度。',
-        host_remove:'移除这台主机的 DevOps 纳管关系，保留 OIS 设备。'})[intent]};
+        host_remove:'移除这台主机的 DevOps 纳管关系，保留 OIC 连接。'})[intent]};
   }
   function change(h,intent,environment){
     const p=modal(intents[intent],name(h)),spec=action(h,intent,environment);
@@ -446,6 +425,7 @@ const hostCenter=(()=>{
   function invite(result,source){
     if(!result.command&&!result.download_url)return;
     const box=node('div','host-invite',node('b','','在目标主机上执行'),node('small','','仅本次显示，请勿转发。关闭前请复制命令或下载脚本。'));
+    if(source==='ois')box.append(node('small','',verifyConnection));
     if(result.command&&!(source==='offline'&&result.download_url)){
       const command=node('code','',result.command);
       const copyButton=button('复制命令',async()=>{

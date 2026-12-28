@@ -21,9 +21,9 @@ class HostInventory(TestCase):
         self.env = {"prod": dict(slots={})}
         self.site = dict(version=1, environments=self.env)
 
-    def inspect(self, actor="@local"):
+    def inspect(self, actor="@local", **args):
         (self.db.path / "site.json").write_text(json.dumps(self.site), encoding="utf8")
-        return fleet.interact(self.db, actor, "inspect", dict(view="hosts", include_devices=False))
+        return fleet.interact(self.db, actor, "inspect", dict(view="hosts", include_devices=False, **args))
 
     def deploy(self, key, env="prod", units=None, **attrs):
         units = units or dict(web={})
@@ -80,7 +80,7 @@ class HostInventory(TestCase):
                               [("control", "a", "running"), ("control", "b", "unavailable"),
                                ("api", "web", "running")])
         self.assertEqual(view["unresolved"], [])
-        self.assertEqual(view["summary"], dict(hosts=1, managed=0, deployments=2, instances=3))
+        self.assertEqual(view["summary"], dict(hosts=1, discovered=0, unconfirmed=0, managed=0, deployments=2, instances=3))
         self.assertNotIn("1"*64, json.dumps(view))
         self.assertEqual(self.db.all("fleet_host"), {})
 
@@ -90,7 +90,7 @@ class HostInventory(TestCase):
             dict(name="first", host="a"), dict(name="second", host="b")])))
         view = self.inspect()
         self.assertEqual(view["unresolved"], [])
-        self.assertEqual(view["summary"], dict(hosts=2, managed=0, deployments=1, instances=2))
+        self.assertEqual(view["summary"], dict(hosts=2, discovered=0, unconfirmed=0, managed=0, deployments=1, instances=2))
         self.assertEqual({h["executor"]: h["instances"][0]["replica"] for h in view["items"]},
                          {"a": "first", "b": "second"})
 
@@ -150,13 +150,14 @@ class HostInventory(TestCase):
 
     def test_grouping_preserves_explicit_registration_targets_and_runtime_state(self):
         self.env["extra"] = dict(slots={})
+        self.site["host_management"] = dict(instance_id="controller")
         self.deploy("app", env="extra")
         self.deploy("original")
         self.enterContext(patch.object(machine, "local", return_value=dict(
             machine="a"*64, platform="linux", online=True, last_seen=now())))
         for key in ("one", "two"):
             self.db.put("fleet_host", key, dict(
-                host=key, name=key, source="ois", instance_id="controller", channel=key, oi_host=key,
+                host=key, name=key, source="ois", instance_id="controller", channel="chan-"+key, oi_host="oic-"+key,
                 platform="linux", machine="a"*64, credential="never-return-this", last_seen=now(),
                 resources={}, executor="worker-" + key, maintenance=False, revision=1,
                 environments=["extra"], capabilities=["python"]))
@@ -171,13 +172,24 @@ class HostInventory(TestCase):
         self.assertCountEqual(row["executors"], ["local", "worker-one", "worker-two"])
         self.assertEqual(row["deployment_count"], 2)
         self.assertEqual(len(row["instances"]), 3)
-        self.assertEqual(view["summary"], dict(hosts=1, managed=1, deployments=2, instances=3))
+        self.assertEqual(view["summary"], dict(hosts=1, discovered=0, unconfirmed=0, managed=1, deployments=2, instances=3))
+        self.assertNotRegex(json.dumps(view["items"]), r'oi_host|oic-(one|two)|chan-(one|two)')
         self.assertNotIn("never-return-this", json.dumps(view))
         self.assertNotIn("a"*64, json.dumps(view))
         registrations = {r["host"]: r for r in row["registrations"]}
         self.assertEqual(registrations["two"]["managed_environments"], ["extra"])
         self.assertEqual([i["replica"] for i in registrations["two"]["instances"]], ["copy"])
         self.assertEqual(registrations["one"]["instances"], [])
+        self.assertEqual(row["connection_count"], 2)
+        self.assertNotIn("connections", row)
+        for key in ("one", "two"):
+            detail, = self.inspect(query=key)["items"]
+            self.assertEqual(detail["host"], "one")
+            self.assertNotIn("oi_host", detail)
+            self.assertTrue(all("oi_host" not in r for r in detail["registrations"]))
+            self.assertCountEqual([(c["registration"], c["host"], c["channel"]) for c in detail["connections"]],
+                                  [("one", "oic-one", "chan-one"), ("two", "oic-two", "chan-two")])
+            self.assertTrue(all(c["linked"] and c["status"] == "unknown" for c in detail["connections"]))
         plan = self.maintenance(registrations["two"]["host"])
         result = fleet.interact(self.db, "@local", "apply", dict(plan_ref=plan["plan_ref"], confirm=True))
         self.assertEqual(result["host"], "two")

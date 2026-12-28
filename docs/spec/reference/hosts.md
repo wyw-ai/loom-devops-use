@@ -10,8 +10,11 @@ OIS 提供设备身份、连接和已发布能力。DevOps 持有纳管关系、
 
 - `items` 按机器归并，`executors` 记录执行器，`instances` 保留有权查看的部署、单元和副本。控制副本按真实心跳显示，普通部署沿用当前 Release、槽位、排空和交接关系。跨机执行池不能确定位置时看 `unresolved`。总部署数按部署标识去重。
 - `managed=false` 的运行主机只读。管理已有部署请进入对应应用。若同时有接管记录，`managed_environments` 是接管执行器实际可操作的环境，`runtime=true` 的实例始终由原部署管理。同机有多条接管记录时先选 `registrations` 内的具体主机标识。维护、移除和缩容只影响所选记录。
-- `discovery` 区分 ok、skipped、unconfigured 和 unavailable。发现只需 OIS 地址、实例标识和签发身份，新接入还需入口与安装包。在线状态独立于执行器就绪状态。多条同名记录保留各自的 Host ID。已验证的本地 OIC 绑定按同一 OIS 地址、Host ID 和通道关联。旧站点内外地址不同时，可在 `host_management.executor_hosts` 下按执行器标识设置 `{"name":"计算节点","oi_hosts":["host-1","host-2"]}`，仅列经核实属于该机器和当前 OIS 实例的标识。可在每条记录中指定 instance_id，切换 OIS 实例后原映射失效。该配置只参与显示。
-- 接管时只选 `devices` 内 `can_adopt=true` 的设备。调用 `options(intent="host_join",environment=...)`，环境可省略。预览传 `changes={"source":"ois","oi_host":"所选设备的 host"}`。在目标机设置 `LOOM_OIC_CONFIG` 指向原配置，再按回执运行命令。核对唯一在线通道和原 OIC 的挑战证明后才能完成接入。同一设备有多个在线通道时先核实，禁止另建身份绕过验证。
+- 列表只返回连接数 `connection_count`。查主机详情再传 `inspect(view="hosts",query="列表返回的 host")`，也可用有权查看的注册标识查询父主机。未命中时 `items` 为空。详情的 `connections` 逐条列出 OIC 名称、逻辑 Host ID、通道、在线状态、接管条件及对应的注册标识。同一个 OIC 多通道占同一主机行。
+- `summary.hosts` 统计已确认的机器，其中 `summary.discovered` 为仅通过目录发现的已确认主机。归属待核实的记录 `confirmed=false` 单列在 `summary.unconfirmed`，不计入主机数和在线数。查询详情不改变全站可见范围内的汇总。不要按名称、IP 或连接数估算机器数量。
+- `discovery=ok` 表示已查询 OIS 接入目录。未配置签发身份时可在 `host_management` 中配置 `ois_url`、`instance_id` 和 `catalog_grant_file`（已授权的普通 OIS 消费凭据绝对路径，仅所有者可读）。此时 `partial` 表示仅读取有权看到的应用目录，至少一个可核实的 OIC 实例就绪才显示在线，无法判断时为 unknown，不开放接管。skipped、unconfigured 和 unavailable 分别表示跳过、未配置和暂时不可用。连接状态与执行器就绪状态独立。
+- 已验证的本地 OIC 绑定按 OIS 地址、Host ID 和通道关联。对于旧站点的不同入口，在 `host_management.executor_hosts` 下以执行器标识为键设置 `{"name":"计算节点","instance_id":"oi-prod","oi_hosts":["host-1","host-2"]}`。没有执行器的已核实机器在 `host_management.discovered_hosts` 下以稳定机器标识为键设置同样的记录，须指定当前 OIS 实例。上述配置只用于归并，切换实例后不同实例的映射失效。发现、归并均不会改变部署、授权或投放目标。
+- 接管时只选详情 `connections` 内 `can_adopt=true` 的连接。调用 `options(intent="host_join",environment=...)`，环境可省略。预览传 `changes={"source":"ois","oi_host":"所选连接的 host"}`。在目标机设置 `LOOM_OIC_CONFIG` 指向原配置，再按回执运行命令。核对唯一在线通道和原 OIC 的挑战证明后才能完成接入。同一设备有多个在线通道时先核实，禁止另建身份绕过验证。
 
 ## 控制和执行
 
@@ -21,7 +24,7 @@ OIS 提供设备身份、连接和已发布能力。DevOps 持有纳管关系、
 
 ## 管理台与 Agent
 
-用 `inspect(view="hosts")` 核对主机、候选设备和接入进度。通过 `options` 取得候选，`preview` 核对环境、目标与影响，再以 `apply` 确认。接入使用 `host_join`，管理动作包括 `host_environment`、`host_link`、`host_unlink`、`host_maintenance`、`host_resume`、`host_remove`、`host_scale`。用 `get_operation(operation_id)` 读取原任务。接入、纳管、分配环境、运行实例分别核验。
+用 `inspect(view="hosts")` 核对主机和接入进度，加 `query` 查看该主机的 OIC 连接。通过 `options` 取得候选，`preview` 核对环境、目标与影响，再以 `apply` 确认。接入使用 `host_join`，管理动作包括 `host_environment`、`host_link`、`host_unlink`、`host_maintenance`、`host_resume`、`host_remove`、`host_scale`。用 `get_operation(operation_id)` 读取原任务。接入、纳管、分配环境、运行实例分别核验。
 
 待续回执 `follow_up` 只指向可重新检查的操作。RA 按工具调用绑定原身份、Agent、会话和任务。回读终态后按操作幂等投递，不把安装入口当作唤醒内容。新 Run 复核原目标，明确指定应用和副本数才继续扩容。不得用其他环境、同名应用或跳过健康检查替代目标。
 

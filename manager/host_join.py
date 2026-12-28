@@ -6,10 +6,12 @@ import os
 import secrets
 from pathlib import Path
 import re
+from time import monotonic
 from urllib import request, parse
 
 from manager import fleet
 from manager.state import Grant, now
+from providers import edge_oi
 from sdk.contract import Refusal, digest, fields, label, require
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +56,94 @@ def configured(cfg, *, discovery=False):
                                                      for p in cfg["oic"].values()))
     except (KeyError, ValueError, TypeError, AttributeError):
         return False
+
+
+def _catalog_config(cfg):
+    # Deliberately independent of issuer(), including on authentication failure.
+    return dict(url=cfg["ois_url"], instance_id=cfg["instance_id"], grant_file=cfg["catalog_grant_file"])
+
+
+def catalog_configured(cfg):
+    try:
+        conf = _catalog_config(cfg)
+        edge_oi._endpoint(conf)
+        edge_oi._credential(conf)
+        return True
+    except (KeyError, TypeError, Refusal):
+        return False
+
+
+def _catalog_hosts(page, hosts):
+    """Keep only OIC connection hints. Neither app names nor channels identify a machine."""
+    def observe(host, channel, name, ready):
+        for value in (host, channel):
+            require(isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", value))
+        require(isinstance(name, str) and type(ready) is bool)
+        row = hosts.setdefault((host, channel), dict(host_id=host, channel_id=channel,
+                                                     name=host, online=False, status="unknown"))
+        if name.strip():
+            row["name"] = name.strip()[:80]
+        # Missing or unavailable actions are not evidence of disconnection.
+        if ready:
+            row.update(online=True, status="online")
+
+    require(type(page["instances"]) is list and type(page.get("workspace_hosts", [])) is list)
+    for workspace in page.get("workspace_hosts", []):
+        observe(workspace["host"], workspace["channel"], "", workspace["ready"])
+    for row in page["instances"]:
+        require(isinstance(row, dict) and type(row.get("actions", [])) is list)
+        host, channel = row.get("host_id", row.get("host")), row.get("channel")
+        if host and channel:
+            require(row.get("host", host) == host)
+        # SDK peers publish ordinary-looking rows, including ready=true. OIS
+        # supplies device names/OS and channel routing keys only for OICs.
+        if host and channel and (row.get("host_name") or row.get("host_os") or row.get("app") == "oic"):
+            observe(host, channel, row.get("host_name", ""), row.get("ready", False))
+        for action in row.get("actions", []):
+            require(isinstance(action, dict) and isinstance(action.get("source", {}), dict))
+            source = action.get("source", {}).get("channel")
+            origin = action.get("host")
+            if not (origin and source):
+                continue
+            if (action.get("routing_key") == "channel:" + source
+                    or action.get("host_os") or action.get("host_name")):
+                # Static bindings may span multiple devices. Their schema
+                # readiness alone never proves that a channel is connected.
+                published = (host, channel) == (origin, source)
+                observe(origin, source, action.get("host_name", ""), published and row.get("ready", False))
+
+
+def ois_catalog(cfg):
+    """Read a single consistent, authorized catalog. Never execute an OI action."""
+    try:
+        conf = _catalog_config(cfg)
+        deadline = monotonic() + 5
+        endpoint = "/api/v1/consumer/instances?limit=100"
+        for attempt in range(2):
+            hosts, cursors = {}, set()
+            path = endpoint
+            while True:
+                require(len(cursors) < 64 and monotonic() < deadline)
+                try:
+                    page = edge_oi._request(conf, path)
+                except Refusal as exc:
+                    if not attempt and cursors and exc.code == "edge_oi_changed":
+                        break  # OIS changed the catalog. Discard the previous pages.
+                    raise
+                require(page["instance_id"] == conf["instance_id"])
+                if not cursors:
+                    revision = page.get("revision")
+                require(page.get("revision") == revision)
+                _catalog_hosts(page, hosts)
+                if "next_cursor" not in page:
+                    return [hosts[key] for key in sorted(hosts)]
+                cursor = page["next_cursor"]
+                require(isinstance(cursor, str) and 0 < len(cursor) <= 1024 and cursor not in cursors)
+                cursors.add(cursor)
+                path = endpoint + "&" + parse.urlencode(dict(cursor=cursor))
+    except (KeyError, TypeError, ValueError, Refusal, OSError):
+        pass
+    raise Refusal("ois_unavailable")
 
 
 def ois(cfg, body=None, *, verify=False):

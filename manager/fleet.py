@@ -10,7 +10,7 @@ TASKS = ("host_join", "host_environment", "host_link", "host_unlink", "host_main
          "host_resume", "host_remove", "host_scale")
 LIVE = ("waiting", "running")
 HINT = {
-    "runtime_readonly": "已有运行主机仅供核对。管理附加副本请先接管对应的 OIS 设备。",
+    "runtime_readonly": "该主机尚未接管。管理附加副本前请在主机详情选择可接管的 OIC 连接。",
     "host_configuration": "先配置控制端地址、OIS 实例、签发身份和 OIC 下载包。",
     "ois_unavailable": "无法核对 OIS 身份，请检查控制端到 OIS 的连接。",
     "host_in_use": "请先迁移承载的实例或等待执行任务完成。",
@@ -118,7 +118,7 @@ def inventory(db, site, grant, *, discovery=None):
     for key, h in hosts.items():
         if not permitted(grant, h):
             continue
-        row = {k: h[k] for k in ("host", "name", "source", "maintenance", "environments", "oi_host",
+        row = {k: h[k] for k in ("host", "name", "source", "maintenance", "environments",
                                  "platform", "resources", "last_seen", "executor", "capabilities")}
         connected = online(h)
         row.update(online=connected, in_use=key in in_use, instances=visible[key],
@@ -150,15 +150,15 @@ def inventory(db, site, grant, *, discovery=None):
     if discovery is not None:
         instance = cfg.get("instance_id")
         discovery.update(matches=matches, enabled=enabled,
-                         linked={h["oi_host"] for h in hosts.values() if h.get("instance_id") == instance},
+                         linked={h["oi_host"]: h for h in hosts.values() if instance and h.get("instance_id") == instance},
                          pending={j["oi_host"] for j in db.all("fleet_job").values() if j.get("oi_host")
                                   and j.get("instance_id") == instance and live(j)})
-    return dict(items=items, jobs=jobs, deployments=available, devices=[], unresolved=unresolved,
-                summary=dict(hosts=len(items), managed=sum(bool(h["managed"]) for h in items),
+    return dict(items=items, jobs=jobs, deployments=available, unresolved=unresolved,
+                summary=dict(hosts=len(items), discovered=0, unconfirmed=0, managed=sum(bool(h["managed"]) for h in items),
                              deployments=len({i["deployment"] for h in items for i in h["instances"]}),
                              instances=sum(len(h["instances"]) for h in items)),
                 guidance="items 按机器归并，instances 为部署实例。只用已接管的 host 或 registrations[].host 管理附加副本。"
-                         "已有 OIS 设备用 host_join，预览传 changes.source=ois 与 oi_host=设备 host，按回执核验原 OIC。",
+                         "查 OIC 连接用 inspect(view=hosts,query=主机 host)。hosts 含仅发现的已确认机器，另列 unconfirmed 待核实记录，不计入主机数。",
                 environments=sorted(e for e in site.get("environments", {}) if grant.has("environments", e)),
                 enabled=enabled, hint="" if enabled else HINT["host_configuration"])
 
@@ -171,7 +171,7 @@ def scope(grant, target):
 
 
 def check(db, site, g, target, changes):
-    from manager import host_join
+    from manager import host_inventory, host_join
     kind = target["intent"]
     env = target.get("environment")
     key = target.get("node")
@@ -196,12 +196,13 @@ def check(db, site, g, target, changes):
         oi = changes.get("oi_host")
         require((source == "ois" and label(oi)) or (source != "ois" and oi is None))
         if oi:
-            require(not any(h.get("oi_host") == oi and h.get("instance_id") == cfg["instance_id"]
+            group = host_inventory.peers(cfg, {oi})
+            require(not any(h.get("oi_host") in group and h.get("instance_id") == cfg["instance_id"]
                             for h in list(active(db).values()) + jobs), "host_duplicate")
         return dict(name=name.strip(), auto_name=not changes.get("name"),
                     source=source, capabilities=sorted(set(caps)), oi_host=oi,
                     instance_id=cfg["instance_id"], config=digest(cfg))
-    require(not label(key).startswith(("runtime-", "placement-")), "runtime_readonly")
+    require(not label(key).startswith(("runtime-", "placement-", "discovered-")), "runtime_readonly")
     h = db.get("fleet_host", key)
     require(not h.get("removed") and permitted(g, h), "denied")
     running = instances(db, key)
@@ -276,10 +277,11 @@ def accept(db, cfg, actor, target, result):
     return dict(receipt(job, True), **extra)
 
 
-def _inspect(db, actor, args):
-    from manager import host_join
-    fields(args, "view", "include_devices")
+def _inspect(db, actor, args, *, inspect_all=False):
+    from manager import host_inventory, host_join
+    fields(args, "view", "include_devices query")
     require(type(args.get("include_devices", True)) is bool)
+    query = label(args["query"]) if "query" in args else None
     discovery = {}
     with db.atomic():
         site = db.site()
@@ -288,22 +290,22 @@ def _inspect(db, actor, args):
         cfg = site.get("host_management", {})
         result = inventory(db, site, grant, discovery=discovery)
     # Never wait for a remote control plane while holding the database writer lock.
-    if not args.get("include_devices", True):
-        result["discovery"] = "skipped"
-    elif not host_join.configured(cfg, discovery=True):
-        result.update(discovery="unconfigured", devices_hint="未配置 OIS 设备发现，请核对 OIS 地址、实例和接入签发身份。")
-    else:
-        from manager.host_inventory import discover
-        try:
-            data = host_join.ois(cfg)
-            result["devices"] = discover(data.get("hosts"), **discovery)
+    raw = []
+    try:
+        if not args.get("include_devices", True):
+            result["discovery"] = "skipped"
+        elif host_join.configured(cfg, discovery=True):
+            raw = host_join.ois(cfg).get("hosts")
             result.update(discovery="ok")
-            by_host = {h["host"]: h for h in result["items"]}
-            for device in result["devices"]:
-                if key := device.get("runtime_host_id"):
-                    by_host[key].setdefault("oi_devices", []).append(device["host"])
-        except Refusal:
-            result.update(discovery="unavailable", devices_hint=HINT["ois_unavailable"])
+        elif host_join.catalog_configured(cfg):
+            raw = host_join.ois_catalog(cfg)
+            result.update(discovery="partial", devices_hint="只读目录仅展示可见的 OIC 连接，在线状态依据应用就绪情况。")
+        else:
+            result.update(discovery="unconfigured", devices_hint="尚未配置 OIC 连接发现。")
+        host_inventory.attach(result, cfg, raw, query, **discovery, inspect_all=inspect_all)
+    except Refusal:
+        result.update(discovery="unavailable", devices_hint=HINT["ois_unavailable"])
+        host_inventory.attach(result, cfg, [], query, **discovery, inspect_all=inspect_all)
     return result
 
 
@@ -323,15 +325,16 @@ def _adoption_target(db, actor, args):
     instance = site.get("host_management", {}).get("instance_id")
     if any(h.get("oi_host") == oid and h.get("instance_id") == instance for h in active(db).values()):
         return dict(state="blocked", code="host_duplicate", hint=HINT["host_duplicate"])
-    snapshot = _inspect(db, actor, dict(view="hosts"))
+    snapshot = _inspect(db, actor, dict(view="hosts"), inspect_all=True)
     if snapshot["discovery"] == "unavailable":
         return dict(state="blocked", code="ois_unavailable", hint=HINT["ois_unavailable"])
     if not snapshot["enabled"]:
         return dict(state="blocked", code="host_configuration", hint=HINT["host_configuration"])
-    device = next((d for d in snapshot["devices"] if d["host"] == oid), {})
+    devices = [d for row in snapshot["items"] for d in row["connections"] if d["host"] == oid]
+    device = next((d for d in devices if d["can_adopt"]), devices[0] if devices else {})
     if not device.get("can_adopt"):
         return dict(state="blocked", code="host_not_ready",
-                    hint=device.get("hint") or "未找到所选 OIS 设备，请刷新设备列表。")
+                    hint=device.get("hint") or "未找到所选 OIC 连接，请刷新主机详情。")
     return None
 
 
@@ -363,7 +366,7 @@ def interact(db, actor, action, args):
             db.put("fleet_choice", ref, dict(actor=actor, target=args, expiry=now()+600000))
             optional = ["name", "capabilities", "source", "oi_host"] if kind == "host_join" else []
             hint = {
-                "host_join": "先查 inspect(view=hosts)。已有设备选 devices 中 can_adopt=true 的 host，用 changes={source:ois,oi_host:设备标识}，在该机以现有 OIC 核验。新机用默认脚本。capabilities 可选 docker、python、build、edge、workspace。",
+                "host_join": "先查 inspect(view=hosts)，再用 query=主机 host 查详情。选 connections 中 can_adopt=true 的连接，用 changes={source:ois,oi_host:连接的 host}，在该机以现有 OIC 核验。新机用默认脚本。capabilities 可选 docker、python、build、edge、workspace。",
                 "host_scale": "preview(ref,changes={replicas:目标总数})。只增减此主机的附加副本。",
             }.get(kind, "用 preview(ref) 核对影响。")
             return dict(items=[dict(args, ref=ref, parameter="changes", optional=optional,

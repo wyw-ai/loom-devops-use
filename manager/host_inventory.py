@@ -10,7 +10,7 @@ from sdk.contract import Refusal, digest
 def _base(key, name, platform=""):
     return dict(host=key, name=name, platform=platform, source="runtime", managed=False,
                 runtime=True, maintenance=False, environments=[], managed_environments=[],
-                executor="", executors=[], oi_host="", capabilities=[], resources={}, last_seen=0,
+                executor="", executors=[], capabilities=[], resources={}, last_seen=0,
                 online=False, status="unknown", in_use=False, instances=[])
 
 
@@ -60,12 +60,13 @@ def _runtime(db, site, grant):
     aliases = cfg.get("executor_hosts", {})
     for node, record in (aliases.items() if isinstance(aliases, dict) else ()):
         group = locations.get(node)
-        if not group or not isinstance(record, dict):
+        if (not group or not isinstance(record, dict)
+                or record.get("instance_id", cfg.get("instance_id")) != cfg.get("instance_id")):
             continue
         if isinstance(record.get("name"), str) and record["name"].strip():
             rows[group]["name"] = record["name"].strip()[:80]
         ids = record.get("oi_hosts")
-        if isinstance(ids, list) and record.get("instance_id", cfg.get("instance_id")) == cfg.get("instance_id"):
+        if isinstance(ids, list):
             for oid in ids:
                 if isinstance(oid, str) and oid:
                     bindings[oid, None].add(group)
@@ -139,7 +140,9 @@ def _runtime(db, site, grant):
 
 def project(db, site, grant, hosts, enrolled):
     rows, bindings, unresolved = _runtime(db, site, grant)
-    instance = site.get("host_management", {}).get("instance_id")
+    cfg = site.get("host_management", {})
+    instance = cfg.get("instance_id")
+    aliases = _aliases(cfg)
     grouped = defaultdict(list)
     for item in enrolled:
         key = item["host"]
@@ -148,9 +151,11 @@ def project(db, site, grant, hosts, enrolled):
                     managed_environments=item["environments"])
         group = h.get("machine")
         if not group and instance and h.get("instance_id") == instance:
-            matches = bindings.get((item["oi_host"], None), set()) | bindings.get((item["oi_host"], h.get("channel")), set())
+            matches = bindings.get((h["oi_host"], None), set()) | bindings.get((h["oi_host"], h.get("channel")), set())
             if len(matches) == 1:
                 group = next(iter(matches))
+            elif not matches and h["oi_host"] in aliases:
+                group = "alias:" + aliases[h["oi_host"]]
         grouped[group or "enrolled:" + key].append(item)
 
     for group, same in grouped.items():
@@ -181,7 +186,40 @@ def project(db, site, grant, hosts, enrolled):
     return items, matches, unresolved
 
 
-def discover(raw, matches, linked, pending, enabled):
+def _aliases(cfg):
+    """Only explicit, unambiguous assignments in this OIS instance identify a machine."""
+    assigned = defaultdict(set)
+    groups = cfg.get("discovered_hosts")
+    for key, record in (groups.items() if isinstance(groups, dict) else ()):
+        if not isinstance(record, dict) or record.get("instance_id") != cfg.get("instance_id"):
+            continue
+        if not isinstance(record.get("name"), str) or not record["name"].strip():
+            continue
+        ids = record.get("oi_hosts")
+        if isinstance(ids, list):
+            for oid in ids:
+                if isinstance(oid, str) and oid:
+                    assigned[oid].add(key)
+    return {oid: next(iter(keys)) for oid, keys in assigned.items() if len(keys) == 1}
+
+
+def peers(cfg, ids):
+    """Recheck duplicate enrollment on the existing preview/apply transaction."""
+    linked = set(ids)
+    aliases = _aliases(cfg)
+    groups = {aliases[oid] for oid in linked if oid in aliases}
+    linked.update(oid for oid, group in aliases.items() if group in groups)
+    executors = cfg.get("executor_hosts")
+    for record in (executors.values() if isinstance(executors, dict) else ()):
+        if (isinstance(record, dict) and isinstance(record.get("oi_hosts"), list)
+                and record.get("instance_id", cfg.get("instance_id")) == cfg.get("instance_id")):
+            members = {oid for oid in record["oi_hosts"] if isinstance(oid, str) and oid}
+            if members.intersection(ids):
+                linked.update(members)
+    return linked
+
+
+def _channels(raw):
     by_id = defaultdict(dict)
     if not isinstance(raw, list):
         raise Refusal("ois_unavailable")
@@ -194,30 +232,96 @@ def discover(raw, matches, linked, pending, enabled):
         if not (isinstance(oid, str) and isinstance(channel, str) and channel
                 and type(h.get("online")) is bool and isinstance(h.get("name"), str)):
             raise Refusal("ois_unavailable")
-        if oid not in linked:
-            by_id[oid][channel] = h
-    result = []
+        by_id[oid][channel] = h
+    return by_id
+
+
+def _connection(oid, channel, info, linked, pending, live, target, enabled):
+    online = info["online"]
+    conn = dict(host=oid, channel=channel, name=info["name"] or oid, online=online,
+                status="online" if online else "unknown" if info.get("status") == "unknown" else "offline",
+                linked=oid in linked and channel == linked[oid].get("channel"))
+    if conn["linked"]:
+        conn["registration"] = linked[oid]["host"]
+        conn["hint"] = "已接管"
+    elif oid in pending:
+        conn["hint"] = "接管中，请跟进原任务"
+    elif oid in linked or target["managed"]:
+        conn["hint"] = "同机已有接管记录"
+    elif not enabled:
+        conn["hint"] = "本站仅支持查看连接"
+    elif not online:
+        conn["hint"] = "请等待连接上线"
+    elif live > 1:
+        conn["hint"] = "有多个在线通道，请先核实连接身份"
+    elif not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,126}", oid):
+        conn["hint"] = "连接标识不支持接管"
+    conn["can_adopt"] = "hint" not in conn
+    return conn
+
+
+def attach(result, cfg, raw, query, *, matches, linked, pending, enabled, inspect_all=False):
+    """Resolve connections privately. Never expose them on a collection read."""
+    by_id = _channels(raw)
+    pending = peers(cfg, pending)
+    aliases = _aliases(cfg)
+    rows = {row["host"]: row for row in result["items"]}
+    owner = {r["host"]: row for row in rows.values() if row["managed"]
+             for r in row.get("registrations", [row])}
+    hidden = peers(cfg, {oid for oid, h in linked.items() if h["host"] not in owner})
+    for oid, h in linked.items():
+        if oid not in hidden and h.get("channel"):
+            by_id[oid].setdefault(h["channel"], dict(name=oid, online=False, status="unknown"))
+
+    targets = {}
+    known = defaultdict(set)
     for oid, channels in by_id.items():
-        live = [c for c, v in channels.items() if v["online"]]
-        channel = live[0] if live else next(iter(channels))
-        row = dict(host=oid, name=channels[channel]["name"] or oid, online=bool(live))
-        target = matches.get((oid, None))
-        if not target and (len(live) == 1 or len(channels) == 1):
-            target = matches.get((oid, channel))
+        if oid in linked:
+            target = owner.get(linked[oid]["host"])
+        else:
+            candidates = {r["host"] for c in [None, *channels] if (r := matches.get((oid, c)))}
+            target = rows[next(iter(candidates))] if len(candidates) == 1 else None
         if target:
-            row.update(runtime_host=target["name"], runtime_host_id=target["host"])
-        if oid in pending:
-            row["hint"] = "接管中，请跟进原任务"
-        elif not live:
-            row["hint"] = "请等待设备上线"
-        elif len(live) > 1:
-            row["hint"] = "有多个在线通道，请先核实设备身份"
-        elif target and target["managed"]:
-            row["hint"] = "同机已有接管记录"
-        elif not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,126}", oid):
-            row["hint"] = "设备标识不支持接管"
-        elif not enabled:
-            row["hint"] = "本站尚未配置接入入口"
-        row["can_adopt"] = "hint" not in row
-        result.append(row)
-    return sorted(result, key=lambda r: (not r["online"], r["name"], r["host"]))
+            targets[oid] = target
+            if oid in aliases:
+                known[aliases[oid]].add(target["host"])
+
+    connections = defaultdict(list)
+    for oid, channels in sorted(by_id.items()):
+        alias = aliases.get(oid)
+        if oid in hidden:
+            continue
+        target = targets.get(oid)
+        if not target and len(known[alias]) == 1:
+            target = rows[next(iter(known[alias]))]
+        if not target:
+            confirmed = bool(alias and not known[alias])
+            key = "discovered-" + digest([cfg["instance_id"], confirmed, alias if confirmed else oid])[:20]
+            if key not in rows:
+                name = cfg["discovered_hosts"][alias]["name"].strip()[:80] if confirmed else "待核实主机 · " + key[-6:]
+                row = rows[key] = _base(key, name)
+                row.update(source="discovered", runtime=False, discovered=True, confirmed=confirmed,
+                           status="offline", deployment_count=0)
+                if confirmed:
+                    result["summary"]["hosts"] += 1
+                    result["summary"]["discovered"] += 1
+                else:
+                    result["summary"]["unconfirmed"] += 1
+            target = rows[key]
+        live = sum(info["online"] for info in channels.values())
+        for channel, info in sorted(channels.items()):
+            conn = _connection(oid, channel, info, linked, pending, live, target, enabled)
+            connections[target["host"]].append(conn)
+            if target.get("discovered"):
+                if conn["online"]:
+                    target.update(online=True, status="online")
+                elif not target["online"] and conn["status"] == "unknown":
+                    target["status"] = "unknown"
+
+    selected = owner.get(query) or rows.get(query)
+    result["items"] = list(rows.values()) if query is None else ([selected] if selected else [])
+    for row in result["items"]:
+        group = connections[row["host"]]
+        row["connection_count"] = len(group)
+        if inspect_all or query:
+            row["connections"] = sorted(group, key=lambda c: (not c["online"], c["name"], c["channel"]))

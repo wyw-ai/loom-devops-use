@@ -7,16 +7,17 @@ const {chromium}=require(process.env.LOOM_PLAYWRIGHT_MODULE||'playwright');
 const html=readFileSync(0,'utf8'),origin='http://127.0.0.1:8585';
 const host={host:'host-1',name:'工作机',platform:'Linux',source:'script',status:'ready',online:true,
   maintenance:false,environments:['prod'],capabilities:['docker','build'],instances:[],
-  executor:'worker-1',oi_host:'oi-1',last_seen:Date.now(),resources:{cpu:4,memory_mb:8192,disk_free_mb:12288}};
+  executor:'worker-1',last_seen:Date.now(),resources:{cpu:4,memory_mb:8192,disk_free_mb:12288}};
 const deployment={deployment:'dep-api',environment:'prod',application:'api',replicas:2};
 const original=()=>({kind:'deployment',name:'service',environment:'prod',deployment:'dep-api',project:'api',state:'running',
   health:'healthy',version:'v1',replicas:deployment.replicas,running_replicas:deployment.replicas,base_replicas:2,
   remote_replicas:host.instances.length,running_remote_replicas:host.instances.length});
-const data={enabled:true,items:[host],environments:['prod'],devices:[{name:'工作机',host:'oi-2',online:true}],
+const data={enabled:true,items:[host],environments:['prod'],
   jobs:[],deployments:[deployment]};
 const errors=[],changes=[],applied=[],polls=[];
 const command='example-worker '+('x'.repeat(180));
-let target,plan,blocked=false,waitForDevices;
+let target,plan,blocked=false,waitForDiscovery;
+const hostQueries=[];
 async function mock(route){
   const req=route.request();
   if(req.url()===origin+'/'&&req.method()==='GET')
@@ -33,9 +34,15 @@ async function mock(route){
     {replica:'second',host:'server',unit:'web',status:'running',actions:[]}],
     remote_instances:host.instances.map(i=>({...i,host:host.host,actions:[]}))});
   if(action==='interaction.inspect'&&input.view==='hosts'){
-    if(input.include_devices)await waitForDevices;
-    return reply({...data,items:data.items.map(h=>({...h,in_use:h.instances.length>0})),
-      devices:input.include_devices?data.devices:[],devices_hint:input.include_devices?data.devices_hint:''});
+    const full=input.include_devices!==false;
+    if(full)await waitForDiscovery;
+    if(input.query)hostQueries.push(input.query);
+    const listed=({connections,...rest})=>rest;
+    const items=data.items.filter(h=>(full||!h.discovered)&&
+        (!input.query||input.query===h.host||h.registrations?.some(r=>r.host===input.query)))
+      .map(h=>({...(input.query?h:listed(h)),in_use:h.instances.length>0,
+        registrations:input.query?h.registrations:h.registrations?.map(listed)}));
+    return reply({...data,items,devices_hint:full?data.devices_hint:''});
   }
   if(action==='interaction.options'){
     target=input;
@@ -133,13 +140,7 @@ async function mock(route){
     await close();await fits();
     await page.setViewportSize({width:1366,height:850});
     await el('#create').click();
-    await dialog.getByLabel('接入方式').selectOption('ois');
-    await preview();
-    await dialog.getByText(/请先选择可导入/).waitFor();
-    await dialog.getByLabel('OIS 主机').selectOption('oi-2');
-    await preview();await btn('确认添加主机',dialog).waitFor();
-    assert.deepEqual(changes.at(-1).changes,{source:'ois',oi_host:'oi-2',capabilities:['docker']});
-    await click('返回修改');
+    assert.equal(await dialog.getByLabel('接入方式').locator('option[value=ois]').count(),0);
     await dialog.getByLabel('接入方式').selectOption('offline');
     await dialog.getByLabel('Docker 运行').uncheck();
     await dialog.getByLabel('Python 运行').check();
@@ -213,70 +214,88 @@ async function mock(route){
     const native={host:'runtime-1',name:'已有机器',source:'runtime',runtime:true,managed:false,
       environments:['prod','qa'],executors:['a','b'],status:'unknown',online:false,
       instances:['a','b'].map(replica=>({...deployment,replica,runtime:true,status:'running'}))};
-    data.items=[native];
-    data.summary={hosts:1,managed:0,deployments:1,instances:2};
+    native.connections=[
+      {name:'工作连接',host:'work-1',channel:'channel-a',online:true,can_adopt:true},
+      {name:'工作连接',host:'work-4',channel:'channel-b',online:false,can_adopt:false}];
+    const discovered={host:'found-1',name:'测试主机',source:'discovered',discovered:true,confirmed:true,managed:false,
+      runtime:false,environments:[],instances:[],online:true,connections:[
+        {name:'构建连接',host:'work-2',channel:'channel-c',online:true,can_adopt:false,hint:'已在接管中'}]};
+    const candidate={...discovered,host:'pending-1',name:'待核实记录 1',confirmed:false,connections:[
+      {name:'工作连接',host:'work-3',channel:'channel-d',online:true,can_adopt:true}]};
+    data.items=[native,discovered,candidate];
+    data.summary={hosts:2,discovered:1,unconfirmed:1,managed:0,deployments:1,instances:2};
     data.unresolved=[{...deployment,deployment:'dep-other',reason:'未能确认执行器'}];
-    data.devices=[{name:'开发机',host:'work-1',online:true,can_adopt:true,runtime_host:native.name,runtime_host_id:native.host},
-      {name:'开发机',host:'work-2',online:false,can_adopt:false},
-      {name:'开发机',host:'work-3',online:true,can_adopt:false,hint:'已在接管中'},
-      {name:'运行服务',host:'work-4',online:false,can_adopt:false,runtime_host:native.name,runtime_host_id:native.host}];
-    let releaseDevices;
-    waitForDevices=new Promise(resolve=>{releaseDevices=resolve});
+    let release;
+    waitForDiscovery=new Promise(resolve=>{release=resolve});
     await page.setViewportSize({width:1366,height:850});
     await menu.locator('[data-page=host]').click();
-    const devices=list.locator('.host-discovery');
+    const connections=details.locator('.host-connections');
     await list.locator('.host-name').waitFor();
-    await devices.getByText('正在查询 OIS…').waitFor();
+    await list.getByText('正在发现主机…').waitFor();
     assert.match(await el('#subtitle').innerText(),/已关联 1 个部署/);
-    releaseDevices();
-    await devices.getByText('已在接管中').waitFor();
-    assert.equal(await el('#count').innerText(),'1');
+    release();
+    await list.getByText('归属待核实').waitFor();
+    assert.equal(await el('#count').innerText(),'2');
+    assert.equal(await list.locator('.host-name').count(),2);
+    assert.equal(await list.locator('.host-candidate').count(),1);
+    assert.match(await el('#subtitle').innerText(),/^1 台在线/);
+    assert.doesNotMatch(await list.innerText(),/工作连接|构建连接|OIS|OIC|work-|channel-|接管主机/);
     assert.match(await list.innerText(),/a、b/);
     assert.match(await list.innerText(),/1 \/ 2/);
     await list.getByText('有 1 个部署的位置待核实').click();
     await list.getByText('未能确认执行器').waitFor();
     await list.getByText('有 1 个部署的位置待核实').click();
-    const adopt=id=>btn('接管',devices.locator('tr').filter({hasText:id}));
-    assert.ok(await adopt('work-2').isDisabled());
-    assert.ok(await adopt('work-3').isDisabled());
-    // Same names alone never merge. Only two verified identities share a row.
-    assert.equal(await devices.locator('tbody tr:visible').count(),3);
-    const shared=devices.locator('tr').filter({hasText:'2 个设备身份'});
-    assert.match(await shared.innerText(),/1 个在线/);
-    assert.match(await shared.innerText(),/已有机器/);
-    assert.ok(await devices.getByText('work-1').isHidden());
-    assert.ok(await devices.getByText('work-4').isHidden());
+    const adopt=id=>btn('接管主机',connections.locator('tr').filter({hasText:id}));
     await fits();await snapshot('discovery');
-    await page.setViewportSize({width:390,height:844});
-    await fits();await snapshot('discovery-mobile');
-    await btn('展开',shared).click();
-    assert.ok(await adopt('work-4').isDisabled());
-    await fits();
-    await adopt('work-1').click();
-    assert.equal(await dialog.getByLabel('OIS 主机').inputValue(),'work-1');
-    assert.ok(await dialog.getByLabel('OIS 主机').isDisabled());
-    await fits();await preview();
-    await btn('确认接管设备',dialog).waitFor();
-    assert.deepEqual(changes.at(-1),{intent:'host_join',changes:{name:'开发机',source:'ois',oi_host:'work-1',capabilities:['docker']}});
-    await close();
-    await btn('收起',shared).click();
-    assert.equal(await devices.locator('tbody tr:visible').count(),3);
-    await el('#create').click();
-    await dialog.getByLabel('接入方式').selectOption('ois');
-    await dialog.getByLabel('OIS 主机').selectOption('work-1');
-    assert.equal(await dialog.getByLabel('OIS 主机').locator('option').count(),2);
-    await close();
-    await btn(native.name,devices).click();
-    await details.getByText('待核实').waitFor();
-    await fits();
+    await list.getByText(native.name).click();
+    await connections.getByText('1 / 2 在线').waitFor();
+    assert.equal(hostQueries.at(-1),native.host);
+    assert.equal(await connections.locator('tbody tr').count(),2);
     assert.equal(await list.getByText('运行中',{exact:true}).count(),2);
+    assert.ok(await adopt('work-4').isDisabled());
+    assert.match(await connections.innerText(),/channel-b/);
+    assert.doesNotMatch(await connections.innerText(),/构建连接|work-3/);
+    await fits();await snapshot('connections');
+    await page.setViewportSize({width:390,height:844});
+    await connections.scrollIntoViewIfNeeded();
+    await fits();await snapshot('connections-mobile');
+    await adopt('work-1').click();
+    assert.match(await dialog.innerText(),/工作连接 · work-1/);
+    assert.match(await dialog.innerText(),/LOOM_OIC_CONFIG/);
+    assert.equal(await dialog.getByLabel('主机名称').inputValue(),native.name);
+    await fits();await preview();
+    await btn('确认接管主机',dialog).waitFor();
+    assert.deepEqual(changes.at(-1),{intent:'host_join',changes:{name:native.name,source:'ois',oi_host:'work-1',capabilities:['docker']}});
+    await confirm('接管主机');
+    await dialog.getByText(command,{exact:true}).waitFor();
+    assert.match(await dialog.innerText(),/LOOM_OIC_CONFIG/);
+    await click('重新检查');
+    await dialog.getByText('已完成',{exact:true}).waitFor();
+    await click('完成');
+    await connections.getByText('1 / 2 在线').waitFor();
     for(const title of ['关联环境','进入维护','解除关联','调整副本数','移除主机'])assert.equal(await btn(title).count(),0);
+    await btn('返回主机列表').click();
+    await list.getByText(discovered.name).waitFor();
+    await fits();await snapshot('discovery-mobile');
+    await list.getByText(discovered.name).click();
+    await connections.getByText('已在接管中').waitFor();
+    assert.ok(await adopt('work-2').isDisabled());
+    assert.equal(hostQueries.at(-1),discovered.host);
+    assert.ok(await el('#records').isHidden());
+    for(const title of ['关联环境','进入维护','扩容到此主机','移除主机'])assert.equal(await btn(title).count(),0);
+    await btn('返回主机列表').click();
+    await list.locator('.host-candidate').click();
+    await connections.getByText('work-3').waitFor();
+    assert.equal(hostQueries.at(-1),candidate.host);
+    await adopt('work-3').click();
+    assert.equal(await dialog.getByLabel('主机名称').inputValue(),'');
+    await close();
 
     // Only the explicitly linked remote replicas can be scaled or detached.
     data.items=[{...host,runtime:true,runtime_online:false,managed:true,managed_environments:['prod'],instances:native.instances}];
-    data.devices=[];data.devices_hint='OIS 当前无法连接。';
+    data.devices_hint='OIS 当前无法连接。';
     await btn('返回主机列表').click();
-    await devices.getByText(data.devices_hint).waitFor();
+    await list.getByText(data.devices_hint).waitFor();
     await list.locator('.host-name').click();
     await details.getByText('站点执行器离线').waitFor();
     await details.getByText('接管执行器在线').waitFor();
@@ -287,23 +306,38 @@ async function mock(route){
     assert.equal(await btn('解除关联',details).count(),1);
 
     // Two registrations can share a machine but never a mutation target.
-    data.items=[{...native,registrations:[host,{...host,host:'host-2',name:'第二条',executor:'worker-2',oi_host:'oi-3'}]}];
+    await connections.getByText(data.devices_hint).waitFor();
+    data.devices_hint='';
+    data.items=[{...native,connections:[
+      {name:'已接管的连接',host:'oi-1',channel:'one',online:true,linked:true,registration:host.host},
+      {name:'另一条连接',host:'oi-3',channel:'two',online:false,status:'unknown',linked:true,registration:'host-2'}],
+      registrations:[host,{...host,host:'host-2',name:'第二条',executor:'worker-2'}]}];
     await btn('返回主机列表').click();
     await list.locator('.host-name').click();
-    await details.getByText('第二条').waitFor();
+    await details.getByText('第二条',{exact:true}).waitFor();
     assert.equal(await btn('进入维护').count(),0);
+    assert.equal(await connections.getByText('已接管',{exact:true}).count(),2);
+    await connections.getByText('待核实',{exact:true}).waitFor();
+    assert.equal(await btn('接管主机',connections).count(),0);
     await fits();await snapshot('merged-mobile');
-    await details.getByText('第二条').click();
+    await connections.getByText('第二条 · host-2').click();
+    await connections.getByText('oi-3').waitFor();
+    assert.doesNotMatch(await connections.innerText(),/oi-1/);
     await btn('进入维护').click();
     await preview();await btn('确认进入维护',dialog).waitFor();
     assert.equal(changes.at(-1).node,'host-2');
     await close();
     await btn('返回主机详情').click();
-    await details.getByText('第二条').waitFor();
-    data.enabled=false;data.hint='未配置接管';data.devices_hint='';
-    data.devices=[{name:'新设备',host:'new-1',online:true,can_adopt:false,hint:'尚未配置接入入口'}];
+    await details.getByText('第二条',{exact:true}).waitFor();
+    // The site can show read-only OIC records even when enrollment is disabled.
+    data.enabled=false;data.hint='未配置接管';data.discovery='partial';data.devices_hint='部分主机目录暂时不可用。';
+    data.items=[{...discovered,connections:[{name:'新连接',host:'new-1',channel:'b',online:true,can_adopt:false,hint:'尚未配置接入入口'}]}];
     await btn('返回主机列表').click();
-    await devices.getByText('尚未配置接入入口').waitFor();
+    await list.getByText(data.devices_hint).waitFor();
+    assert.ok(await el('#create').isHidden());
+    await list.getByText(discovered.name).click();
+    await connections.getByText('尚未配置接入入口').waitFor();
+    await connections.getByText(data.devices_hint).waitFor();
     assert.ok(await adopt('new-1').isDisabled());
     assert.ok(await el('#create').isHidden());
     assert.deepEqual(errors,[]);

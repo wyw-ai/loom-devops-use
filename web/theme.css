@@ -1022,14 +1022,14 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
 .host-activity{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:13px 20px}
 .host-activity>.ico{color:var(--purple)}
 .host-activity .text{flex-direction:row-reverse}
-.host-discovery,.host-unresolved{border-top:1px solid var(--line)}
+.host-notice,.host-pending,.host-unresolved{border-top:1px solid var(--line)}
+.host-notice{margin:0;padding:14px 22px;color:var(--muted);font-size:13px;line-height:1.6;overflow-wrap:anywhere}
 .host-unresolved summary{padding:14px 22px;color:var(--amber);font-size:13px;cursor:pointer}
-.host-discovery .sectionHead{flex-wrap:wrap}
-.host-discovery small{overflow-wrap:anywhere}
-.host-discovery :is(th,td):last-child{text-align:right}
-.host-discovery td .normal{display:inline-flex}
-.host-discovery .host-alias{padding-left:14px;border-left:2px solid var(--lavender)}
-#overview .surface:has(.host-profile)+.surface{margin-top:18px}
+.host-pending .sectionHead{flex-wrap:wrap}
+.host-pending .sectionHead h2{color:var(--amber)}
+.host-connections :is(th,td):last-child{text-align:right}
+.host-connections td .normal{display:inline-flex}
+#overview .surface:has(.host-profile)~.surface{margin-top:18px}
 .host-profile>dl{margin:16px 0}
 .host-profile .actions:first-child{margin-top:0}
 .host-profile .actions .danger{margin-left:auto}
@@ -1055,7 +1055,7 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
 @media(max-width:520px){
   .host-activity{padding:9px 12px;gap:7px}
   .host-activity>.ico{display:none}
-  .host-discovery .sectionHead small{flex-basis:100%}
+  .host-pending .sectionHead small{flex-basis:100%}
   .host-activity small{font-size:11px}
   .host-pair{grid-template-columns:minmax(0,1fr)}
   .host-panel .dist-bottom{gap:7px}
