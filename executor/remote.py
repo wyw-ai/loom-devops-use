@@ -5,7 +5,7 @@ import time
 from contextlib import closing
 
 from executor import jobs
-from manager import fabric
+from manager import fabric, machine
 from manager.state import Grant
 from sdk.manifest import verify_package
 from sdk.contract import Refusal, compact, digest, loads, require
@@ -104,6 +104,11 @@ def _idle(db, target):
 
 
 def tick(db, target, root, home):
+    try:
+        machine.register(db, target)
+    except Exception as error:
+        # Inventory is observational. A missing signal must not stall dispatch.
+        print("Machine registration deferred:", type(error).__name__, flush=True)
     with db.atomic():
         item = _next(db, target)
         if not item:

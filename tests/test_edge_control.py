@@ -149,7 +149,8 @@ class PublicIngress(TestCase):
                                                    environments=["team"], deployments=["*"])
         scope = Grant(self.site, "host-manager")
         limited = fleet.inventory(self.db, self.site, scope)
-        self.assertTrue(all(r["in_use"] and not r["instances"] for r in limited["items"]))
+        self.assertTrue(all(not r["instances"] for r in limited["items"]))
+        self.assertTrue(all(r["in_use"] for r in limited["items"] if r["managed"]))
         self.assertNotIn(self.dep, str(limited))
 
     def test_registration_callback_grants_and_cross_site_redaction(self):

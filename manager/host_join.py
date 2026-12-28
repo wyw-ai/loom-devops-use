@@ -41,22 +41,23 @@ def issuer(cfg):
         return ""
 
 
-def configured(cfg):
+def configured(cfg, *, discovery=False):
     try:
-        for key in ("url", "ois_url"):
+        for key in (("ois_url",) if discovery else ("url", "ois_url")):
             url = parse.urlsplit(cfg[key])
             if not (re.fullmatch(r"https?://[a-zA-Z0-9.:\[\]-]+(?:/[\w./-]*)?", cfg[key])
                     and url.hostname and (url.scheme == "https" or url.hostname in ("127.0.0.1", "::1"))):
                 return False
-        return bool(cfg["instance_id"] and issuer(cfg) and
-                    all(Path(p).is_absolute() and Path(p).is_file() for p in cfg["oic"].values())
-                    and cfg["oic"])
+        if not cfg["instance_id"] or not issuer(cfg):
+            return False
+        return discovery or bool(cfg["oic"] and all(Path(p).is_absolute() and Path(p).is_file()
+                                                     for p in cfg["oic"].values()))
     except (KeyError, ValueError, TypeError, AttributeError):
         return False
 
 
 def ois(cfg, body=None, *, verify=False):
-    require(configured(cfg), "host_configuration")
+    require(configured(cfg, discovery=body is None and not verify), "host_configuration")
     url = cfg["ois_url"].rstrip("/") + "/api/v1/host/enrollments"
     if verify:
         url += "/verify"
@@ -70,7 +71,7 @@ def ois(cfg, body=None, *, verify=False):
             data = json.load(res)
         require(data["instance_id"] == cfg["instance_id"], "ois_unavailable")
         return data
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
         raise Refusal("ois_unavailable") from None
 
 
@@ -151,13 +152,16 @@ def fail(db, job, code):
 
 
 def validate_report(req):
-    fields(req, "host platform resources capabilities channel", "operation_id error results health")
+    fields(req, "host platform resources capabilities channel", "operation_id error results health machine")
+    machine = req.get("machine", "")
+    require(isinstance(machine, str) and (not machine or re.fullmatch("[0-9a-f]{64}", machine)))
     r = req["resources"]
     fields(r, "cpu memory_mb disk_free_mb")
     require(all(type(n) is int and 0 <= n < 2**60 for n in r.values()))
     require(req["platform"] in ("windows", "linux", "darwin") and type(req["capabilities"]) is list
             and len(req["capabilities"]) <= 32 and all(label(x) for x in req["capabilities"]))
-    return dict(platform=req["platform"], resources=r, capabilities=req["capabilities"], last_seen=now())
+    return dict(platform=req["platform"], resources=r, capabilities=req["capabilities"], last_seen=now(),
+                machine=machine)
 
 
 def finish(db, cfg, headers, req):

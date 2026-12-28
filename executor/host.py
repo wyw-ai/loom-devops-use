@@ -1,5 +1,6 @@
 """Standalone outbound Executor. Installer delivered as a single Python program."""
 import hashlib
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -13,6 +14,7 @@ import sys
 import threading
 import time
 from urllib import request, error
+from uuid import UUID
 
 
 class NoRedirect(request.HTTPRedirectHandler):
@@ -38,6 +40,32 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+def _boot_uuid():
+    if sys.platform == "linux":
+        return UUID(Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip())
+    if sys.platform == "win32":
+        import ctypes
+        # SYSTEM_BOOT_ENVIRONMENT_INFORMATION begins with the boot session GUID.
+        info = ctypes.create_string_buffer(64)
+        if ctypes.windll.ntdll.NtQuerySystemInformation(90, info, len(info), None) == 0:
+            return UUID(bytes_le=info.raw[:16])
+    if sys.platform == "darwin":
+        return UUID(subprocess.check_output(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"],
+                                            stderr=subprocess.DEVNULL, timeout=1).decode("ascii").strip())
+
+
+@lru_cache(maxsize=1)
+def machine_key():
+    """A display hint shared by executors on one kernel, never an access credential."""
+    try:
+        boot = _boot_uuid()
+        if boot and boot.int:
+            return hashlib.sha256(b"loom-devops:boot:v1\0" + boot.bytes).hexdigest()
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
 def report(home, state):
     memory = 0
     if hasattr(os, "sysconf") and "SC_PHYS_PAGES" in os.sysconf_names:
@@ -49,6 +77,7 @@ def report(home, state):
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(buf):
             memory = int.from_bytes(buf[8:16], "little") // 1048576
     return dict(host=state["host"], channel=state["channel"], capabilities=state["capabilities"],
+                machine=machine_key(),
                 platform="windows" if os.name=="nt" else sys.platform, resources=dict(cpu=os.cpu_count() or 1, memory_mb=memory,
                                                        disk_free_mb=shutil.disk_usage(home).free//1048576))
 

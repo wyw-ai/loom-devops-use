@@ -74,7 +74,7 @@
       }
     },
     "options": {
-      "description": "新服务器接入用 intent=host_join 和 environment；先 inspect(view=hosts)。机器就绪后指定应用扩容用 host_scale，加 node=主机标识、deployment=部署标识。应用商店安装工具包、应用或套件用 intent=install，item 填 inspect(view=store) 的 key，environment 选环境，node 选机器。订阅软件源用 store_add，管理用 store_sync/store_enable/store_disable/store_remove 和 source_id。构建安装包或下载文件用 intent=package。名称不确定时用 query 搜索，application 只填目录中的准确标识。文件默认私有。用户要求发布下载时用 share_artifact，撤销用 unshare_artifact，传本次 release_id。编写部署清单或查询依赖约定用 docs(doc='guide')。已有环境自定义组合可 inspect(view=assembly)。接管已有 DevOps 或初始化新系统用 area=system。发布 OIApp 或 Bundle 到 Registry 用 intent=distribute 和 application 包名，自动重组受影响的 Bundle，不安装设备。应用、发布、域名、公网节点和线路变更先用此工具。按应用或来源、服务名、域名搜候选。新 GitHub 仓库先用 inspect(query=仓库地址) 查重。仅登记选 github_register，同时首发选 connect。仓库地址传给 preview，省略 options 的 query。环境指站点内的环境，不是 Host。新部署选 launch，复用成品选 reuse，结果含各版本的使用方 used_by，无需逐个查详情。唯一匹配时以返回的 ref 调 preview，多解先确认。仅登记来源没有匹配项时停止，告知需要管理员批准。不要猜位置或 ID。",
+      "description": "先 inspect(view=hosts)。接入用 intent=host_join，可带 environment。已有设备从 devices 选 can_adopt=true，预览传 changes.source=ois 与 changes.oi_host=设备 host。机器就绪后指定应用扩容用 host_scale，加 node=主机标识、deployment=部署标识。应用商店安装工具包、应用或套件用 intent=install，item 填 inspect(view=store) 的 key，environment 选环境，node 选机器。订阅软件源用 store_add，管理用 store_sync/store_enable/store_disable/store_remove 和 source_id。构建安装包或下载文件用 intent=package。名称不确定时用 query 搜索，application 只填目录中的准确标识。文件默认私有。用户要求发布下载时用 share_artifact，撤销用 unshare_artifact，传本次 release_id。编写部署清单或查询依赖约定用 docs(doc='guide')。已有环境自定义组合可 inspect(view=assembly)。接管已有 DevOps 或初始化新系统用 area=system。发布 OIApp 或 Bundle 到 Registry 用 intent=distribute 和 application 包名，自动重组受影响的 Bundle，不安装设备。应用、发布、域名、公网节点和线路变更先用此工具。按应用或来源、服务名、域名搜候选。新 GitHub 仓库先用 inspect(query=仓库地址) 查重。仅登记选 github_register，同时首发选 connect。仓库地址传给 preview，省略 options 的 query。环境指站点内的环境，不是 Host。新部署选 launch，复用成品选 reuse，结果含各版本的使用方 used_by，无需逐个查详情。唯一匹配时以返回的 ref 调 preview，多解先确认。仅登记来源没有匹配项时停止，告知需要管理员批准。不要猜位置或 ID。",
       "input_schema": {
         "type": "object",
         "required": [],
@@ -326,7 +326,7 @@
       }
     },
     "apply": {
-      "description": "主机接入若有 command，原样交给用户在新机执行，然后结束本轮。带 follow_up 的操作会自动唤醒原会话，勿等待或反复轮询。执行已获准的部署或变更。确认用户要求执行且预览已批准，同时传原 plan_ref 和 confirm=true，只提交一次。其余操作排队或执行中按原操作号调用 get_operation 等待至终态。等待期间不重复提交，不要求用户追问。",
+      "description": "主机接入若有 command，按 hint 原样交给用户在目标设备执行，然后结束本轮。带 follow_up 的操作会自动唤醒原会话，勿等待或反复轮询。执行已获准的部署或变更。确认用户要求执行且预览已批准，同时传原 plan_ref 和 confirm=true，只提交一次。其余操作排队或执行中按原操作号调用 get_operation 等待至终态。等待期间不重复提交，不要求用户追问。",
       "input_schema": {
         "type": "object",
         "required": [
@@ -365,7 +365,7 @@
       }
     },
     "inspect": {
-      "description": "接入服务器、查主机、执行器、可扩容部署和任务进度用 view=hosts。找应用商店、软件源、机器工具包、全家桶或套件用 view=store，可传 query，选择后 options(intent=install,item=key,environment=环境)。每页至多 50 条。用 view=builds 查构建节点、目标、任务、日志与私有文件，view=downloads 查公开下载链接，均可按 application 筛选。查看或更新 DevOps 自身用 view=manager，按 self_deployment 查版本和副本。日常构建、更新不依赖宿主接入。仅首次接管或初始化宿主查 view=system。view=inventory 仅查宿主的未接管对象和来源。已配置环境组合可传 view=assembly，可选 environment。依次对 ready 项 preview(ref)、apply、get_operation，操作成功后重新查询。应用查重传 query=GitHub 仓库完整网址或应用名，省略 view。分发仓库和软件包用 view=distribution，可加 application 查已上架版本、候选及关联 Bundle。查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索。查单项时仅传 application、environment 或 deployment 之一，省略 view。更新前用 deployment 和 updates=true 核对真实来源与当前、候选版本。仅 available 通过 options(intent=update,deployment) 取新引用并用 candidate 作为 revision 预览。unavailable 或 diverged 时先核实。用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。",
+      "description": "查主机用 view=hosts，items 按同机执行器归并，instances 含已有部署。managed=false 只读，devices 是 OIS 候选，未接管不调度。找应用商店、软件源、机器工具包、全家桶或套件用 view=store，可传 query，选择后 options(intent=install,item=key,environment=环境)。每页至多 50 条。用 view=builds 查构建节点、目标、任务、日志与私有文件，view=downloads 查公开下载链接，均可按 application 筛选。查看或更新 DevOps 自身用 view=manager，按 self_deployment 查版本和副本。日常构建、更新不依赖宿主接入。仅首次接管或初始化宿主查 view=system。view=inventory 仅查宿主的未接管对象和来源。已配置环境组合可传 view=assembly，可选 environment。依次对 ready 项 preview(ref)、apply、get_operation，操作成功后重新查询。应用查重传 query=GitHub 仓库完整网址或应用名，省略 view。分发仓库和软件包用 view=distribution，可加 application 查已上架版本、候选及关联 Bundle。查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索。查单项时仅传 application、environment 或 deployment 之一，省略 view。更新前用 deployment 和 updates=true 核对真实来源与当前、候选版本。仅 available 通过 options(intent=update,deployment) 取新引用并用 candidate 作为 revision 预览。unavailable 或 diverged 时先核实。用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。",
       "input_schema": {
         "type": "object",
         "required": [],

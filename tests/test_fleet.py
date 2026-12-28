@@ -101,7 +101,7 @@ class Fleet(TestCase):
         self.assertEqual(self.send("finish", operation_id=self.op, **self.report)["status"], "succeeded")
         self.assertEqual(self.inspect()["devices"], [])
         self.assertNotIn("credential", json.dumps(self.inspect()))
-        self.assertEqual(len(self.inspect()["items"]), 1)
+        self.assertEqual([h["host"] for h in self.inspect()["items"] if h["managed"]], [self.host])
         self.assertEqual(self.call("get_operation", operation_id=self.op)["host"], self.host)
 
     def scale(self, n):
@@ -167,7 +167,7 @@ class Fleet(TestCase):
         self.assertEqual(request("/host-join/sync", report)["status"], "idle")
 
     def test_join_replay_and_membership(self):
-        self.assertEqual(self.inspect()["items"], [])
+        self.assertEqual([h["host"] for h in self.inspect()["items"]], ["runtime-local"])
         self.join()
         self.apply(self.preview("environment", environment="empty"))
         self.assertIn("empty", self.inspect()["environments"])
@@ -180,7 +180,7 @@ class Fleet(TestCase):
             self.apply(plan)
         self.apply(self.preview("resume", node=self.host))
         self.apply(self.preview("remove", node=self.host))
-        self.assertEqual(self.inspect()["items"], [])
+        self.assertEqual([h["host"] for h in self.inspect()["items"]], ["runtime-local"])
         self.assertTrue(self.inspect()["devices"])
         with self.assertRaises(Refusal):
             self.send("sync", **self.report)
@@ -189,6 +189,84 @@ class Fleet(TestCase):
         self.join(existing=True)
         self.assertTrue(any(c.kwargs.get("verify") for c in self.oi.call_args_list))
         self.assertEqual(self.preview("join", dict(source="ois", oi_host="equipment"))["code"], "host_duplicate")
+
+
+    def test_ois_listing_without_installer_and_control_plane_outage(self):
+        self.site["host_management"].pop("oic")
+        self.save()
+        local = self.call("inspect", view="hosts", include_devices=False)
+        self.assertEqual(local["discovery"], "skipped")
+        self.oi.assert_not_called()
+        view = self.inspect()
+        self.assertFalse(view["enabled"])
+        self.assertEqual(view["discovery"], "ok")
+        self.assertFalse(view["devices"][0]["can_adopt"])
+        self.assertEqual(view["summary"]["deployments"], 1)
+        self.oi.side_effect = Refusal("ois_unavailable")
+        failed = self.inspect()
+        self.assertEqual(failed["discovery"], "unavailable")
+        self.assertTrue(failed["devices_hint"])
+        self.assertEqual(failed["summary"], view["summary"])
+        self.assertEqual(failed["items"][0]["instances"], local["items"][0]["instances"])
+        self.oi.side_effect = lambda *a: dict(hosts=[dict(host_id=["bad"])])
+        self.assertEqual(self.inspect()["discovery"], "unavailable")
+        self.cfg.pop("issuer_env")
+        self.save()
+        self.assertEqual(self.inspect()["discovery"], "unconfigured")
+
+    def test_ois_uses_unique_online_channel_not_display_name(self):
+        def device(host, channel, online=True):
+            return dict(host_id=host, channel_id=channel, name="same", online=online)
+
+        records = [device("one", "c1"), device("two", "c2", False), device("one", "c3"),
+                   device("three", "c4"), device("three", "c5", False)]
+        def list_devices(*args):
+            self.assertFalse(self.db.in_transaction)
+            return dict(hosts=records)
+        self.oi.side_effect = list_devices
+        self.cfg["executor_hosts"] = dict(local=dict(name="Desktop", oi_hosts=["three"]))
+        self.save()
+        view = self.inspect()
+        self.assertEqual(len(view["items"]), 1)
+        devices = {d["host"]: d for d in view["devices"]}
+        self.assertEqual(len(devices), 3)
+        self.assertTrue(devices["three"]["can_adopt"])
+        self.assertEqual(devices["three"]["runtime_host"], "Desktop")
+        self.assertEqual(view["items"][0]["oi_devices"], ["three"])
+        self.cfg["executor_hosts"]["local"]["instance_id"] = "other-oi"
+        self.save()
+        self.assertFalse(any(d.get("runtime_host") for d in self.inspect()["devices"]))
+        self.cfg["executor_hosts"]["local"]["instance_id"] = "oi"
+        self.save()
+        self.assertNotIn("runtime_host", devices["one"])
+        for oid in ("one", "two", "absent"):
+            self.assertEqual(self.preview("join", dict(source="ois", oi_host=oid))["state"], "blocked")
+        self.assertFalse(self.db.all("fleet_job"))
+        plan = self.preview("join", dict(source="ois", oi_host="three"))
+        self.assertEqual(plan["state"], "ready")
+        self.apply(plan)
+        self.assertFalse(any(d["can_adopt"] for d in self.inspect()["devices"]))
+        self.assertFalse(fleet.active(self.db))
+
+    def test_explicit_ois_proof_merges_display_without_reassigning(self):
+        conf = self.site["environments"]["test"]["slots"]["app"]
+        conf.update(consumer=dict(url=self.cfg["ois_url"], channel="channel"))
+        conf["units"]["web"].update(provider="oic", local=dict(host="equipment", channel="channel"))
+        self.save()
+        self.assertEqual(self.inspect()["devices"][0]["runtime_host_id"], "runtime-local")
+        self.join(existing=True)
+        view = self.inspect()
+        row, = view["items"]
+        self.assertTrue(row["managed"] and row["runtime"])
+        self.assertEqual(row["host"], self.host)
+        self.assertEqual(view["summary"], dict(hosts=1, managed=1, deployments=1, instances=1))
+        self.assertEqual(self.db.get("deployment", "my-app"), self.dep)
+        self.assertEqual(self.db.all("fleet_instance"), {})
+        self.apply(self.preview("remove", node=self.host))
+        view = self.inspect()
+        self.assertEqual(view["items"][0]["host"], "runtime-local")
+        self.assertEqual(view["summary"]["instances"], 1)
+        self.assertEqual(view["devices"][0]["host"], "equipment")
 
     def test_wrong_proof(self):
         self.claim(existing=True)
@@ -213,7 +291,7 @@ class Fleet(TestCase):
         self.claim()
         self.report["capabilities"] = []
         self.assertEqual(self.send("finish", operation_id=self.op, **self.report)["code"], "capabilities_missing")
-        self.assertEqual(self.inspect()["items"], [])
+        self.assertEqual([h["host"] for h in self.inspect()["items"]], ["runtime-local"])
         self.join()
         self.assertEqual(self.scale(4)["code"], "host_capacity")
         info = self.db.get("fleet_host", self.host)

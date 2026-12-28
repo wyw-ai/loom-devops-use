@@ -16,7 +16,7 @@ const data={enabled:true,items:[host],environments:['prod'],devices:[{name:'工�
   jobs:[],deployments:[deployment]};
 const errors=[],changes=[],applied=[],polls=[];
 const command='example-worker '+('x'.repeat(180));
-let target,plan,blocked=false;
+let target,plan,blocked=false,waitForDevices;
 async function mock(route){
   const req=route.request();
   if(req.url()===origin+'/'&&req.method()==='GET')
@@ -32,8 +32,11 @@ async function mock(route){
     {replica:'first',host:'server',unit:'web',status:'running',actions:[]},
     {replica:'second',host:'server',unit:'web',status:'running',actions:[]}],
     remote_instances:host.instances.map(i=>({...i,host:host.host,actions:[]}))});
-  if(action==='interaction.inspect'&&input.view==='hosts')
-    return reply({...data,items:[{...host,in_use:host.instances.length>0}],devices:input.include_devices?data.devices:[]});
+  if(action==='interaction.inspect'&&input.view==='hosts'){
+    if(input.include_devices)await waitForDevices;
+    return reply({...data,items:data.items.map(h=>({...h,in_use:h.instances.length>0})),
+      devices:input.include_devices?data.devices:[],devices_hint:input.include_devices?data.devices_hint:''});
+  }
   if(action==='interaction.options'){
     target=input;
     return reply({items:[{...input,ref:'offer-'+changes.length}]});
@@ -205,6 +208,104 @@ async function mock(route){
     await preview();await confirm('缩容');await click('重新检查');await click('完成');
     await btn('扩容到此主机').waitFor();
     assert.equal(applied.at(-1).changes.replicas,2);
+
+    // An upgraded site may have local workloads but no fleet memberships.
+    const native={host:'runtime-1',name:'已有机器',source:'runtime',runtime:true,managed:false,
+      environments:['prod','qa'],executors:['a','b'],status:'unknown',online:false,
+      instances:['a','b'].map(replica=>({...deployment,replica,runtime:true,status:'running'}))};
+    data.items=[native];
+    data.summary={hosts:1,managed:0,deployments:1,instances:2};
+    data.unresolved=[{...deployment,deployment:'dep-other',reason:'未能确认执行器'}];
+    data.devices=[{name:'开发机',host:'work-1',online:true,can_adopt:true,runtime_host:native.name,runtime_host_id:native.host},
+      {name:'开发机',host:'work-2',online:false,can_adopt:false},
+      {name:'开发机',host:'work-3',online:true,can_adopt:false,hint:'已在接管中'},
+      {name:'运行服务',host:'work-4',online:false,can_adopt:false,runtime_host:native.name,runtime_host_id:native.host}];
+    let releaseDevices;
+    waitForDevices=new Promise(resolve=>{releaseDevices=resolve});
+    await page.setViewportSize({width:1366,height:850});
+    await menu.locator('[data-page=host]').click();
+    const devices=list.locator('.host-discovery');
+    await list.locator('.host-name').waitFor();
+    await devices.getByText('正在查询 OIS…').waitFor();
+    assert.match(await el('#subtitle').innerText(),/已关联 1 个部署/);
+    releaseDevices();
+    await devices.getByText('已在接管中').waitFor();
+    assert.equal(await el('#count').innerText(),'1');
+    assert.match(await list.innerText(),/a、b/);
+    assert.match(await list.innerText(),/1 \/ 2/);
+    await list.getByText('有 1 个部署的位置待核实').click();
+    await list.getByText('未能确认执行器').waitFor();
+    await list.getByText('有 1 个部署的位置待核实').click();
+    const adopt=id=>btn('接管',devices.locator('tr').filter({hasText:id}));
+    assert.ok(await adopt('work-2').isDisabled());
+    assert.ok(await adopt('work-3').isDisabled());
+    // Same names alone never merge. Only two verified identities share a row.
+    assert.equal(await devices.locator('tbody tr:visible').count(),3);
+    const shared=devices.locator('tr').filter({hasText:'2 个设备身份'});
+    assert.match(await shared.innerText(),/1 个在线/);
+    assert.match(await shared.innerText(),/已有机器/);
+    assert.ok(await devices.getByText('work-1').isHidden());
+    assert.ok(await devices.getByText('work-4').isHidden());
+    await fits();await snapshot('discovery');
+    await page.setViewportSize({width:390,height:844});
+    await fits();await snapshot('discovery-mobile');
+    await btn('展开',shared).click();
+    assert.ok(await adopt('work-4').isDisabled());
+    await fits();
+    await adopt('work-1').click();
+    assert.equal(await dialog.getByLabel('OIS 主机').inputValue(),'work-1');
+    assert.ok(await dialog.getByLabel('OIS 主机').isDisabled());
+    await fits();await preview();
+    await btn('确认接管设备',dialog).waitFor();
+    assert.deepEqual(changes.at(-1),{intent:'host_join',changes:{name:'开发机',source:'ois',oi_host:'work-1',capabilities:['docker']}});
+    await close();
+    await btn('收起',shared).click();
+    assert.equal(await devices.locator('tbody tr:visible').count(),3);
+    await el('#create').click();
+    await dialog.getByLabel('接入方式').selectOption('ois');
+    await dialog.getByLabel('OIS 主机').selectOption('work-1');
+    assert.equal(await dialog.getByLabel('OIS 主机').locator('option').count(),2);
+    await close();
+    await btn(native.name,devices).click();
+    await details.getByText('待核实').waitFor();
+    await fits();
+    assert.equal(await list.getByText('运行中',{exact:true}).count(),2);
+    for(const title of ['关联环境','进入维护','解除关联','调整副本数','移除主机'])assert.equal(await btn(title).count(),0);
+
+    // Only the explicitly linked remote replicas can be scaled or detached.
+    data.items=[{...host,runtime:true,runtime_online:false,managed:true,managed_environments:['prod'],instances:native.instances}];
+    data.devices=[];data.devices_hint='OIS 当前无法连接。';
+    await btn('返回主机列表').click();
+    await devices.getByText(data.devices_hint).waitFor();
+    await list.locator('.host-name').click();
+    await details.getByText('站点执行器离线').waitFor();
+    await details.getByText('接管执行器在线').waitFor();
+    await btn('扩容到此主机').click();
+    assert.equal(await dialog.getByLabel('目标总副本数').getAttribute('min'),'2');
+    assert.equal(await btn('移除本机的全部副本',dialog).count(),0);
+    await close();
+    assert.equal(await btn('解除关联',details).count(),1);
+
+    // Two registrations can share a machine but never a mutation target.
+    data.items=[{...native,registrations:[host,{...host,host:'host-2',name:'第二条',executor:'worker-2',oi_host:'oi-3'}]}];
+    await btn('返回主机列表').click();
+    await list.locator('.host-name').click();
+    await details.getByText('第二条').waitFor();
+    assert.equal(await btn('进入维护').count(),0);
+    await fits();await snapshot('merged-mobile');
+    await details.getByText('第二条').click();
+    await btn('进入维护').click();
+    await preview();await btn('确认进入维护',dialog).waitFor();
+    assert.equal(changes.at(-1).node,'host-2');
+    await close();
+    await btn('返回主机详情').click();
+    await details.getByText('第二条').waitFor();
+    data.enabled=false;data.hint='未配置接管';data.devices_hint='';
+    data.devices=[{name:'新设备',host:'new-1',online:true,can_adopt:false,hint:'尚未配置接入入口'}];
+    await btn('返回主机列表').click();
+    await devices.getByText('尚未配置接入入口').waitFor();
+    assert.ok(await adopt('new-1').isDisabled());
+    assert.ok(await el('#create').isHidden());
     assert.deepEqual(errors,[]);
   }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

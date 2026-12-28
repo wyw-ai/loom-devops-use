@@ -75,7 +75,7 @@ TOOLS = {
         offset={"type": "integer", "minimum": 0, "description": "仅连续阅读，起始字符位置，从 0 计"},
         length={"type": "integer", "minimum": 1, "maximum": 4000, "description": "仅连续阅读，本次最多字数，按 next_offset 或 cursor 续读"}),
     "options": action(
-        "新服务器接入用 intent=host_join 和 environment；先 inspect(view=hosts)。机器就绪后指定应用扩容用 host_scale，加 node=主机标识、deployment=部署标识。"
+        "先 inspect(view=hosts)。接入用 intent=host_join，可带 environment。已有设备从 devices 选 can_adopt=true，预览传 changes.source=ois 与 changes.oi_host=设备 host。机器就绪后指定应用扩容用 host_scale，加 node=主机标识、deployment=部署标识。"
         "应用商店安装工具包、应用或套件用 intent=install，item 填 inspect(view=store) 的 key，"
         "environment 选环境，node 选机器。订阅软件源用 store_add，管理用 store_sync/store_enable/store_disable/store_remove 和 source_id。"
         "构建安装包或下载文件用 intent=package。名称不确定时用 query 搜索，application 只填目录中的准确标识。"
@@ -116,7 +116,7 @@ TOOLS = {
         data=string("数据键"), backup_id=string(), destination=string("", "new", "replace"),
         changes=dict(type="object", description="host_join 可传 name、capabilities 数组（默认 docker）、source（script/ois/offline）、oi_host；host_scale 用 changes.replicas 指定总数。商店软件源添加传 url，可选 revision 为分支或完整提交。安装默认复用，明确要求升级或修复时传 mode=update 或 repair。仅套件且明确同意跳过缺项才传 allow_partial=true。仅候选注明 parameter=changes 或维护策略时填写。github_register 只需填 repository，GitHub 应用的 app_edit 沿用已登记的仓库地址。按候选选填 branch、build_provider、workflow、artifact。gateway_attach 传 resources 数组，空数组只关联。gateway_adopt 和 gateway_release 只选候选列出的资源键，gateway_detach 传空对象。edge_add 关联环境、line_bind 建立或切换线路时，transport 按候选选择，省略则沿用已有方式或站点默认。")),
     "apply": action(
-        "主机接入若有 command，原样交给用户在新机执行，然后结束本轮。带 follow_up 的操作会自动唤醒原会话，勿等待或反复轮询。"
+        "主机接入若有 command，按 hint 原样交给用户在目标设备执行，然后结束本轮。带 follow_up 的操作会自动唤醒原会话，勿等待或反复轮询。"
         "执行已获准的部署或变更。确认用户要求执行且预览已批准，同时传原 plan_ref 和 confirm=true，只提交一次。"
         "其余操作排队或执行中按原操作号调用 get_operation 等待至终态。等待期间不重复提交，不要求用户追问。",
         "plan_ref confirm", plan_ref=string(), confirm=dict(type="boolean", const=True)),
@@ -125,7 +125,7 @@ TOOLS = {
         "每轮只调用一次，不写轮询循环、不重提。失败看 code。构建成功看制品，用户要求公开才继续分享本次文件；"
         "部署成功还需确认 deployed 不为 false 和运行状态。", **REF),
     "inspect": action(
-        "接入服务器、查主机、执行器、可扩容部署和任务进度用 view=hosts。"
+        "查主机用 view=hosts，items 按同机执行器归并，instances 含已有部署。managed=false 只读，devices 是 OIS 候选，未接管不调度。"
         "找应用商店、软件源、机器工具包、全家桶或套件用 view=store，可传 query，选择后 options(intent=install,item=key,environment=环境)。每页至多 50 条。"
         "用 view=builds 查构建节点、目标、任务、日志与私有文件，view=downloads 查公开下载链接，均可按 application 筛选。"
         "查看或更新 DevOps 自身用 view=manager，按 self_deployment 查版本和副本。日常构建、更新不依赖宿主接入。"
