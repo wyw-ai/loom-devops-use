@@ -86,6 +86,13 @@ class ServerBuild(unittest.TestCase):
                         self.assertIn(b"limit_except POST", conf)
                         self.assertIn(b"downloads/[^/]+|artifacts", conf)
                         self.assertIn(b"proxy_buffering off", conf)
+                        join = conf.split(b"location ^~ /host-join/ {", 1)[1].split(b"\n    }", 1)[0]
+                        for directive in (b"access_log off;", b"error_log /dev/null;", b"proxy_cache off;",
+                                          b"proxy_buffering off;", b"proxy_request_buffering off;",
+                                          b"proxy_next_upstream off;", b"add_header Cache-Control no-store always;",
+                                          b"if ($loom_host_join_allowed = 0) { return 404; }",
+                                          b"proxy_pass http://unix:/run/loom/manager.sock:;"):
+                            self.assertIn(directive, join)
                     else:
                         self.assertIn(b"location = /health", archive.read("site/default.conf"))
                         self.assertIn(b'<!--#echo var="hostname" -->', archive.read("site/index.html"))
