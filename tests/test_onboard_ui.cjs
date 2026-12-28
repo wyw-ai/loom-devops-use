@@ -57,6 +57,7 @@ async function mockSite(page,scenario) {
       if (published || registered) items.push({kind: 'project', project: repo.project});
       if (published) items.push(deployed);
       const choices = {sources: [], slots: []};
+      if (user === 'manager') choices.hosts = true;
       if (user !== 'legacy') choices.onboarding = {
         environments: [...environments.values()], projects: published || registered ? [{...repo,...settings,host:base.host}] : [],
         can_manage: user === 'manager',
@@ -67,6 +68,7 @@ async function mockSite(page,scenario) {
       return reply({items:[{ref:'register-github'}]});
     if (action === 'interaction.options' && input.intent === 'app_edit')
       return reply({items:[{ref:'edit-github',application:repo.project,repository:repo.repository,...settings}]});
+    if (action === 'interaction.inspect' && input.view === 'hosts') return reply({items: []});
     if (action === 'interaction.inspect' && input.view === 'assembly')
       return reply({suites:[{environment:'west',title:'图像处理',ready:1,running:1,items:[
         {application:'store',state:'running'},{application:'images',state:'ready',assembly:[{share:'media.assets/originals'}]},
@@ -350,6 +352,7 @@ async function run(page, scenario) {
     await el('back').click();
 
     await el('create').click();
+    await el('picker').getByRole('button',{name:'按 GitHub 部署配额创建'}).click();
     const purpose = '展示 <em>QA</em> & 测试';
     const child = {environment: 'staging', base: base.environment, purpose, capacity: 3, paused: false};
     await field('environment').fill(child.environment);
@@ -484,7 +487,7 @@ async function offers(page) {
   await el('list').locator('.app-name').filter({hasText:'atlas'}).waitFor();
   assert.equal(await el('appCount').innerText(),'2');
   assert.equal(await el('envCount').innerText(),'2');
-  assert.deepEqual(await el('menu').locator('[data-page]').evaluateAll(rows=>rows.map(r=>r.dataset.page)),['store','project','environment','distribution','downloads','zone','edge']);
+  assert.deepEqual(await el('menu').locator('[data-page]').evaluateAll(rows=>rows.map(r=>r.dataset.page)),['store','project','environment','host','distribution','downloads','zone','edge']);
   assert.equal(await el('envSelect').count(),0);
   assert.doesNotMatch(await el('menu').innerText(),/atlas/);
   await el('list').locator('.app-name').filter({hasText:'atlas'}).click();

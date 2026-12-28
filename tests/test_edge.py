@@ -206,6 +206,20 @@ class TestEdge(unittest.TestCase):
         self.assertEqual([row[1]["Authorization"] for row in self.a.seen + self.b.seen],
                          ["Bearer test", "Bearer test"])
 
+    def test_join_paths_are_narrow_and_callbacks_never_replay(self):
+        for path in ("/host-join/claim", "/host-join/op/../file", "/host-join/op/t?x",
+                     "/host-join/op/%2F", "/host-join//ticket"):
+            self.assertEqual(self.fetch(path=path)[0], 404)
+        for path in ("/host-join/op/ticket", "/host-join/sync?x", "/host-join/unknown"):
+            with closing(HTTPConnection(*self.pool.server_address, timeout=4)) as client:
+                client.request("POST", path, "{}")
+                self.assertEqual(client.getresponse().status, 404)
+        self.a.outcome = "drop"
+        with closing(HTTPConnection(*self.pool.server_address, timeout=4)) as client:
+            client.request("POST", "/host-join/claim", '{"action":"status"}')
+            self.assertEqual(client.getresponse().status, 502)
+        self.assertEqual((len(self.a.seen), len(self.b.seen)), (1, 0))
+
     def test_rotation_stop_and_recovery(self):
         self.assertEqual([self.fetch(path="/health")[1]["X-DevOps-Upstream"] for _ in range(2)],
                          [self.name(self.a), self.name(self.b)])

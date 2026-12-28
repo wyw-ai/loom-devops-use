@@ -17,6 +17,7 @@ const paths = {
   clock:'M3 11a9 9 0 1 1 2 7M3 5v6h5m4-4v6l3 2',
   folder:'M2 7q0-3 3-3h5l2 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2zM2 10h20',
   server:'M3 3h18v7H3zM3 14h18v7H3zM7 6.5h.1M7 17.5h.1',
+  computer:'M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM12 17v4m-4 0h8',
   logout:'M10 4H5Q3 4 3 6v12q0 2 2 2h5M9 12h12m-5-5 5 5-5 5',
   settings:'M10 2h4l.6 2.5 2.4 1.4 2.5-.7 2 3.5-1.8 1.9v2.8l1.8 1.9-2 3.5-2.5-.7-2.4 1.4L14 22h-4l-.6-2.5L7 18.1l-2.5.7-2-3.5 1.8-1.9v-2.8L2.5 8.7l2-3.5 2.5.7 2.4-1.4zM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
   panel:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2zm4 0v16',
@@ -640,9 +641,11 @@ async function refresh(){
 }
 $('reload').onclick=safe(refresh);
 function empty(text){$('list').replaceChildren(node('div','empty',svg('box'),text))}
-function warn(r){return r.health&&r.health!=='healthy'||['pending','unknown'].includes(r.ingress_status)||r.state==='failed'}
+function warn(r){return r.health&&r.health!=='healthy'||r.running_remote_replicas<r.remote_replicas||
+  ['pending','unknown'].includes(r.ingress_status)||r.state==='failed'}
 function pill(r){
   if(r.state==='running'&&r.health==='unhealthy')return badge('健康异常','bad');
+  if(r.running_remote_replicas<r.remote_replicas)return badge('远程副本异常','warn');
   const label=states[r.state]||r.state||'未观测';
   return badge(label,r.state==='running'?'ok':r.state==='failed'?'bad':'');
 }
@@ -1018,9 +1021,11 @@ function summary(d){
     }
     const buttons=node('div','line service-tools');
     if(d.state!=='removed'){
-      const blocked=reviewRequired(d.consistency);
-      const unsafe=reviewRequired(d.consistency,false);
+      const blocked=deploymentLocked(d);
+      const unsafe=deploymentLocked(d,false);
       if(!unsafe&&!d.self_managed&&(!choices.intents||choices.intents.length))buttons.append(button('启停与副本',()=>changeOptions('runtime',target)));
+      if(d.remote_replicas&&!reviewRequired(d.consistency,false)&&(!choices.intents||choices.intents.includes('restart')))
+        buttons.append(button('重启原部署',()=>runtimeAction('restart',d)));
       if(!blocked)buttons.append(button('复用已有版本',()=>changeOptions('reuse',target)));
       if(!unsafe)buttons.append(button('回滚版本',()=>changeOptions('rollback',target)));
       buttons.append(button('管理域名',()=>select('networkTab')));
@@ -1032,6 +1037,7 @@ function summary(d){
     root.append(node('div','line',pill(d),badge(routesFor(d).length?ingressLabel(d):'未绑定域名',d.ingress_status==='verified'?'ok':'')),
       node('p','lead','应用 '+d.project+' 部署在 '+d.environment+'，登记版本为 '+(d.version||'未知')+'。'+
         (d.services?.length?'更新和回滚以整个部署为单位。':'')),buttons);
+    if(d.remote_replicas)root.append(node('p','guidance','更新或回滚前，请在「主机」中将此部署的远程副本缩至零。重启只作用于原部署。'));
     if(d.consistency){
       const review=reviewPanel(d.consistency);
       if(d.consistency.source_binding?.state!=='bound'&&projectRows().some(r=>r.project===d.project)){
@@ -1085,7 +1091,9 @@ function summary(d){
     if(d.consumers?.length)root.append(valueBox('使用此部署的应用',node('div','allocations',
       ...d.consumers.map(id=>node('div','allocation',deploymentRef(id))))));
     if(d.unit_replicas)root.append(valueBox('各单元登记副本数',pairs(d.unit_replicas)));
-    root.append(valueBox('运行情况',pairs({'单元数':unitCount(d),[unitCount(d)>1?'每单元运行副本':'运行副本']:d.running_replicas??'未报告','副本设置':d.replicas,'转发目标':members.join('、'),
+    root.append(valueBox('运行情况',pairs({'单元数':unitCount(d),[unitCount(d)>1?'每单元运行副本':'运行副本']:d.running_replicas??'未报告',
+      [d.remote_replicas?'总副本数':'副本设置']:d.replicas,'原部署副本':d.base_replicas,
+      '远程副本':d.remote_replicas?d.running_remote_replicas+' / '+d.remote_replicas+' 就绪':null,'转发目标':members.join('、'),
       '上次检查':({healthy:'健康',unhealthy:'异常',unknown:'未知'})[d.health]||d.health,
       '记录时间':dates,'公网检查':d.ingress_observed_at&&formatTime(d.ingress_observed_at)})));
     const refs=node('details','extra',node('summary','','技术标识'));
@@ -1214,7 +1222,7 @@ async function select(action='status',more=false){
   result(data);
   if(request==='status'){
     detail=data;
-    $('change').disabled=data.state==='removed'||reviewRequired(data.consistency);
+    $('change').disabled=data.state==='removed'||deploymentLocked(data);
     if(target.deployment){
       cache.set(target.deployment,data);
       $('health').disabled=data.state!=='running'||!can('healthcheck');
@@ -1686,7 +1694,7 @@ function newService(project){
   changeOptions('launch',{...(inEnvironment()?{environment:env}:{}),...(project?{application:project}:{})});
 }
 function publishVersion(){
-  if(target.deployment&&reviewRequired(detail.consistency))return;
+  if(target.deployment&&deploymentLocked(detail))return;
   const project=githubProject(resource.project);
   if(project)githubEditor(project,target.deployment?resource:null);
   else if(target.deployment)changeOptions('update',target);
@@ -1836,9 +1844,9 @@ function githubEditor(project,service){
 }
 function environmentEditor(pool){
   if(!canConfigure())return;
-  const f=intakeForm('environmentFields','configure_environment',pool?'编辑环境':'新建环境',
+  const f=intakeForm('environmentFields','configure_environment',pool?'编辑环境':'按 GitHub 部署配额创建环境',
     pool?.environment||'运行环境',pool?'容量按部署数量计算。基础环境的容量由站点配置。':
-      '在现有主机上划分独立的逻辑环境。域名范围与主机资源由基础环境提供。');
+      '从基础环境划分 GitHub 部署配额并沿用它的域名范围。其他主机可在环境详情中单独关联。');
   f.environment.value=pool?.environment||'';
   f.environment.readOnly=f.base.disabled=!!pool;
   f.environment.dataset.revision=pool?.revision??0;

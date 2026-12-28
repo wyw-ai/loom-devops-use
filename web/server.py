@@ -1,5 +1,6 @@
 """Loopback management API. OIC and operators use separate scoped site grants."""
 
+import hashlib
 import socket
 import threading
 from contextlib import closing, suppress
@@ -27,7 +28,11 @@ class Handler(BaseHTTPRequestHandler):
     def send_result(self, status, data, mime="application/json", *, cookie=None):
         body = data if isinstance(data, bytes) else compact(data).encode()
         self.send_response(status)
-        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Type", mime if mime == "application/octet-stream" else mime + "; charset=utf-8")
+        if mime == "application/octet-stream" and self.path.startswith("/host-join/"):
+            name = "oic" if self.headers.get("Authorization") else "loom-host-install.py"
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            self.send_header("X-Artifact-SHA256", hashlib.sha256(body).hexdigest())
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         if cookie:
@@ -41,6 +46,18 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_GET(self):
+        if self.path.startswith("/host-join/"):
+            from manager.host_join import package
+            if not self.server.connections.acquire(blocking=False):
+                return self.send_result(503, {})
+            try:
+                with closing(self.server.reopen()) as db:
+                    blob = package(db, self.path, self.headers)
+                return self.send_result(200, blob, "application/octet-stream")
+            except (Refusal, ValueError, KeyError, OSError, psycopg.Error):
+                return self.send_result(404, {})
+            finally:
+                self.server.connections.release()
         if self.path.startswith(("/artifacts/", "/downloads/")):
             return self.download()
         if self.path == "/edge/runtime.py":
@@ -121,19 +138,22 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/artifacts/"):
             return self.download()
         try:
-            require(self.path in ("/v1/call", "/edge/enroll", "/edge/sync"), "unknown_endpoint")
+            require(self.path in ("/v1/call", "/edge/enroll", "/edge/sync",
+                                  "/host-join/claim", "/host-join/finish", "/host-join/sync"), "unknown_endpoint")
             n = int(self.headers.get("Content-Length", "0"))
             require(
                 0 < n <= 262144
                 and self.headers.get_content_type() == "application/json"
             )
             req = loads(self.rfile.read(n))
-            if self.path.startswith("/edge/"):
+            if self.path.startswith(("/edge/", "/host-join/")):
                 if not self.server.connections.acquire(blocking=False):
                     return self.send_result(503, dict(error="manager_busy"))
                 try:
                     with closing(self.server.reopen()) as db:
-                        res = edge_control.callback(db, self.headers, self.path[6:], req)
+                        from manager import host_join
+                        controller = host_join if self.path.startswith("/host-join/") else edge_control
+                        res = controller.callback(db, self.headers, self.path.split("/")[-1], req)
                     return self.send_result(200, res)
                 finally:
                     self.server.connections.release()

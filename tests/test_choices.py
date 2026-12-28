@@ -67,7 +67,7 @@ class DeploymentChoices(unittest.TestCase):
         self.db = Mock()
         self.db.site.return_value = self.site
         self.db.atomic.side_effect = nullcontext
-        tables = {"project": self.projects, "deployment": self.deployments}
+        tables = {"project": self.projects, "deployment": self.deployments, "fleet_instance": {}}
         self.db.all.side_effect = tables.__getitem__
 
     def discover(self, **args):

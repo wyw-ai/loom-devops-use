@@ -19,6 +19,8 @@ class OnboardUI(unittest.TestCase):
             script = script.with_name("test_github_binding_ui.cjs")
         if scenario == "builds":
             script = script.with_name("test_builds_ui.cjs")
+        if scenario == "hosts":
+            script = script.with_name("test_hosts_ui.cjs")
         module = os.getenv("LOOM_PLAYWRIGHT_MODULE", "playwright")
         if not node or subprocess.run(
             [node, "-e", "require.resolve(process.argv[1])", module],
@@ -63,3 +65,6 @@ class OnboardUI(unittest.TestCase):
 
     def test_build_targets_receipts_and_downloads(self):
         self.run_browser("builds")
+
+    def test_hosts_enrollment_membership_and_placement(self):
+        self.run_browser("hosts")

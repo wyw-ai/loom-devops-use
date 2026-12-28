@@ -17,7 +17,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Callable
 
-from host.edge import file_request, stream_file
+from host.edge import POST_PATHS, file_request, stream_file
 
 
 def _digest(value):
@@ -117,7 +117,7 @@ class _Proxy(BaseHTTPRequestHandler):
                     return self.send_error(400)
                 # Consume the bounded POST before closing an unknown route so
                 # the TCP close cannot reset the client before it reads the 404.
-                if self.command == "POST" and not download and self.path not in ("/v1/call", "/edge/enroll", "/edge/sync"):
+                if self.command == "POST" and not download and self.path not in POST_PATHS:
                     return self.send_error(404)
                 # Exactly one attempt, including when a POST loses its response.
                 conn.request(self.command, self.path, body, headers)

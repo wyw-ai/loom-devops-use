@@ -41,10 +41,10 @@ function statusBadge(status){
   const labels={awaiting_install:'等待安装',syncing:'同步中',pending_line:'等待回源',pending_backend:'等待后端',
     pending_dns:'等待 DNS',dns_error:'DNS 异常',not_observed:'暂无观测',online:'在线',ready:'已就绪',connected:'已连接',verified:'已核验',healthy:'健康',
     drift:'配置已变化',active:'已启用',registered:'已登记',invited:'待安装',unbound:'待绑定',pending:'待验证',unknown:'未报告',
-    unavailable:'不可用',failed:'失败',offline:'离线',expired:'已过期',drained:'已摘流',waiting:'等待接入',
+    unavailable:'不可用',unhealthy:'健康异常',failed:'失败',offline:'离线',expired:'已过期',drained:'已摘流',waiting:'等待接入',
     bound:'已绑定',provisioning:'接入中',disabled:'停用',external:'外部维护',configured:'已配置',...states};
   const tone=['online','ready','connected','verified','healthy','running','active'].includes(status)?'ok':
-    ['disabled','offline','expired','failed'].includes(status)?'bad':'warn';
+    ['disabled','offline','expired','failed','unhealthy'].includes(status)?'bad':'warn';
   return badge(labels[status]||status||'未报告',tone);
 }
 const siteCall=(action,args)=>call('interaction.'+action,args);
@@ -395,6 +395,7 @@ function traffic(r){
   });
 }
 function memberTools(d,m){
+  if(m.remote)return node('small','','远程执行器 · 只读');
   const id={deployment:d.deployment,replica:m.replica};
   const log=()=>report('副本日志',d.environment+' / '+d.project+' / '+m.replica,async()=>{
     const data=await siteCall('diagnose',{view:'replica_logs',...id});
@@ -414,9 +415,10 @@ function memberTools(d,m){
 }
 function replicaTable(rows){
   return inventoryTable(['运行副本 / 单元','主机','状态','操作'],rows.map(({d,m})=>[
-    node('div','',node('b','',m.replica),node('small','',[d.project,d.name,m.unit].filter(Boolean).join(' / '))),
+    node('div','',node('b','',m.replica),node('small','',[d.project,d.name,m.remote?'远程副本':m.unit].filter(Boolean).join(' / '))),
     m.host,statusBadge(m.status),memberTools(d,m)]),'当前没有可见的运行副本。','members');
 }
+const remoteRows=data=>(data.remote_instances||[]).map(m=>({...m,remote:true}));
 const replicaInventory=d=>siteCall('inspect',{view:'replicas',deployment:d.deployment});
 async function envNodes(ds,v,byHost){
   const rows=[],hosts=new Map(),missing=[],queue=[...ds];
@@ -426,7 +428,7 @@ async function envNodes(ds,v,byHost){
       const d=queue.shift();
       try{
         const data=await replicaInventory(d);
-        for(const m of data.items){
+        for(const m of [...data.items,...remoteRows(data)]){
           rows.push({d,m});
           if(!hosts.has(m.host))hosts.set(m.host,[]);
           hosts.get(m.host).push({d,m});
@@ -443,7 +445,7 @@ async function envNodes(ds,v,byHost){
     [...hosts].map(([key,list])=>[itemName(key,'查看运行副本',svg('machines','directory-art'),()=>{
       const body=picker(key,'仅展示当前环境中已登记的运行副本。宿主机访问由站点单独授权。');
       body.append(replicaTable(list));
-    }),uniqueValues(list,r=>r.d.project).join('、'),uniqueValues(list,r=>r.m.unit).join('、'),list.length]),'暂未观测到承载本环境部署的主机。'):
+    }),uniqueValues(list,r=>r.d.project).join('、'),uniqueValues(list,r=>r.m.remote?'远程副本':r.m.unit).join('、'),list.length]),'暂未观测到承载本环境部署的主机。'):
       replicaTable(rows));
 }
 async function deploymentNodes(d,v){
@@ -458,6 +460,15 @@ async function deploymentNodes(d,v){
         node('b','',p.node),role(p.manager),role(p.executor),
         !p.manager?.ready||!p.executor?.ready?badge('等待心跳','warn'):p.manager.artifact===p.executor.artifact?badge('一致','ok'):badge('切换中','warn')])),
       node('p','guidance','按节点逐个更新。管理端和执行端都确认新版本后，才会继续下一步。'));
+    return;
+  }
+  const remote=remoteRows(items);
+  if(remote.length){
+    $('details').replaceChildren(stepsBar(badge((items.running_replicas??'—')+' / '+(items.replicas??'—')+' 副本运行中'),
+      button('刷新',()=>deploymentNodes(d,v),'text')),
+      valueBox('原部署 · '+items.items.length,replicaTable(items.items.map(m=>({d,m})))),
+      valueBox('远程副本 · '+items.running_remote_replicas+' / '+remote.length+' 就绪',replicaTable(remote.map(m=>({d,m})))),
+      node('p','guidance','远程副本由目标主机的执行器上报。此处仅展示运行状态，路由转发目标请在「域名与路由」中核对。'));
     return;
   }
   const units=uniqueValues(items.items,m=>m.unit);
