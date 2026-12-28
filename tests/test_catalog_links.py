@@ -115,7 +115,9 @@ class CatalogLinks(unittest.TestCase):
         docker, systemd = self.run.call_args_list
         self.assertEqual(docker.args[0], [
             "docker", "inspect", "--type", "container", "--format",
-            "{{.Name}} {{.State.Status}}", "--", "db-absent", "db-backup", "private-db",
+            '{{.Name}} {{if and (eq .State.Status "running") .State.Health}}'
+            '{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}',
+            "--", "db-absent", "db-backup", "private-db",
         ])
         self.assertEqual(systemd.args[0], [
             "systemctl", "show", "--no-pager", "--property=Id,LoadState,ActiveState",
@@ -124,6 +126,12 @@ class CatalogLinks(unittest.TestCase):
         for command in (docker, systemd):
             self.assertGreater(command.kwargs["timeout"], 0)
             self.assertEqual(command.kwargs["stderr"], subprocess.DEVNULL)
+
+    def test_container_health_instead_of_process_liveness(self):
+        self.run.return_value = Mock(returncode=0, stdout=(
+            "/plain running\n/good healthy\n/bad unhealthy\n/wait starting\n"))
+        self.assertEqual(catalog._containers(["plain", "good", "bad", "wait"]), dict(
+            plain="running", good="running", bad="failed", wait="unknown"))
 
     def test_web_only_timeout_and_missing_tool_return_unknown(self):
         args = dict(environment="team")

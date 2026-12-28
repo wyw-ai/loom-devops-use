@@ -939,6 +939,9 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
 .store-source:hover{border-color:var(--border)}
 .store-source[aria-pressed=true]{color:var(--purple);border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}
 .store-filters{margin:6px 0 14px}
+.store-filters .grow,.store-env-hint,.store-panel .actions strong{overflow-wrap:anywhere;line-height:1.55}
+.store-env-hint{margin-top:-7px}
+.store-env-hint:empty{display:none}
 .store-filters select{width:auto;font-size:12px;padding:5px 10px}
 .store-groups h2{margin-bottom:13px}
 .store-groups .service-grid+h2{margin-top:28px}
@@ -973,9 +976,11 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
 .store-panel .dist-source{margin-block:8px}
 .store-panel .guidance.danger{color:var(--red)}
 .store-steps{list-style:none;border:1px solid var(--line);border-radius:14px;padding:0 14px;margin:0}
-.store-steps li{padding-block:12px;font-size:13px}
+.store-steps li{padding-block:12px;font-size:13px;flex-wrap:wrap;row-gap:8px}
+.store-steps .grow{overflow-wrap:anywhere}
+.store-steps select{flex:0 0 100%;font-size:13px;text-overflow:ellipsis}
 .store-steps li+li{border-top:1px solid var(--line)}
-.store-steps small{margin-top:5px}
+.store-steps small{margin-top:5px;line-height:1.55}
 .store-steps .badge{font-size:12px}
 .store-origin .actions:last-child{border-top:1px solid var(--line);margin-top:12px;padding-top:8px}
 .store-origin .danger{margin-left:auto}

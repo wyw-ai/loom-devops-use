@@ -229,11 +229,13 @@ async function run(page, scenario) {
     await card('oic').getByText('已停止', {exact:true}).waitFor();
     await card('nginx').getByText('待核实', {exact:true}).waitFor();
     assert.equal(await card('oic').getByText('只读').count(), 2);
-    assert.equal(await card('oic').getByRole('button').count(), 1); // Read-only links have only the entry detail button.
+    await card('oic').getByRole('button',{name:'核对复用'}).waitFor();
     const body = page.locator('#overview');
     await body.getByLabel('筛选应用').selectOption('connected');
     assert.equal(await body.locator('[data-service]').count(), 5);
-    await card('postgres').getByText('可新建独立实例').waitFor();
+    await noLaunch('postgres');
+    await card('postgres').getByRole('button',{name:'核对复用'}).waitFor();
+    assert.equal(await card('postgres').getByText('可新建独立实例').count(),0);
     await card('postgres').getByText('业务数据库').waitFor();
     await body.locator('input[type=search]').fill('运维主机');
     assert.equal(await body.locator('[data-service]').count(), 1);

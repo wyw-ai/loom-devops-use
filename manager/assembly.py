@@ -30,7 +30,7 @@ def inspect(db, site, grant, args):
                       if ready else "没有可继续发布的应用。请汇总实际运行项，分别说明待处理项和缺少的输入。"))
 
 
-def _suite(catalog, environment, env, key, title, apps):
+def _suite(catalog, environment, env, key, title, apps, *, selected=None):
     db, grant, site = catalog.db, catalog.grant, catalog.site
     choices, running = defaultdict(list), defaultdict(list)
     for d in catalog.deps.values():
@@ -38,6 +38,8 @@ def _suite(catalog, environment, env, key, title, apps):
             running[d["project"]].append(d)
     for option in catalog.proposals(dict(intent="launch", environment=environment)):
         item = option[0]
+        if selected and selected.get(item["application"]) != item["ref"]:
+            continue
         if item["application"] in apps and not item.get("readonly"):
             choices[item["application"]].append(option)
     rows, edges, specs = {}, {}, {}

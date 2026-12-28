@@ -316,12 +316,15 @@ def _static(root, image):
     )
 
 
-def _application(root, project, port, allowed, implicit):
+def _application(root, project, port, allowed, implicit, select=None):
     from sdk.applications import candidates, compile_spec, describe
     from sdk.manifest import inside
     rows = candidates(root, project)
     if not rows:
         return
+    if select:
+        project = select([describe(r) for r in rows])
+        implicit = False
     chosen = rows[0] if implicit and len(rows) == 1 else next(
         (r for r in rows if not implicit and r["project"] == project), None)
     if not chosen:
@@ -390,7 +393,7 @@ def _application(root, project, port, allowed, implicit):
 
 
 def prepare(root, project, *, port=None, static_image, allow_dockerfile=False,
-            repository=None, provenance=None, implicit=False):
+            repository=None, provenance=None, implicit=False, select=None):
     """Select a single release boundary, including repositories with several apps."""
     root = Path(root)
     label(project)
@@ -405,7 +408,7 @@ def prepare(root, project, *, port=None, static_image, allow_dockerfile=False,
            and (p.parent == root or
                 p.is_relative_to(root / "deploy") and len(p.relative_to(root).parts) <= 3)
            for p in root.rglob("*")):
-        selected = _application(root, project, port, allow_dockerfile, implicit)
+        selected = _application(root, project, port, allow_dockerfile, implicit, select)
         if selected:
             return selected
     health = "/"

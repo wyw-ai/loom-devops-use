@@ -45,6 +45,34 @@ class TestInstall(unittest.TestCase):
     def advance(self, steps, op="parent"):
         return install.advance(self.db, "operator", "team", None, steps, op)
 
+    def test_choose_visible_runtime_not_first_name(self):
+        from manager import store
+        self.grant.update(environments=["a", "team", "disabled"], catalog_links=["team"])
+        self.t.site["environments"].update(a={}, disabled=dict(offline=True))
+        self.env["catalog_links"] = dict(db=dict(name="DB", official="postgres", container="lab-db"))
+        self.t.write()
+        result = store.search(self.db, "operator", dict(view="store"))
+        self.assertEqual(result["environments"], ["a", "team"])
+        self.assertEqual(result["recommended_environment"], "team")
+        opts = store.options(self.db, "operator", dict(intent="install", item="loom/loom-minimal"))
+        self.assertEqual(opts["items"][0]["environment"], "team")
+        pinned = store.options(self.db, "operator", dict(intent="install", item="loom/loom-minimal", environment="a"))
+        self.assertEqual([c["environment"] for c in pinned["items"]], ["a"])
+
+    def test_distinguish_missing_location_and_allow_explicit_selection(self):
+        self.env["slots"]["other"] = copy.deepcopy(self.t.slot)
+        self.t.write()
+        step = self.preview()["steps"][0]
+        self.assertEqual(step["code"], "select_source_or_slot")
+        pick = next(c for c in step["candidates"] if c["name"] == "primary")
+        p = self.preview(selections={"sample": pick["ref"]})
+        self.assertEqual(p["state"], "ready", p)
+        self.assertEqual(p["steps"][0]["slot"], "primary")
+        self.assertEqual(self.preview(selections={"sample":"slot-missing"})["code"], "stale_option")
+        self.env["slots"].clear()
+        self.t.write()
+        self.assertEqual(self.preview()["code"], "store_slot_required")
+
     def test_app_uses_registered_source_and_resumes_child(self):
         p = self.preview()
         self.assertEqual(p["state"], "ready", p)

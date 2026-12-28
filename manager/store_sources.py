@@ -49,7 +49,10 @@ def validate(data, url):
             fields(item, common + " source", "icon requirements group launch")
             require(item.get("group", "infra") in ("loom", "infra"), "invalid_catalog")
             source = item["source"]
-            fields(source, "", "official repository manifest image")
+            fields(source, "", "official repository manifest image port")
+            if "port" in source:
+                require("image" in source and type(source["port"]) is int and
+                        0 < source["port"] <= 65535, "invalid_catalog")
             if "official" in source:
                 require(official and source["official"] == key, "catalog_identity_conflict")
             require(("repository" in source) != ("image" in source), "invalid_catalog")

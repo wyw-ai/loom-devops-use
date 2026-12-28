@@ -14,6 +14,8 @@ const appCenter=(()=>{
   const explain=code=>({
     stale_option:'候选已变化，请重新选择。',stale_plan:'预览已过期，请重新核对。',not_accepted:'尚未找到操作回执，请稍后重查。',
     catalog_already_subscribed:'这个软件源已添加，请直接同步。',unknown_catalog:'软件源已变更，请刷新重新核对。',
+    catalog_disabled:'软件源已停用，请刷新应用商店。',store_result_unconfirmed:'安装结果尚未核实，请查询原操作。',
+    select_existing_service:'发现多个可复用的服务，请选择目标。',application_selection_required:'仓库包含多个应用，请在软件源中明确指定部署清单。',
     store_adapter_offline:'无法连接节点，请检查节点状态和安装适配器。',store_target_busy:'此环境已有安装任务，请查看安装记录。',
     store_platform_mismatch:'节点的实际平台与条目要求不匹配。',store_capability_denied:'此节点未授权安装该能力。',
     store_node_required:'请先为此环境接入可用的节点。',store_adapter_required:'此节点缺少安装适配器。',
@@ -28,6 +30,13 @@ const appCenter=(()=>{
     const el=node('select',css);
     el.setAttribute('aria-label',label);
     options(el,values,current);
+    return el;
+  }
+  function environmentSelect(label,data,current){
+    const envs=data.environments||[],recommended=data.recommended_environment;
+    const options=envs.map(env=>[env,env===recommended&&envs.length>1?env+' · 推荐':env]);
+    const el=select(label,options,envs.includes(current)?current:recommended);
+    if(!envs.length){el.append(new Option('没有可用环境',''));el.disabled=true}
     return el;
   }
   function modal(title,scope='应用商店'){
@@ -51,7 +60,7 @@ const appCenter=(()=>{
     do{
       const result=await request('inspect',{view:'store',limit:50,...(cursor?{cursor}:{})});
       if(!alive())throw stale;
-      if(!Array.isArray(result.items))throw Error(result.hint||result.code||'未能读取应用商店。');
+      if(!Array.isArray(result.items))throw Error(result.code||'未能读取应用商店。');
       data=data||result;
       items.push(...result.items);
       cursor=result.cursor;
@@ -79,11 +88,15 @@ const appCenter=(()=>{
         node('span','spacer'),button(incomplete?'继续安装':'检查更新与修复',open,'text'));
       root.append(row);
     }
-    if(state)serviceControls(root,state);
-    else if(!installed.length){
+    if(state){
+      root.dataset.service=state.key;
+      if(state.connected||state.launches.length||!(item.source?.repository||item.source?.image))
+        serviceControls(root,state);
+    }
+    if(!installed.length&&(!state||!state.installed.length&&!state.launches.length)){
       const count=item.members?.length;
       root.append(node('div','service-option',node('small','',count?count+' 个成员':platforms(item)||kinds[item.kind]),
-        button('查看详情',open,'text','arrow')));
+        button(state?.links.length?'核对复用':'查看详情',open,'text','arrow')));
     }
     return root;
   }
@@ -101,8 +114,7 @@ const appCenter=(()=>{
     const available=data.environments||[],origins=new Map(data.sources.map(s=>[s.id,s]));
     if(!origins.get(source)?.enabled)source='';
     let kind=Object.hasOwn(tabs,key)?key:'all',scope='';
-    const target=select('选择运行环境',available.map(n=>[n,n]),locationView.section||targetEnv);
-    if(!available.length){target.append(new Option('没有可用环境',''));target.disabled=true}
+    const target=environmentSelect('选择运行环境',data,available.includes(locationView.section)?locationView.section:targetEnv);
     const search=node('input');
     search.type='search';search.placeholder='搜索应用、工具或用途';search.autocomplete='off';search.value=query;
     search.setAttribute('aria-label','搜索商店');
@@ -145,6 +157,10 @@ const appCenter=(()=>{
         const origin=origins.get(item.source_id);
         if(!origin?.enabled)continue;
         const state=item.kind==='app'&&origin.official&&Object.hasOwn(services,item.id)?serviceState(item.id):null;
+        // A free slot doesn't imply that creating a second instance is appropriate.
+        // Require a store preview when the site already links this service.
+        if(state?.links.length&&!state.installed.length)
+          Object.assign(state,{launches:[],available:[],launchNote:null,ready:false});
         const installed=(item.installed||[]).filter(row=>row.environment===targetEnv);
         const terms=[item.key,item.name,item.category,item.description,origin.name,platforms(item),...(item.requires||[]),
           ...(item.members||[]),state?.launchNote,...(state?.sources||[]).map(s=>s.project),
@@ -170,11 +186,13 @@ const appCenter=(()=>{
       const matches=entries.filter(({item,state,origin,terms,installed})=>
         (!source||source===origin.id)&&terms.includes(query.trim().toLowerCase())&&(!scope||state?.[scope])&&
         (kind==='all'||kind===item.kind||kind==='installed'&&(installed.length||state?.installed.length)));
-      count.textContent=matches.length+' 项'+(targetEnv?' · '+targetEnv:'');
+      count.textContent=[matches.length+' 项',targetEnv,data.environment_hints?.[targetEnv]].filter(Boolean).join(' · ');
       if(!matches.length){
         const clear=()=>{source=query=scope=search.value='';kind='all';replacePath();render()};
-        groups.append(node('div','empty surface',svg('store'),enabled.length?'没有符合条件的条目':'暂无已启用的软件源',
-          enabled.length?button('查看全部',clear,'text'):button('软件源管理',settings,'text')));
+        const filtered=entries.length>0;
+        const message=filtered?'没有符合条件的条目':enabled.length?'当前软件源暂无条目':'暂无已启用的软件源';
+        groups.append(node('div','empty surface',svg('store'),message,
+          filtered?button('查看全部',clear,'text'):button(data.can_manage?'软件源管理':'查看软件源',settings,'text')));
       }
       const grouped=kind==='all'&&!query.trim();
       const lists=grouped?[['快速开始',matches.filter(e=>e.item.kind!=='app')],['应用',matches.filter(e=>e.item.kind==='app')]]:[['',matches]];
@@ -209,18 +227,21 @@ const appCenter=(()=>{
     visit(item);
     const machine=tools.length>0;
     const members=(item.members||[]).map(id=>byId.get(id)?.name||id);
-    const envSelect=select('安装环境',data.environments.map(e=>[e,e]),environment);
+    const envSelect=environmentSelect('安装环境',data,environment);
+    const envHint=node('small','store-env-hint');
+    envHint.setAttribute('role','status');
     const nodeSelect=select('目标节点',[]);
     const target=node('div','store-targets',node('label','','安装环境',envSelect),
       machine?node('label','','目标节点',nodeSelect):null);
     const receipts=node('div','store-log'),footer=node('div','dist-bottom');
-    panel.append(stepsBar(icon(item),node('p','grow',item.description)),target,
+    panel.append(stepsBar(icon(item),node('p','grow',item.description)),target,envHint,
       pairs({'运行平台':platforms(item),'包含成员':members.join('、'),'所需能力':(item.requires||[]).join('、')}),
       ...(item.requirements?[node('p','dist-notice',item.requirements)]:[]),
       details('来源与版本',pairs({'软件源':repositoryLink(origin.url,origin.commit)||origin.name,
         '软件源提交':origin.commit||'随管理台发布','条目':item.key,'条目版本':item.version,
         '应用仓库':repositoryLink(source?.repository),'部署清单':source?.manifest,'镜像':source?.image})),receipts,footer);
     function selectNode(){
+      envHint.textContent=data.environment_hints?.[envSelect.value]||'';
       if(machine){
         const valid=(data.nodes||[]).filter(n=>n.environment===envSelect.value&&tools.every(t=>t.platforms.includes(n.platform)));
         options(nodeSelect,valid.map(n=>[n.node,labelOf(n)]),selected);
@@ -232,7 +253,7 @@ const appCenter=(()=>{
     function update(){
       receipts.replaceChildren();footer.replaceChildren();
       if(!envSelect.value||machine&&!nodeSelect.value){
-        footer.append(node('p','grow',!envSelect.value?'暂无已授权的环境。':'此环境没有匹配的节点，请检查平台及节点授权。'));
+        footer.append(node('p','grow',!envSelect.value?'暂无可用环境，请在「环境」中核对运行节点和接入状态。':'此环境没有匹配的节点，请检查平台及节点授权。'));
         return;
       }
       const env=envSelect.value,device=nodeSelect.value;
@@ -257,23 +278,56 @@ const appCenter=(()=>{
     selectNode();
   }
 
-  function stepList(rows=[]){
+  function stepHint(row){
+    // API hints can include instructions for the agent's next tool call.
+    const hint=row.hint;
+    if(hint&&hint!==row.code&&!/\b(?:changes|operation_id|plan_ref|allow_partial|inspect\(|preview\(|options\()/.test(hint))
+      return hint;
+    return row.code&&explain(row.code);
+  }
+  const stepAction=s=>s.action||s.state;
+  const needsChoice=s=>s.candidates?.length&&stepAction(s)==='blocked';
+  const stepLabel=s=>needsChoice(s)&&!s.selected?'待选择':actionNames[stepAction(s)]||stepAction(s);
+  function stepList(rows=[],change,sharedHint){
     const list=node('ol','store-steps');
     for(const s of rows){
-      const text=actionNames[s.action]||s.action;
-      const state=results[s.status]||actionNames[s.status]||s.status;
-      const warn=['blocked','failed','skipped'].includes(s.action)||['blocked','failed','skipped'].includes(s.status);
-      list.append(node('li','',node('div','grow',node('b','',s.name||s.id),
-        s.hint||s.code?node('small','',explain(s.hint||s.code)):null,
+      const action=stepAction(s),status=s.status||s.state;
+      const text=stepLabel(s);
+      const state=status!==action&&(results[status]||actionNames[status]||status);
+      const warn=[action,status].some(value=>['blocked','failed','skipped'].includes(value));
+      const hint=stepHint(s),name=s.name||s.id;
+      const target=[s.application,s.slot].filter(Boolean).join(' / ');
+      const source=s.image||s.repository;
+      const info=node('div','grow',node('b','',name),
+        hint&&hint!==sharedHint?node('small','',hint):null,
+        target&&!hint?node('small','',target):null,
+        source?node('small','',s.image?'镜像 ':'仓库 ',source):null,
         s.revision?node('small','','版本 '+shortVersion(s.revision)):null,
-        s.missing?.length?node('small','','待补充 '+s.missing.join('、')):null),
-        badge([...new Set([text,state].filter(Boolean))].join(' · ')||'待确认',warn?'warn':s.status==='succeeded'||s.action==='reuse'?'ok':'')));
+        s.missing?.length?node('small','','待补充 '+s.missing.join('、')):null);
+      const row=node('li','',info,badge([...new Set([text,state].filter(Boolean))].join(' · ')||'待确认',
+        warn?'warn':status==='succeeded'||action==='reuse'?'ok':''));
+      if(change&&s.candidates?.length){
+        const choices=s.candidates.map(c=>[c.ref,c.name]);
+        const empty=action==='reuse'&&!s.deployment?'核对全部关联服务':'请选择';
+        const pick=select('选择 '+name+' 的目标',[['',empty],...choices],s.selected);
+        pick.onchange=()=>change(s.id,pick.value);
+        row.append(pick);
+      }
+      list.append(row);
     }
     return list;
   }
+  function stepSummary(steps){
+    const counts=new Map();
+    for(const s of steps){
+      const name=stepLabel(s)||'待确认';
+      counts.set(name,(counts.get(name)||0)+1);
+    }
+    return Array.from(counts,([name,n])=>name+' '+n+' 项').join(' · ');
+  }
   // The plan and operation are server-owned. Never turn a failed response
   // into a second apply, even if the first request timed out.
-  async function preview(ctx,partial=false){
+  async function preview(ctx,partial=false,selections={}){
     const panel=modal('预览'+ctx.label+' · '+ctx.title,ctx.scope);
     panel.append(node('p','hint','正在核对来源、权限和影响范围…'));
     const back=button('返回修改',ctx.back,'normal');
@@ -281,30 +335,49 @@ const appCenter=(()=>{
       const opts=await request('options',ctx.args);
       if(!active(panel))return;
       if(opts.items?.length!==1||!opts.items[0].ref)
-        throw Error(opts.hint||opts.code||'没有唯一可用的选项，请核对目标和权限。');
+        throw Error(opts.code||'未找到唯一的安装目标，请重新选择环境和条目。');
       const choice=opts.items[0];
       if(Object.entries(ctx.args).some(([key,value])=>choice[key]!==value)||
         (ctx.version&&choice.version!==ctx.version))throw Error('stale_option');
-      const changes={...ctx.changes,...(partial?{allow_partial:true}:{})};
+      const changes={...ctx.changes,...(partial?{allow_partial:true}:{}),
+        ...(Object.keys(selections).length?{selections}:{})};
       const p=await request('preview',{ref:choice.ref,...(Object.keys(changes).length?{changes}:{})});
       if(!active(panel))return;
       if(ctx.origin&&p.source&&['id','commit','fingerprint'].some(k=>p.source[k]!==ctx.origin[k]))
         throw Error('软件源已变化，请刷新商店后重新预览。');
+      if(ctx.origin&&['environment','item','node'].some(k=>ctx.args[k]&&p[k]&&p[k]!==ctx.args[k]))
+        throw Error('stale_option');
+      const steps=p.steps||[],picked=new Map();
+      for(const s of steps)if(s.selected)picked.set(s.id,s.selected);
+      const unresolved=steps.some(s=>needsChoice(s)&&!s.selected);
       const noChange=p.state==='no_change';
-      const ready=p.state==='ready'&&p.approval==='approved'&&p.plan_ref;
-      const skipped=p.steps?.some(s=>s.action==='skipped');
+      const blocked=steps.filter(s=>stepAction(s)==='blocked');
+      const ready=!blocked.length&&p.state==='ready'&&p.approval==='approved'&&p.plan_ref;
+      const skipped=steps.some(s=>stepAction(s)==='skipped');
       const footer=node('div','dist-bottom',back);
-      panel.replaceChildren(stepsBar(node('strong','grow',ctx.scope),
-        badge(ready?'可执行':noChange?'无需变更':'暂不能执行',ready||noChange?'ok':'warn')));
-      if(p.source)panel.append(sourceInfo(p.source));
+      const summary=stepsBar(node('strong','grow',steps.length?stepSummary(steps):ctx.scope),
+        badge(ready?'可执行':noChange?'无需变更':unresolved?'请选择目标':'暂不能执行',ready||noChange?'ok':'warn'));
+      panel.replaceChildren(summary);
+      if(p.source)panel.append(steps.length?details('软件源与版本',sourceInfo(p.source)):sourceInfo(p.source));
       if(ctx.source)panel.append(node('p','dist-notice',ctx.args.intent==='store_remove'?'移除后无法继续从这个软件源获取新版本。已安装内容保持不变。':
         '仅更新软件源目录，不会安装或升级任何应用。'));
-      if(p.hint||p.code)panel.append(node('p','',p.hint||explain(p.code)));
+      const hint=!steps.length&&stepHint(p);
+      const shared=blocked.length>1&&blocked.every(s=>stepHint(s)===stepHint(blocked[0]))?stepHint(blocked[0]):null;
+      if(shared)panel.append(node('p','',shared));
+      else if(hint)panel.append(node('p','',hint));
       if(skipped)panel.append(node('p','guidance','本次只执行可安装的部分。跳过的组件不会安装，整套环境仍有缺项。'));
-      if(p.steps?.length)panel.append(stepList(p.steps));
+      const recheck=button('重新预览',()=>preview(ctx,partial,Object.fromEntries(picked)),'primary','refresh');
+      recheck.disabled=unresolved;
+      function changeTarget(id,value){
+        if(value)picked.set(id,value);else picked.delete(id);
+        summary.replaceChildren(node('strong','grow','目标已变更'),badge('请重新预览','warn'));
+        recheck.disabled=steps.some(s=>needsChoice(s)&&!picked.has(s.id));
+        footer.replaceChildren(back,recheck);
+      }
+      if(steps.length)panel.append(stepList(steps,changeTarget,shared));
       if(ready&&(!skipped||partial)){
         const confirm=button(skipped?'确认部分安装':'确认'+ctx.label,async()=>{
-          if(!active(panel)||confirm.disabled)return;
+          if(!active(panel)||!confirm.isConnected||confirm.disabled)return;
           back.disabled=confirm.disabled=true;
           const ref={plan_ref:p.plan_ref};
           panel.replaceChildren(node('p','hint','正在提交已预览的计划…'));
@@ -317,9 +390,10 @@ const appCenter=(()=>{
           }
         },'primary','check');
         footer.append(confirm);
-      }else if(!partial&&ctx.partial&&(p.state==='blocked'||skipped)&&p.steps?.some(s=>['install','update','repair'].includes(s.action))){
-        footer.append(button('仅预览可安装项',()=>preview(ctx,true),'normal'));
-      }else if(!noChange&&!p.hint&&!p.code)panel.append(problem('计划未获准执行，请核对目标和权限。'));
+      }else if(unresolved)footer.append(recheck);
+      else if(!partial&&ctx.partial&&(p.state==='blocked'||skipped)&&steps.some(s=>['install','update','repair'].includes(stepAction(s)))){
+        footer.append(button('仅预览可安装项',()=>preview(ctx,true,Object.fromEntries(picked)),'normal'));
+      }else if(!noChange&&!hint&&!steps.length)panel.append(problem('计划未获准执行，请核对目标和权限。'));
       panel.append(footer);
     }catch(e){
       if(e!==stale&&active(panel))panel.replaceChildren(problem(explain(e.message)),back);
@@ -339,7 +413,7 @@ const appCenter=(()=>{
         const running=pending(op.status),done=op.status==='succeeded';
         const footer=node('div','dist-bottom');
         panel.replaceChildren(stepsBar(badge(done&&op.partial?'部分安装':results[op.status]||op.status||'待核实',done&&!op.partial?'ok':running?'':'warn'),
-          node('p','grow',op.hint||op.code&&explain(op.code)||(running?'关闭后任务将继续执行。':''))));
+          node('p','grow',running?'关闭后任务将继续执行。':stepHint(op)||'')));
         if(op.operation_id)panel.append(node('div','idLine',node('small','','操作号'),node('code','grow',op.operation_id),copy(op.operation_id)));
         if(op.steps?.length)panel.append(stepList(op.steps));
         if(running){setTimeout(()=>poll(),1800);return}

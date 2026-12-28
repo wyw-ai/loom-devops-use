@@ -12,7 +12,11 @@
 | 数据与文件 | PostgreSQL `postgres`、Redis `redis`、AList `alist` |
 | 网络入口 | Nginx `nginx`、Caddy `caddy`、FRP 服务端 `frps`、FRP 客户端 `frpc` |
 
-## 站点准备
+## 已有环境与空白环境
+
+先在应用商店选择运行环境并预览。管理台和 Agent 会核对已有部署、共享资源和已关联的容器或系统服务。无需为每个应用手工准备来源和位置，标准 GitHub 应用可以使用运行池，固定版本镜像可以使用独立内网。详细要求见[安装目标](spec/reference/store-nodes.md)。
+
+## 显式指定站点模板
 
 1. 选择已经审核的发行包。管理器按[项目接入约定](spec/reference/projects.md)读取固定快照。首次登记默认读取 `deploy/deployment.yaml`，已登记项目使用其登记的清单。应用包交给目标 OIC，主机或容器的运行配置由站点提供。已有 Kit 组合仍需按原流程完成安装和接管，不把内部成员拆成独立部署。
 2. 在 `site.json` 的对应来源中增加 `official`。保留原有 `project`、`current`、`revisions` 及其他字段。例如，核对过的 `ra-src` 可设置 `sources.ra-src.official = "ra"`。已有的 `ois-src` 和 `devops-src` 同理分别标为 `ois` 和 `devops`。无需修改运行中的容器或重新发布。自定义项目名和来源名可以任意取，GitHub 网页导入的项目不能自行声明官方身份。未知标识不进入目录。

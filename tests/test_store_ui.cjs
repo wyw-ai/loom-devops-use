@@ -12,11 +12,12 @@ const windows={node:'node-2',name:'Windows 工作站',platform:'windows',environ
 const primary={id:catalog.id,url:'https://github.com/wyw-ai/loom-app-center',name:catalog.name,
   official:true,enabled:true,bundled:true,count:catalog.items.length};
 const second={id:'other',url:'https://github.com/example/second',name:'社区软件源',enabled:true,count:1};
-const state={sources:[primary,second],can_manage:true,environments:[environment,'spare'],nodes:[linux,windows]};
+const state={sources:[primary,second],can_manage:true,environments:['spare',environment],nodes:[linux,windows],
+  recommended_environment:environment,environment_hints:{'spare':'只有管理服务', [environment]:'已有可复用的服务'}};
 const rows=catalog.items.map(item=>({...item,key:'loom/'+item.id,source_id:'loom',installed:[]}));
 const duplicate={...rows.find(x=>x.id==='ra'),key:'other/ra',source_id:'other',name:'<test> 同名软件',source:{repository:second.url}};
 const updates=[],options=[],previews=[],errors=[],operationLog=[];
-let selection,offer,op;
+let selection,offer,op,denyPreview=false;
 async function mock(route){
   const req=route.request();
   if(req.url()===origin+'/'&&req.method()==='GET')
@@ -38,9 +39,30 @@ async function mock(route){
   if(action==='interaction.preview'){
     if(input.ref!=='candidate')return fail('misdirected preview');
     previews.push(input);
+    if(denyPreview)return reply({state:'blocked',code:'read_only',hint:'请核对 changes.selections。'});
     const changes=input.changes||{};
     const ready={state:'ready',approval:'approved',plan_ref:'store-plan-ref'};
     if(selection.intent==='install'){
+      if(selection.item==='loom/loom-minimal'){
+        const targets=[
+          {id:'database',name:'数据库',candidates:[{ref:'db1',name:'业务库'},{ref:'db2',name:'测试库'}]},
+          {id:'worker',name:'工作节点',candidates:[{ref:'w1',name:'运行主机'},{ref:'w2',name:'开发机'}]},
+        ];
+        if(selection.environment==='spare'){
+          const hint='这个环境没有可用的运行位置，请选择其他环境。';
+          return reply({state:'blocked',hint,steps:targets.map(({id,name})=>({id,name,state:'blocked',hint}))});
+        }
+        const steps=targets.map(t=>{
+          const selected=changes.selections?.[t.id],match=t.candidates.find(c=>c.ref===selected);
+          return match?{...t,state:'reuse',selected,hint:'复用 '+match.name}:{...t,state:'blocked',hint:'请选择要复用的服务。'};
+        });
+        steps.push({id:'shared',name:'缓存',state:'reuse',hint:'已确认两个外部服务可用',
+          candidates:[{ref:'c1',name:'主缓存'},{ref:'c2',name:'备用缓存'}]});
+        steps.push({id:'app',name:'业务应用',state:'install',repository:second.url,slot:'internal-1',application:'business'});
+        if(steps.some(s=>s.state==='blocked'))return reply({state:'blocked',steps,hint:'请填写 changes.selections。'});
+        if(changes.selections.database==='db2')return reply({state:'no_change',steps:steps.slice(0,3)});
+        return reply({...ready,...selection,steps,source:primary});
+      }
       const steps=[{id:'dependency',name:'资源',action:'reuse',status:'reuse'},
         {id:'provided',name:'应用',action:'install',status:'install'}];
       if(selection.item==='loom/loom-full'){
@@ -109,6 +131,16 @@ async function mock(route){
     await el('#menu [data-page=store]').click();
     await item('loom/loom-full').waitFor();
     await item('other/ra').waitFor();
+    const target=page.getByLabel('选择运行环境');
+    assert.equal(await target.inputValue(),environment);
+    await el('.store-filters').getByText(/已有可复用的服务/).waitFor();
+    await target.selectOption('spare');
+    await page.reload();
+    await el('.store-filters').getByText(/只有管理服务/).waitFor();
+    assert.equal(await target.inputValue(),'spare');
+    await target.selectOption(environment);
+    assert.equal(await item('loom/ra').getByText('待接入').count(),0);
+    await btn('查看详情',item('loom/ra')).waitFor();
     assert.equal(await el('[data-service]').count(),18);
     assert.equal(await item('other/ra').getAttribute('data-service'),null);
     await fits();await snapshot('store');
@@ -155,6 +187,46 @@ async function mock(route){
     await dialog.getByText('loom/docker-host').click();
     await dialog.getByText('receipt-1').waitFor();await close();
     await el('.store-tabs [data-kind=suite]').click();
+    await item('loom/loom-minimal').locator('.store-title').click();
+    await dialog.getByText('已有可复用的服务').waitFor();
+    denyPreview=true;
+    await click('预览安装');
+    await dialog.getByText('当前站点只允许读取').waitFor();
+    assert.equal(await btn('确认安装',dialog).count(),0);
+    assert.equal(await dialog.getByText(/changes.selections/).count(),0);
+    denyPreview=false;
+    await click('返回修改');
+    await click('预览安装');
+    const db=dialog.getByLabel('选择 数据库 的目标'),worker=dialog.getByLabel('选择 工作节点 的目标');
+    await db.waitFor();
+    assert.equal(await dialog.getByText('请选择要复用的服务。').count(),1);
+    assert.equal(await dialog.getByText(/changes.selections/).count(),0);
+    assert.equal(await dialog.getByText('待选择',{exact:true}).count(),2);
+    assert.ok(await btn('重新预览',dialog).isDisabled());
+    await fits();await snapshot('choose');
+    await db.selectOption('db1');
+    assert.ok(await btn('重新预览',dialog).isDisabled());
+    await worker.selectOption('w2');
+    await click('重新预览');await btn('确认安装',dialog).waitFor();
+    assert.deepEqual(previews.at(-1).changes,{selections:{database:'db1',worker:'w2'}});
+    await dialog.getByText('复用 业务库').waitFor();
+    await dialog.getByText('复用 开发机').waitFor();
+    await dialog.getByText('business / internal-1').waitFor();
+    await dialog.getByText('仓库 '+second.url).waitFor();
+    await fits();await snapshot('reuse');
+    await db.selectOption('db2');
+    assert.equal(await btn('确认安装',dialog).count(),0);
+    await click('重新预览');await dialog.getByText('无需变更').waitFor();
+    assert.equal(await btn('确认安装',dialog).count(),0);
+    assert.deepEqual(previews.at(-1).changes,{selections:{database:'db2',worker:'w2'}});
+    await click('返回修改');
+    await dialog.getByLabel('安装环境').selectOption('spare');
+    await dialog.getByText('只有管理服务').waitFor();
+    await click('预览安装');await dialog.getByText(/这个环境没有可用的运行位置/).waitFor();
+    assert.equal(options.at(-1).environment,'spare');
+    assert.equal(previews.at(-1).changes,undefined);
+    assert.equal(updates.length,2);
+    await close();
     await item('loom/loom-full').locator('.store-title').click();
     await click('预览安装');await btn('仅预览可安装项',dialog).waitFor();
     await fits();await snapshot('blocked');
@@ -193,6 +265,21 @@ async function mock(route){
     await dialog.getByText(/仅可查看已获授权的软件源/).waitFor();
     assert.equal(await btn('添加软件源',dialog).count(),0);
     assert.equal(await btn('移除',dialog).count(),0);
+    await close();
+    state.environments=[];
+    await page.reload();
+    await item('loom/loom-minimal').locator('.store-title').click();
+    await dialog.getByText(/暂无可用环境/).waitFor();
+    assert.ok(await dialog.getByLabel('安装环境').isDisabled());
+    assert.equal(await btn('预览安装',dialog).count(),0);
+    await fits();await close();
+    for(const src of state.sources)src.enabled=false;
+    await page.reload();
+    await el('.store').getByText('暂无已启用的软件源').waitFor();
+    await el('.store').getByText('查看软件源').click();
+    await dialog.getByText(/仅可查看已获授权的软件源/).waitFor();
+    assert.equal(await btn('启用',dialog).count(),0);
+    assert.equal(updates.length,8);
     assert.deepEqual(errors,[]);
   }finally{await browser.close()}
 })().catch(e=>{console.error(e.stack,errors);process.exitCode=1});

@@ -45,7 +45,40 @@ def _rows(db, actor):
     # Include tombstones in an administrator's identity check, never in the displayed catalog.
     sources = {sid: src for sid, src in repos.sources(db).items()
                if repos.visible(src, grant) or src.get("removed") and repos.administrative(grant)}
-    return grant, sources, sorted(e for e in site["environments"] if grant.has("environments", e))
+    return grant, sources, sorted(e for e, env in site["environments"].items()
+                                  if grant.has("environments", e) and not env.get("offline")
+                                  and not env.get("taken_over"))
+
+
+def _recommend(db, grant, environments):
+    """Rank visible runtime evidence, never infer a host from an environment's spelling."""
+    from manager.catalog import link_choices
+    site = db.site()
+    links = link_choices(site, grant)
+    running = [d for d in db.all("deployment").values()
+               if d["state"] == "running" and grant.sees(d)
+               and d.get("deployment") != site.get("self_deployment_ref")]
+    scores, hints = {}, {}
+    pools = (db.get("catalog", "github", False) or {}).get("environments", {})
+    for name in environments:
+        env = site["environments"][name]
+        count = sum(d["environment"] == name for d in running)
+        observed = sum(d["environment"] == name for d in links)
+        destinations = any(grant.has("projects", slot.get("project")) and not slot.get("adopt_only")
+                           and slot.get("project") and not slot.get("self_managed")
+                           for slot in env.get("slots", {}).values())
+        host = pools.get(name, {}).get("host", name)
+        pool = host in site.get("github", {}) and (grant.local or host in grant.data.get("github_hosts", []))
+        nodes = any(grant.has("store_nodes", n) for n in env.get("store_nodes", {}))
+        hints[name] = (f"运行中 {count} 个部署，已关联 {observed} 个服务" if count or observed
+                       else "已暂停新部署" if pools.get(name, {}).get("paused")
+                       else "可按需分配运行位置" if pool or env.get("store_runtime")
+                       else "已接入工具节点" if nodes else "仅限已有运行位置" if destinations
+                       else "没有可用的应用运行位置")
+        scores[name] = (bool(count or observed), count + observed, bool(pool or env.get("store_runtime")),
+                        nodes, destinations)
+    recommended = max(scores, key=scores.get) if scores else None
+    return dict(recommended_environment=recommended, environment_hints=hints)
 
 
 def search(db, actor, args):
@@ -73,9 +106,10 @@ def search(db, actor, args):
         items.sort(key=_install_order)
         result = _page(items, actor, args)
         result.update(sources=[repos.headers(s) for s in sources.values() if not s.get("removed")], environments=envs,
-                      can_manage=repos.administrative(grant), count=len(items))
+                      can_manage=repos.administrative(grant), count=len(items), **_recommend(db, grant, envs))
     result["nodes"] = store_install.targets(db, actor, env)
-    result["hint"] = ("整套安装优先选 suite，节点工具选 toolkit。用 options(intent=install,item=条目 key,environment=目标环境)，"
+    result["hint"] = ("优先使用用户指定的环境，否则参考 recommended_environment 和 environment_hints。"
+                      "整套安装优先选 suite，节点工具选 toolkit。用 options(intent=install,item=条目 key,environment=目标环境)，"
                       "工具包可指定 node。同一环境的安装须逐项执行，等上一个操作结束再提交下一个。")
     return result
 
@@ -107,6 +141,7 @@ def options(db, actor, args):
     with db.atomic():
         grant, rows, envs = _rows(db, actor)
         choices = []
+        recommendation = {}
         if intent in repos.SOURCE_ACTIONS:
             require(repos.administrative(grant), "denied")
             for sid in ([""] if intent == "store_add" else rows):
@@ -117,6 +152,8 @@ def options(db, actor, args):
                                     optional=["revision"] if intent in ("store_sync","store_add") else []))
         else:
             require(not env or env in envs, "denied")
+            recommendation = _recommend(db, grant, envs)
+            envs.sort(key=lambda n: n != recommendation["recommended_environment"])
             for src in rows.values():
                 if not src["enabled"] or args.get("source_id", src["id"]) != src["id"]:
                     continue
@@ -127,7 +164,8 @@ def options(db, actor, args):
                         choices.append(dict(intent=intent, title=item["name"], kind=item["kind"], item=item["key"],
                                             environment=target, source_id=src["id"], version=item["version"],
                                             parameter="changes", optional=["mode"] + (["allow_partial"] if item["kind"] == "suite" else [])
-                                            + (["node"] if item["kind"] != "app" and not node else []),
+                                            + (["node"] if item["kind"] != "app" and not node else [])
+                                            + (["selections"] if item["kind"] != "toolkit" else []),
                                             **({"node":node} if node else {})))
         if intent == "install":
             choices.sort(key=_install_order)
@@ -137,8 +175,9 @@ def options(db, actor, args):
         result = _page(choices, actor, args)
         for choice in result["items"]:
             db.put("store_choice", choice["ref"], dict(choice, actor=actor, scope=scope, expires=now()+TTL))
-    result.update(next="preview" if choices else "stop", hint=(
-        "核对目标后用 preview(ref)。同一环境可并行预览，安装请串行提交。默认复用健康项。明确升级或修复时传 changes.mode=update 或 repair。"
+    result.update(**recommendation, next="preview" if choices else "stop", hint=(
+        "核对环境后用 preview(ref)。同一环境可并行预览，安装请串行提交。默认复用，no_change 时无需提交。"
+        "有歧义时按步骤 candidates 选，重试 preview(ref,changes={selections:{条目id:候选ref}})。明确升级或修复时传 changes.mode=update 或 repair。"
         "缺少必要输入时停止。仅对套件且用户允许跳过缺项时传 changes.allow_partial=true。工具包和单应用省略该字段。"
         if choices and intent=="install" else "添加用 changes.url，固定分支或完整提交用 changes.revision。"
         if choices else "请用 inspect(view=store) 核对软件源、条目和目标环境。"))
@@ -150,7 +189,7 @@ def _steps(steps):
     for row in steps:
         out = {k: row[k] for k in ("id","kind","name","state","code","application","deployment",
                                    "revision","operation_id","requires","missing","node","release_id",
-                                   "source","slot","assembly") if k in row}
+                                   "source","slot","assembly","hint","candidates","selected","image","repository") if k in row}
         state = row["state"]
         out["action"] = row.get("planned_action", state if state != "waiting" else "install")
         out["status"] = state
@@ -178,7 +217,7 @@ def preview(db, actor, args):
         plan.update(source=source)
         result = dict(state="ready", source=repos.headers(source))
     else:
-        fields(changes, "", "mode node allow_partial")
+        fields(changes, "", "mode node allow_partial selections")
         env = choice["environment"]
         require(env in envs, "denied")
         grant.check("preflight", {"environment":env})
@@ -192,7 +231,8 @@ def preview(db, actor, args):
         partial = changes.get("allow_partial", False)
         require(mode in ("install","update","repair") and type(partial) is bool
                 and (not partial or item["kind"]=="suite"), "invalid_install_mode")
-        result = store_install.preview(db, actor, item, items, env, node, mode=mode, allow_partial=partial)
+        result = store_install.preview(db, actor, item, items, env, node, mode=mode, allow_partial=partial,
+                                       selections=changes.get("selections", {}))
         steps = result.pop("steps")
         for step in steps:
             step["planned_action"] = mode if step["state"] in ("waiting", "install") else step["state"]

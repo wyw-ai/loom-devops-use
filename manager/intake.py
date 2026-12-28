@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import time
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 from manager.ingress import domain, matches
@@ -163,6 +164,8 @@ def materialize(site, data):
                                     github=True, upstream=dict(kind="github", repository=source["repository"],
                                                                label=source["repository"], ref=ref, **options),
                                     revisions=source["revisions"])
+        if source.get("store_key"):
+            site["sources"][key]["store_key"] = source["store_key"]
         for grant in operators:
             if _enabled(grant, base):
                 _allow(grant, "projects", project)
@@ -197,6 +200,16 @@ def materialize(site, data):
                     if any(_matches(pattern, host) for pattern in pool.get("domains", [])):
                         _allow(grant, "domains", host)
     return site
+
+
+def _expanded(db, site, data):
+    """Project a tentative catalog in the same order as Store.site()."""
+    expanded = materialize(site, data)
+    placements = db.all("store_placement")
+    if placements:
+        from manager import store_images
+        store_images.materialize(expanded, placements)
+    return expanded
 
 
 def _environments(site, data, grant):
@@ -336,6 +349,10 @@ def _enroll(db, site, data, actor, host, key, version, *, registration=False):
             host=previous["host"] if previous else host, project=project, source=source,
             repository=key["repository"], kind=version["kind"], port=version["port"],
             revisions=previous["revisions"] if previous else {}, **settings(key))
+        # A store alias distinguishes inferred apps without a declared manifest.
+        # It is never used in place of repository identity.
+        if alias := (previous or {}).get("store_key") or key.get("store_key"):
+            entry["store_key"] = alias
         if previous and previous["kind"] != entry["kind"]:
             require(all(_compatible(site, entry, slot["host"]) for slot in data["slots"].values()
                         if slot["project"] == project), "incompatible_github_pool")
@@ -344,7 +361,7 @@ def _enroll(db, site, data, actor, host, key, version, *, registration=False):
     return record
 
 
-def _allocate(db, site, data, actor, key, version):
+def _allocate(db, site, data, actor, key, version, *, slot_index=None):
     """Apply an allocation to an in-memory catalog, never to site.json."""
     host, pool = _authorize(site, data, actor, key)
     project, env, domain_name = key["project"], key["environment"], key.get("domain")
@@ -358,13 +375,20 @@ def _allocate(db, site, data, actor, key, version):
     slots = data["slots"]
     allocation = slots.get(ref)
     if allocation:
+        require(slot_index is None or allocation["index"] == slot_index, "stale_plan")
         require((allocation.get("placement") or _placement()) == _placement(discovery),
                 "topology_change_requires_handoff")
     else:
         used = {v["index"] for v in slots.values() if v["host"] == host}
         capacity = data["environments"].get(env, {}).get("capacity", len(pool["slots"]))
         require(sum(v["environment"] == env for v in slots.values()) < capacity, "pool_full")
-        index = next((i for i in range(len(pool["slots"])) if i not in used), None)
+        # Store suites preflight several independent projects against one pool.
+        # Never silently relocate a confirmed item when another slot becomes free.
+        index = slot_index
+        if index is None:
+            index = next((i for i in range(len(pool["slots"])) if i not in used), None)
+        else:
+            require(index not in used and 0 <= index < len(pool["slots"]), "stale_plan")
         require(index is not None, "pool_full")
         location = pool["slots"][index]
         require(not any(
@@ -388,7 +412,7 @@ def _allocate(db, site, data, actor, key, version):
                 "domain_conflict")
         if domain_name not in allocation["domains"]:
             allocation["domains"].append(domain_name)
-    expanded = materialize(site, data)
+    expanded = _expanded(db, site, data)
     grant = Grant(expanded, actor)
     grant.approved("save_project", record)
     dep = db.get("deployment", ref, False)
@@ -422,7 +446,7 @@ def _expire(db, root, data):
 
 
 @contextmanager
-def _snapshot(db, actor, target, port, pool, policy_hash, *, implicit=False):
+def _snapshot(db, actor, target, port, pool, policy_hash, *, implicit=False, select=None):
     from providers import github, github_managed
 
     if port is not None:
@@ -438,7 +462,7 @@ def _snapshot(db, actor, target, port, pool, policy_hash, *, implicit=False):
                               scope=github_managed.read_scope(db, db.base_site(), actor),
                               provenance=provenance, **options)
         version = github.prepare(root, target["project"], port=port,
-                                 implicit=implicit,
+                                 implicit=implicit, select=partial(select, commit) if select else None,
                                  repository=target["repository"], provenance=provenance,
                                  static_image=pool["static_image"],
                                  allow_dockerfile=pool.get("allow_dockerfile", False))
@@ -489,7 +513,7 @@ def _registration(db, site, data, actor, target, version):
 
     host = _registration_pool(site, actor, target.get("edit", {}).get("host"))
     record = _enroll(db, site, data, actor, host, target, version, registration=True)
-    expanded = materialize(site, data)
+    expanded = _expanded(db, site, data)
     grant = Grant(expanded, actor)
     grant.approved("save_project", record)
     require(grant.has("sources", record["source"]), "source_denied")
@@ -655,8 +679,18 @@ def preview(db, actor, args, *, expected_revision=None):
         return _preview(db, site, data, actor, target, version, policy_hash)
 
 
+def _accept(db, actor, data, expanded, record, plan, ref, expires):
+    """Commit placement, registration and operation together under the writer lock."""
+    from manager.api import accept
+    require(db.in_transaction, "transaction_required")
+    db.put("catalog", "github", data)
+    db.put("project", record["project"], record)
+    db.put("plan", ref, dict(plan, plan_ref=ref, expires_at=expires))
+    return accept(db, expanded, Grant(expanded, actor), plan["action"], dict(plan_ref=ref), None)
+
+
 def publish(db, actor, args):
-    from manager.api import accept, operation
+    from manager.api import operation
 
     fields(args, "plan_ref")
     ref = label(args["plan_ref"])
@@ -673,10 +707,7 @@ def publish(db, actor, args):
         expanded, record, plan, _ = _allocate(
             db, site, data, actor, saved["target"], saved["version"])
         require(plan["effect"]["fingerprint"] == saved["fingerprint"], "stale_plan")
-        db.put("catalog", "github", data)
-        db.put("project", record["project"], record)
-        db.put("plan", ref, dict(plan, plan_ref=ref, expires_at=saved["expires_at"]))
-        return accept(db, expanded, Grant(expanded, actor), plan["action"], args, None)
+        return _accept(db, actor, data, expanded, record, plan, ref, saved["expires_at"])
 
 
 def release_unused(db, ref):

@@ -230,6 +230,10 @@ def build(site, release):
                     proof = release.get("origin") or {}
                     if proof.get("kind") == "image" and proof.get("verified"):
                         require(pin == "sha256:" + proof["sha256"], "image_changed")
+                        if site["sources"][release["source"]].get("store_image"):
+                            # A manifest digest isn't necessarily the config digest.
+                            # The store resolved and approved this exact local image ID.
+                            image = pin
                     require(pin and image_id(image) == pin, "image_changed")
                     artifacts[name] = pin
             elif item["kind"] == "oiapp" and item.get("source") == "offline":

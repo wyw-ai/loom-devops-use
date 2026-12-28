@@ -255,7 +255,11 @@ class Store:
         site = self.before_intake()
         if site.get("github"):
             from manager.intake import materialize, _catalog
-            return materialize(site, _catalog(self))
+            site = materialize(site, _catalog(self))
+        placements = self.all("store_placement")
+        if placements:
+            from manager.store_images import materialize
+            materialize(site, placements)
         return site
 
     @contextlib.contextmanager

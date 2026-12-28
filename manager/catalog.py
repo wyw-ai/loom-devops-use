@@ -20,7 +20,8 @@ SERVICES = {
 def official_id(source):
     """Never trust a repository name, project name or the contents of a manifest."""
     service = source.get("official")
-    if "github" in source or not isinstance(service, str):
+    if ("github" in source or not isinstance(service, str)
+            or "store_key" in source and source["store_key"] != "loom/" + service):
         return None
     return service if service in SERVICES else None
 
@@ -104,13 +105,14 @@ def _containers(names):
     if names:
         output = _read_states([
             "docker", "inspect", "--type", "container", "--format",
-            "{{.Name}} {{.State.Status}}", "--", *names,
+            '{{.Name}} {{if and (eq .State.Status "running") .State.Health}}'
+            '{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}', "--", *names,
         ])
         for line in output.splitlines():
             name, _, status = line.partition(" ")
             name = name.removeprefix("/")
             if name in names:
-                states[name] = {"running": "running", "exited": "stopped",
+                states[name] = {"running": "running", "healthy": "running", "unhealthy": "failed", "exited": "stopped",
                                 "created": "stopped", "dead": "failed"}.get(status, "unknown")
     return states
 
