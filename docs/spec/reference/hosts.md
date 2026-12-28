@@ -9,7 +9,7 @@ OIS 提供设备身份、连接和已发布能力。DevOps 持有纳管关系、
 管理台先加载运行主机，再单独查询 OIS。Agent 读 `inspect(view="hosts")`，仅查本地可传 `include_devices=false`。按以下字段核对。
 
 - `items` 按机器归并，`executors` 记录执行器，`instances` 保留有权查看的部署、单元和副本。控制副本按真实心跳显示，普通部署沿用当前 Release、槽位、排空和交接关系。跨机执行池不能确定位置时看 `unresolved`。总部署数按部署标识去重。
-- `managed=false` 的运行主机只读。管理已有部署请进入对应应用。若同时有接管记录，`managed_environments` 是接管执行器实际可操作的环境，`runtime=true` 的实例始终由原部署管理。同机有多条接管记录时先选 `registrations` 内的具体主机标识。维护、移除和缩容只影响所选记录。
+- `managed=false` 的运行主机只读。管理已有部署请进入对应应用。若同时有接管记录，`managed_environments` 是接管执行器实际可操作的环境，`runtime=true` 的实例始终由原部署管理。同机有多条接管记录时先选 `registrations` 内的具体主机标识。维护、移除和缩容只影响所选记录。远程副本按自身 `registration` 对应的执行器心跳判断可用性，同机其他执行器在线不能代表该副本可用。
 - 列表只返回连接数 `connection_count`。查主机详情再传 `inspect(view="hosts",query="列表返回的 host")`，也可用有权查看的注册标识查询父主机。未命中时 `items` 为空。详情的 `connections` 逐条列出 OIC 名称、逻辑 Host ID、通道、在线状态、接管条件及对应的注册标识。同一个 OIC 多通道占同一主机行。
 - `summary.hosts` 统计已确认的机器，其中 `summary.discovered` 为仅通过目录发现的已确认主机。归属待核实的记录 `confirmed=false` 单列在 `summary.unconfirmed`，不计入主机数和在线数。查询详情不改变全站可见范围内的汇总。不要按名称、IP 或连接数估算机器数量。
 - `discovery=ok` 表示已查询 OIS 接入目录。未配置签发身份时可在 `host_management` 中配置 `ois_url`、`instance_id` 和 `catalog_grant_file`（已授权的普通 OIS 消费凭据绝对路径，仅所有者可读）。此时 `partial` 表示仅读取有权看到的应用目录，至少一个可核实的 OIC 实例就绪才显示在线，无法判断时为 unknown，不开放接管。skipped、unconfigured 和 unavailable 分别表示跳过、未配置和暂时不可用。连接状态与执行器就绪状态独立。

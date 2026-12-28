@@ -121,6 +121,11 @@ def inventory(db, site, grant, *, discovery=None):
         row = {k: h[k] for k in ("host", "name", "source", "maintenance", "environments",
                                  "platform", "resources", "last_seen", "executor", "capabilities")}
         connected = online(h)
+        # A sibling executor on this machine cannot attest to this registration's replicas.
+        for replica in visible[key]:
+            replica["registration"] = key
+            if not connected:
+                replica["status"] = "unavailable"
         row.update(online=connected, in_use=key in in_use, instances=visible[key],
                    status="maintenance" if h["maintenance"] else "online" if connected else "offline")
         items.append(row)

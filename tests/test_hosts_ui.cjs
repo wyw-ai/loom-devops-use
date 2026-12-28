@@ -284,6 +284,8 @@ async function mock(route){
     assert.ok(await el('#records').isHidden());
     for(const title of ['关联环境','进入维护','扩容到此主机','移除主机'])assert.equal(await btn(title).count(),0);
     await btn('返回主机列表').click();
+    assert.ok(await list.locator('.host-candidate').isHidden());
+    await list.getByText(/记录归属待核实/).click();
     await list.locator('.host-candidate').click();
     await connections.getByText('work-3').waitFor();
     assert.equal(hostQueries.at(-1),candidate.host);
@@ -336,9 +338,10 @@ async function mock(route){
     await list.getByText(data.devices_hint).waitFor();
     assert.ok(await el('#create').isHidden());
     await list.getByText(discovered.name).click();
-    await connections.getByText('尚未配置接入入口').waitFor();
+    await connections.getByText('新连接').waitFor();
     await connections.getByText(data.devices_hint).waitFor();
-    assert.ok(await adopt('new-1').isDisabled());
+    assert.equal(await adopt('new-1').count(),0);
+    assert.equal(await connections.locator('thead th').count(),3);
     assert.ok(await el('#create').isHidden());
     assert.deepEqual(errors,[]);
   }finally{await browser.close()}

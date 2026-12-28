@@ -190,6 +190,13 @@ class HostInventory(TestCase):
             self.assertCountEqual([(c["registration"], c["host"], c["channel"]) for c in detail["connections"]],
                                   [("one", "oic-one", "chan-one"), ("two", "oic-two", "chan-two")])
             self.assertTrue(all(c["linked"] and c["status"] == "unknown" for c in detail["connections"]))
+        self.db.put("fleet_host", "two", dict(self.db.get("fleet_host", "two"), last_seen=0))
+        parent, = self.inspect()["items"]
+        self.assertTrue(parent["online"])
+        copy, = [i for i in parent["instances"] if i.get("registration") == "two"]
+        self.assertEqual(copy["status"], "unavailable")
+        self.assertEqual(self.db.get("fleet_instance", "copy")["status"], "healthy")
+        self.db.put("fleet_host", "two", dict(self.db.get("fleet_host", "two"), last_seen=now()))
         plan = self.maintenance(registrations["two"]["host"])
         result = fleet.interact(self.db, "@local", "apply", dict(plan_ref=plan["plan_ref"], confirm=True))
         self.assertEqual(result["host"], "two")

@@ -85,8 +85,8 @@ const hostCenter=(()=>{
       node('summary','','有 '+data.unresolved.length+' 个部署的位置待核实'),
       inventoryTable(['应用 / 部署','环境','原因'],data.unresolved.map(d=>[
         node('div','',node('b','',d.application),node('small','',d.deployment)),d.environment,d.reason]))));
-    if(candidates.length)list.append(node('section','host-pending',
-      node('div','sectionHead',node('h2','','归属待核实'),node('small','grow','可能属于已有主机，暂不计入主机总数。点击查看详情。')),
+    if(candidates.length)list.append(node('details','host-pending',
+      node('summary','',candidates.length+' 条记录归属待核实，暂不计入主机总数'),
       inventoryTable(['待核实记录','状态',''],candidates.map(h=>[
         itemName(name(h),h.platform,svg('machines','directory-art'),()=>toHost(h.host),'host-candidate'),state(h),svg('right')]))));
     if(data.devices_hint)list.append(node('p','host-notice',data.devices_hint));
@@ -148,17 +148,21 @@ const hostCenter=(()=>{
   }
   function connectionCard(data,h){
     const connections=h.connections||[];
+    const showLinks=data.enabled||connections.some(c=>c.linked);
+    const headers=['连接名称 / 标识','通道','状态'];
+    if(showLinks)headers.push('接管');
     const rows=connections.map(c=>{
+      const row=[node('div','',node('b','',name(c)),c.name&&c.name!==c.host?node('small','',c.host):null),
+        c.channel||'—',c.status==='unknown'?badge('待核实'):heartbeat(c.online)];
+      if(!showLinks)return row;
       const registration=h.registrations?.find(r=>r.host===c.registration);
       const action=c.linked?badge('已接管','ok'):button('接管主机',()=>join(data,'',h,c),'normal','link');
       if(!c.linked)action.disabled=!data.enabled||!c.online||!c.can_adopt;
       const hint=action.disabled?c.hint||(!c.online?'请等待连接上线。':data.hint||'暂不可接管。'):'';
-      return [node('div','',node('b','',name(c)),c.name&&c.name!==c.host?node('small','',c.host):null),
-        c.channel||'—',c.status==='unknown'?badge('待核实'):heartbeat(c.online),
-        node('div','',action,registration?node('small','',button(label(registration),()=>toHost(h.host,registration.host),'ref')):
+      return [...row,node('div','',action,registration?node('small','',button(label(registration),()=>toHost(h.host,registration.host),'ref')):
           hint?node('small','',hint):null)];
     });
-    const content=rows.length?inventoryTable(['连接名称 / 标识','通道','状态','接管'],rows):
+    const content=rows.length?inventoryTable(headers,rows):
       node('p','host-notice',data.devices_hint||'这台主机暂未关联 OIC 连接。');
     const card=viewCard('OIC 连接',content,
       rows.length?node('small','',connections.filter(c=>c.online).length+' / '+rows.length+' 在线'):null);
