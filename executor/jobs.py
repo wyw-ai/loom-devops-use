@@ -49,6 +49,62 @@ def remember(db, op, dep):
     finish(db, op, "succeeded", actual=dep.get("release_id"), health=dep["health"])
 
 
+def observed_slot(site, dep):
+    """A Compose handoff pins an existing container, not a runtime recipe."""
+    env = site["environments"][dep["environment"]]
+    slot = env.get("slots", {}).get(dep["name"], {})
+    return any("observation" in unit for unit in slot.get("units", {}).values())
+
+
+def _observed_health(units):
+    if units and all(row["state"] == "match" and row["ready"] for row in units):
+        return "healthy", None
+    if any(row["state"] == "absent" or row["reason"] == "not_ready" for row in units):
+        return "unhealthy", "health_failed"
+    # A different identity, or no evidence, says nothing about service availability.
+    if any(row["state"] == "drift" for row in units):
+        return "unknown", "observation_drift"
+    return "unknown", "observation_unverified"
+
+
+def _probe_observed(db, site, op, dep, release, incident):
+    """Record a fresh read-only observation without invoking reconciliation."""
+    from manager import adoption
+
+    try:
+        save(db, op, "probe", provider="observation")
+        evidence = adoption.probe_observed(db, site, dep, release)
+        health, code = _observed_health(evidence["units"])
+        with db.atomic():
+            adoption.record_observed(db, site, dep, release, evidence)
+            dep.update(health=health, observed_at=evidence["at"], revision=dep["revision"] + 1)
+            db.put("deployment", dep["deployment"], dep)
+            alert = db.get("incident", incident) if incident else None
+            if alert:
+                require(alert["deployment"] == dep["deployment"], "not_found")
+            result = dict(health=health, actual=dep["release_id"])
+            if health == "healthy":
+                if alert and alert["state"] == "open":
+                    db.put("incident", incident, dict(alert, state="resolved", resolved_by=op["operation_id"]))
+                return finish(db, op, "succeeded", **result)
+            if health == "unhealthy":
+                if not alert or alert["state"] != "open":
+                    incident = new("incident")
+                    db.put("incident", incident, dict(
+                        incident=incident, project=op["project"], environment=op["environment"],
+                        deployment=dep["deployment"], operation_id=op["operation_id"],
+                        state="open", code=code, at=evidence["at"]))
+                result["incident"] = incident
+            return finish(db, op, "failed", code=code, **result)
+    except psycopg.Error:
+        raise
+    except Exception as exc:
+        # No mutation was attempted on the host. A stale observation or provider
+        # failure is a definite probe failure, even on a remote executor.
+        return finish(db, op, "failed", code=getattr(exc, "code", "observation_unverified"),
+                      health="unknown")
+
+
 def run(db, op):
     site = db.site()
     key = op["operation_id"]
@@ -199,6 +255,8 @@ def run(db, op):
             remember(db, op, deployed)
         return
     release = db.get("release", old["release_id"])
+    if a == "healthcheck" and observed_slot(site, old):
+        return _probe_observed(db, site, op, old, release, inputs.get("incident"))
     slot = rt.config_for(site["environments"][op["environment"]], old["name"], release)
     slot = resources.runtime_slot(db, slot, old, release)
     if a == "set_ingress":

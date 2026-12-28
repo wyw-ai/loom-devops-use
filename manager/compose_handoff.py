@@ -9,16 +9,17 @@ from copy import deepcopy
 
 from manager import adoption
 from manager.plan import deployment_ref
+from manager.provenance import unit_digests
 from manager.state import now
 from manager.unit_handoff import _MANIFEST, _stage
 from manager.units import slot_for
 from providers import live_inventory, runtime
 from providers.github import canonical
-from sdk.contract import compact, digest, fields, label, require
+from sdk.contract import compact, digest, fields, label, new, require
 
 
-def materialize(site, changes):
-    for transfer in changes.values():
+def materialize(site, changes, identities=None):
+    for handoff, transfer in changes.items():
         env = site["environments"][transfer["environment"]]
         old = env["slots"][transfer["parent_name"]]
         require(old["compose"] == transfer["compose"] and old.get("adopt_only"), "handoff_conflict")
@@ -31,10 +32,70 @@ def materialize(site, changes):
         for slot_name, slot in transfer["slots"].items():
             for name, unit in slot["units"].items():
                 obs = env["slots"][slot_name]["units"][name]["observation"]
+                key = deployment_ref(transfer["environment"], slot_name)
+                approval = (identities or {}).get(key)
+                if approval:
+                    require(approval["handoff"] == handoff and approval["unit"] == name
+                            and approval["original"] == obs["identity"], "handoff_conflict")
+                    obs["identity"] = approval["identity"]
                 if "probe_slot" in obs:
                     local = env["slots"][obs["probe_slot"]]["units"][obs["probe_unit"]]["local"]
                     obs["local"] = local
     return site
+
+
+def review_container(db, key, *, apply=None):
+    """Operator-only, two-pass review of one replacement. Never mutate the original transfer."""
+    with db.atomic():
+        site, dep, _, release, stamp = adoption._baseline(db, key, None)
+        slot = slot_for(site, dep)
+        prior = db.get("adoption", key)
+        require(prior["scope"] == adoption.scope(site, dep, release), "release_changed")
+        require(slot.get("adopt_only") and not dep.get("handed_off")
+                and key == deployment_ref(dep["environment"], dep["name"])
+                and dep.get("replicas", 1) == 1 and len(slot.get("units", {})) == 1,
+                "invalid_adoption_target")
+        name, = slot["units"]
+        conf = slot["units"][name]
+        require(conf.get("provider") == "docker" and "members" not in conf
+                and conf.get("observation") and release["spec"]["sequence"] == [name],
+                "invalid_adoption_target")
+        obs = conf["observation"]
+        owners = [(k, t) for k, t in db.all("compose_handoff").items()
+                  if t["environment"] == dep["environment"] and dep["name"] in t["slots"]]
+        require(len(owners) == 1, "handoff_conflict")
+        handoff, transfer = owners[0]
+        original = transfer["slots"][dep["name"]]["units"][name]["observation"]
+        require(obs["project"] == transfer["compose"], "handoff_conflict")
+    details = {}
+    fact = live_inventory.capture_container(obs["project"], name, peer=obs.get("peer"),
+                source_files=obs.get("source_files"), local=obs.get("local"), details=details)
+    require(fact["digest"] == unit_digests(release).get(name), "image_changed")
+    require(fact["files"] == obs["files"], "source_changed")
+    require(fact["state"] == "match" and fact["ready"] is True, "health_failed")
+    facts = {name: fact}
+    proposal = dict(handoff=handoff, unit=name, original=original["identity"],
+                    previous_identity=obs["identity"], identity=fact["identity"])
+    fingerprint = digest([stamp, proposal, facts])
+    result = dict(deployment=key, release_id=dep["release_id"], compose=obs["project"],
+                  unit=name, image=fact["digest"], container=details,
+                  changed=obs["identity"] != fact["identity"], recorded=False, fingerprint=fingerprint)
+    if apply is None:
+        return result
+    require(result["changed"] and apply == fingerprint, "stale_observation")
+    with db.atomic():
+        require(adoption._baseline(db, key, None)[-1] == stamp, "stale_observation")
+        at = now()
+        db.put("compose_identity", key, dict(proposal, at=at, fingerprint=fingerprint))
+        current = db.site()
+        require(slot_for(current, dep)["units"][name]["observation"]["identity"] == fact["identity"],
+                "handoff_conflict")
+        receipt = dict(at=at, scope=adoption.scope(current, dep, release), fingerprint=fingerprint,
+                       units=adoption._units(release, facts), facts=digest(facts))
+        db.put("adoption", key, receipt)
+        db.put("adoption_history", new("review"), dict(receipt, deployment=key, container_review=proposal,
+               previous=dep["release_id"], target=dep["release_id"]))
+    return dict(result, recorded=True)
 
 
 def _group(db, key):

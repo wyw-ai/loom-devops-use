@@ -5,7 +5,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from manager import adoption, api, compose_handoff, plan
+from executor import jobs
+from manager import adoption, api, compose_handoff, maintenance, plan
 from manager.state import Store
 from sdk.contract import Refusal, compact, digest
 
@@ -55,6 +56,120 @@ class ComposeHandoff(TestCase):
 
     def inspect(self, key):
         return api.call(self.db, "@local", "interaction.inspect", dict(deployment=key))
+
+    def probe(self, key, **kwargs):
+        args = dict(deployment=key, **kwargs)
+        op = api.call(self.db, "@local", "healthcheck", args)
+        with patch("manager.routing.apply") as apply, patch("manager.routing.record") as record:
+            jobs.drain(self.db)
+            apply.assert_not_called()
+            record.assert_not_called()
+        return api.call(self.db, "@local", "get_operation", dict(operation_id=op["operation_id"]))
+
+    def test_read_only_probe_refreshes_evidence_and_resolves_only_requested_incident(self):
+        key = self.transfer(self.transfer()["fingerprint"])["deployments"]["worker"]
+        dep = self.db.get("deployment", key)
+        self.db.put("deployment", key, dict(dep, health="unhealthy"))
+        prior = self.db.get("adoption", key)
+        self.db.put("adoption", key, dict(prior, at=0))
+        for incident in ("old", "other"):
+            self.db.put("incident", incident, dict(incident=incident, deployment=key,
+                        state="open", code="adoption_blocked"))
+        self.assertEqual(self.inspect(key)["health"], "unknown")
+        with patch("providers.live_inventory.capture_container", wraps=self.capture) as sample:
+            result = self.probe(key, incident="old")
+            self.assertEqual(sample.call_count, 1)
+        self.assertEqual((result["status"], result["health"]), ("succeeded", "healthy"))
+        self.assertEqual(result["actual"], dep["release_id"])
+        self.assertEqual(self.db.get("incident", "old")["resolved_by"], result["operation_id"])
+        self.assertEqual(self.db.get("incident", "other")["state"], "open")
+        current = self.db.get("deployment", key)
+        self.assertEqual(current, dict(dep, observed_at=current["observed_at"], revision=dep["revision"] + 1))
+        self.assertEqual(self.db.get("adoption", key)["at"], current["observed_at"])
+        self.assertEqual(self.db.get("adoption", key)["scope"], prior["scope"])
+        info = self.inspect(key)
+        self.assertEqual(info["health"], "healthy")
+        self.assertEqual(info["consistency"]["state"], "verified")
+        self.assertIn("observed_container", info["consistency"]["blockers"])
+        self.assertIn("rollback_unverified", info["consistency"]["blockers"])
+        blocked = api.call(self.db, "@local", "preflight", dict(
+            action="change_runtime", input=dict(deployment=key, intent="restart")))
+        self.assertEqual(blocked["code"], "adoption_blocked")
+
+    def test_probe_distinguishes_drift_unknown_and_real_failure(self):
+        key = self.transfer(self.transfer()["fingerprint"])["deployments"]["worker"]
+        with patch.dict(self.facts["worker"], identity=digest("replacement")):
+            result = self.probe(key)
+        self.assertEqual((result["status"], result["health"], result["code"]),
+                         ("failed", "unknown", "observation_drift"))
+        self.assertEqual(self.inspect(key)["consistency"]["state"], "drift")
+        self.assertFalse(self.db.all("incident"))
+        with patch("providers.live_inventory.capture_container", side_effect=Refusal("health_failed")):
+            result = self.probe(key)
+        self.assertEqual((result["status"], result["health"], result["code"]),
+                         ("failed", "unhealthy", "health_failed"))
+        self.assertEqual(self.db.get("deployment", key)["health"], "unhealthy")
+        self.assertEqual(self.inspect(key)["health"], "unhealthy")
+        ref = result["incident"]
+        with patch("providers.live_inventory.capture_container", side_effect=Refusal("not_installed")):
+            absent = self.probe(key, incident=ref)
+        self.assertEqual(absent["incident"], ref)
+        self.assertEqual(absent["health"], "unhealthy")
+        self.assertEqual(self.inspect(key)["health"], "unhealthy")
+        with patch("providers.live_inventory.capture_container", side_effect=OSError("host unavailable")):
+            result = self.probe(key, incident=ref)
+        self.assertEqual((result["status"], result["health"], result["code"]),
+                         ("failed", "unknown", "observation_unverified"))
+        self.assertEqual(self.db.get("incident", ref)["state"], "open")
+        self.assertEqual(len(self.db.all("incident")), 1)
+        self.assertEqual(self.db.get("deployment", key)["health"], "unknown")
+        self.assertEqual(self.probe(key, incident=ref)["health"], "healthy")
+        self.assertEqual(self.db.get("incident", ref)["state"], "resolved")
+
+    def test_probe_rejected_at_commit_is_terminal_without_overwriting_status(self):
+        key = self.transfer(self.transfer()["fingerprint"])["deployments"]["worker"]
+        prior = self.db.get("deployment", key)
+        receipt = self.db.get("adoption", key)
+        newer = dict(prior, revision=prior["revision"] + 1, health="unknown")
+
+        def concurrent_change(*args, **kwargs):
+            self.db.put("deployment", key, newer)
+            return self.capture(*args, **kwargs)
+
+        with patch("providers.live_inventory.capture_container", side_effect=concurrent_change):
+            result = self.probe(key)
+        self.assertEqual((result["status"], result["health"], result["code"]),
+                         ("failed", "unknown", "stale_observation"))
+        self.assertEqual(self.db.get("deployment", key), newer)
+        self.assertEqual(self.db.get("adoption", key), receipt)
+        self.assertFalse(self.db.all("incident"))
+        self.assertFalse(self.db.pending())
+
+    def test_observed_slot_monitor_never_attempts_recovery_or_update(self):
+        key = self.transfer(self.transfer()["fingerprint"])["deployments"]["worker"]
+        grant = dict(projects=["worker"], environments=["production"], deployments=[key],
+                     actions=["healthcheck", "get_operation", "check_updates"])
+        self.site["grants"] = dict(watcher=grant)
+        self.site["windows"] = {"always": list(range(24))}
+        (self.db.path / "site.json").write_text(compact(self.site))
+        dep = self.db.get("deployment", key)
+        dep.update(previous="previous", policy=dict(on_failure="rollback", auto_update=["project"],
+                                                   window="always"))
+        self.db.put("deployment", key, dep)
+        self.db.put("monitor", key, dict(revision=dep["release_id"], failures=1))
+        cfg = dict(actor="watcher", seconds=10, rollback=True, update=True)
+        with patch.object(maintenance, "submit") as submit, patch.object(maintenance, "call", wraps=api.call) as call:
+            with patch("providers.live_inventory.capture_container", side_effect=Refusal("health_failed")):
+                maintenance.observe(self.db, dep, cfg)
+            watch = self.db.get("monitor", key)
+            self.assertEqual(watch["failures"], 0)
+            self.assertEqual(watch["quarantine"], [])
+            self.assertEqual(self.db.get("incident", watch["incident"])["state"], "open")
+            with patch.object(maintenance, "now", return_value=maintenance.now() + 15000):
+                maintenance.observe(self.db, self.db.get("deployment", key), cfg)
+            self.assertEqual(self.db.get("incident", watch["incident"])["state"], "resolved")
+            self.assertNotIn("check_updates", [c.args[2] for c in call.call_args_list])
+            submit.assert_not_called()
 
     def test_commit_archives_parent_and_preserves_consumers_across_reopen(self):
         preview = self.transfer()
@@ -107,6 +222,57 @@ class ComposeHandoff(TestCase):
         self.assertEqual(info["health"], "unknown")
         self.assertEqual(info["consistency"]["state"], "drift")
         self.assertFalse(self.db.all("operation"))
+
+    def test_explicit_container_review_is_scoped_durable_and_does_not_clear_health(self):
+        refs = self.transfer(self.transfer()["fingerprint"])["deployments"]
+        key = refs["gateway"]
+        original = self.db.all("compose_handoff")
+        other = self.db.get("adoption", refs["worker"])
+        self.facts["gateway"]["identity"] = digest("replacement")
+        self.assertEqual(self.probe(key)["code"], "observation_drift")
+        before = self.db.get("deployment", key)
+        preview = compose_handoff.review_container(self.db, key)
+        self.assertTrue(preview["changed"])
+        self.assertFalse(self.db.all("compose_identity"))
+        recorded = compose_handoff.review_container(self.db, key, apply=preview["fingerprint"])
+        self.assertTrue(recorded["recorded"])
+        self.assertEqual(original, self.db.all("compose_handoff"))
+        self.assertEqual(other, self.db.get("adoption", refs["worker"]))
+        self.assertEqual(before, self.db.get("deployment", key))
+        self.assertTrue(any("container_review" in h for h in self.db.all("adoption_history").values()))
+        with self.assertRaisesRegex(Refusal, "stale_observation"):
+            compose_handoff.review_container(self.db, key, apply=preview["fingerprint"])
+        reopened = self.db.reopen()
+        self.addCleanup(reopened.close)
+        self.assertFalse(adoption.refresh(reopened, key)["changed"])
+        self.assertEqual(self.probe(key)["health"], "healthy")
+        self.assertIn("observed_container", self.inspect(key)["consistency"]["blockers"])
+        self.facts["gateway"]["identity"] = digest("third")
+        self.assertEqual(self.probe(key)["code"], "observation_drift")
+        again = compose_handoff.review_container(self.db, key)
+        compose_handoff.review_container(self.db, key, apply=again["fingerprint"])
+        self.assertEqual(self.probe(key)["health"], "healthy")
+
+    def test_review_rechecks_identity_artifacts_and_ownership_at_confirmation(self):
+        refs = self.transfer(self.transfer()["fingerprint"])["deployments"]
+        key = refs["worker"]
+        fact = self.facts["worker"]
+        fact["identity"] = digest("replacement")
+        receipt = self.db.get("adoption", key)
+        preview = compose_handoff.review_container(self.db, key)
+        for change, code in ((dict(identity=digest("race")), "stale_observation"),
+                             (dict(files=[digest("new")]), "source_changed"),
+                             (dict(digest="sha256:" + digest("new")), "image_changed"),
+                             (dict(ready=False), "health_failed")):
+            with self.subTest(code=code), patch.dict(fact, **change), self.assertRaisesRegex(Refusal, code):
+                compose_handoff.review_container(self.db, key, apply=preview["fingerprint"])
+        with patch("providers.live_inventory.capture_container", side_effect=Refusal("network_changed")):
+            with self.assertRaisesRegex(Refusal, "network_changed"):
+                compose_handoff.review_container(self.db, key, apply=preview["fingerprint"])
+        with self.assertRaisesRegex(Refusal, "stale_observation"):
+            compose_handoff.review_container(self.db, refs["gateway"], apply=preview["fingerprint"])
+        self.assertEqual(receipt, self.db.get("adoption", key))
+        self.assertFalse(self.db.all("compose_identity"))
 
     def test_resample_rejects_changed_identity_image_or_mounted_file(self):
         fingerprint = self.transfer()["fingerprint"]

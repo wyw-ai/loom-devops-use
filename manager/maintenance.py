@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 
-from executor.jobs import drain
+from executor.jobs import drain, observed_slot
 from manager.api import call
 from manager.plan import active as active_deployments, source_identity
 from manager.state import Grant, now
@@ -61,6 +61,14 @@ def observe(db, dep, cfg, *, active=lambda: True):
     result = call(db, actor, "get_operation", dict(operation_id=op["operation_id"]))
     current = db.get("deployment", ref)
     if current["release_id"] != dep["release_id"] or current["state"] != "running":
+        return
+    if observed_slot(site, current):
+        # An observed container can be monitored, never rolled back or updated
+        # from a probe. Keep the monitor's own alert for a later successful check.
+        if result["status"] in ("failed", "succeeded"):
+            watch.update(failures=0, incident=None if result["status"] == "succeeded"
+                         else result.get("incident", watch.get("incident")))
+            db.put("monitor", ref, watch)
         return
     if result["status"] == "failed":
         watch.update(failures=watch["failures"] + 1, incident=result.get("incident"))

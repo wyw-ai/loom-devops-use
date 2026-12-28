@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from manager import catalog, store, store_install, store_reuse
+from manager import adoption, catalog, store, store_install, store_reuse
 from manager.options import Catalog
 from manager.state import Grant
 from manager.store_sources import default
@@ -16,9 +16,9 @@ PATH = "deploy/api/deployment.yaml"
 class StoreReuse(unittest.TestCase):
     def setUp(self):
         self.db = Mock(site_id="site")
-        self.tables = dict(project={}, deployment={}, release={})
+        self.tables = dict(project={}, deployment={}, release={}, adoption={})
         self.db.all.side_effect = self.tables.__getitem__
-        self.db.get.side_effect = lambda kind, name, required: self.tables[kind].get(name)
+        self.db.get.side_effect = lambda kind, name, required=True: self.tables[kind].get(name)
         self.access = dict(actions=["status", "discover", "preflight"], projects=["*"],
                            deployments=["*"], sources=["*"], environments=["lab"],
                            catalog_links=["lab"], resources=["*"])
@@ -107,15 +107,25 @@ class StoreReuse(unittest.TestCase):
         self.items["front"]["key"] = "another/front"
         self.assertFalse(self.resolve("front"))
 
-    def test_compose_reconciliation_requires_unit_image_and_repo(self):
+    def observed(self):
         dep = self.managed()
         entry = self.items["ra"]
         repo, pin = entry["source"]["repository"], "sha256:" + "7" * 64
+        self.tables["project"]["orders"].update(project="orders", revision=1)
         self.site["sources"]["src"] = dict(project="orders", current="r1",
             upstream=dict(kind="manual", repository=repo),
+            revisions=dict(r1=dict(path="/snapshots/orders", digest="a" * 64)),
             provenance={pin: dict(unit="ra", digest=pin, repository=repo)})
         self.env["slots"]["blue"].update(adopt_only=True, units={"ra": dict(observation={})})
-        self.tables["release"]["R"]["artifacts"] = {"ra": pin}
+        rel = self.tables["release"]["R"]
+        rel.update(artifacts={"ra": pin}, digest="a" * 64, manifest=PATH, release_id="R")
+        self.tables["adoption"]["blue"] = dict(at=adoption.now(), scope=adoption.scope(self.site, dep, rel),
+            units=[dict(name="ra", ready=True, state="match", rollback_verified=False)])
+        return dep
+
+    def test_compose_reconciliation_requires_unit_image_and_repo(self):
+        dep = self.observed()
+        pin = self.tables["release"]["R"]["artifacts"]["ra"]
         self.assertEqual(self.resolve("ra")["ra"]["state"], "reuse")
         self.assertEqual(self.resolve("ra", mode="update")["ra"]["state"], "blocked")
         self.tables["release"]["R"]["artifacts"]["ra"] = "sha256:" + "8" * 64
@@ -129,6 +139,40 @@ class StoreReuse(unittest.TestCase):
         self.assertIn("记录", row["hint"])
         self.assertNotIn("deployment", row)
         self.db.put.assert_not_called()
+
+    def test_live_identity_must_remain_verified_even_with_healthy_registration(self):
+        dep = self.observed()
+        receipt = self.tables["adoption"]["blue"]
+        row = self.resolve("ra")["ra"]
+        self.assertEqual(row["deployment"], "blue")
+        self.verify(row)
+        for change in (dict(at=adoption.now() - adoption.MAX_AGE_MS - 1), dict(scope="other"),
+                       dict(units=[dict(receipt["units"][0], state="drift")]),
+                       dict(units=[dict(receipt["units"][0], state="unknown")])):
+            with self.subTest(change=change), patch.dict(receipt, change):
+                self.assertEqual(self.resolve("ra")["ra"]["code"], "deployment_review_required")
+                with self.assertRaisesRegex(Refusal, "store_verification_failed"):
+                    self.verify(row)
+        with patch.dict(self.site["sources"]["src"]["revisions"]["r1"], digest="b" * 64):
+            self.assertEqual(self.resolve("ra")["ra"]["state"], "blocked")
+        self.tables["adoption"].clear()
+        self.assertEqual(self.resolve("ra")["ra"]["state"], "blocked")
+        self.linked("verified", "ra", "Independent")
+        fallback = self.resolve("ra")["ra"]
+        self.assertEqual(fallback["_reuse"]["kind"], "link")
+        self.assertIn("记录", fallback["hint"])
+        self.assertNotIn("deployment", fallback)
+        self.assertEqual(dep["health"], "healthy")
+        self.db.put.assert_not_called()
+
+    def test_resource_alias_cannot_bypass_a_provider_identity_mismatch(self):
+        self.observed()
+        self.env["resources"]["cache"] = dict(capabilities=["redis"], deployment="blue")
+        self.env["slots"]["blue"]["provides"] = dict(database=dict(capabilities=["postgres"]))
+        self.tables["adoption"]["blue"]["scope"] = "prior"
+        steps = self.resolve("redis", "postgres")
+        for key in ("redis", "postgres"):
+            self.assertEqual(steps[key]["code"], "deployment_review_required")
 
     def test_linked_services_are_not_managed_or_rebound(self):
         self.linked("control", "postgres", "管理库")

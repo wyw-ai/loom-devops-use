@@ -6,7 +6,7 @@ consumers to it. Binding and allocation still go through manager.resources.
 import re
 from typing import NamedTuple
 
-from manager import catalog as links, resources
+from manager import adoption, catalog as links, resources
 from manager.options import Catalog
 from providers.github import canonical
 from sdk.contract import Refusal, digest, require
@@ -68,9 +68,20 @@ def _observed(source, entry, slot, release):
             and slot.get("units", {}).get(unit, {}).get("observation") is not None)
 
 
-def _ready(dep):
-    return (dep.get("state") == "running" and dep.get("health") == "healthy"
-            and not dep.get("handed_off") and not dep.get("taken_over"))
+def _ready(cat, dep):
+    if (dep.get("state") != "running" or dep.get("health") != "healthy"
+            or dep.get("handed_off") or dep.get("taken_over")):
+        return False
+    slot = cat.site["environments"][dep["environment"]].get("slots", {}).get(dep["name"], {})
+    if slot.get("project") != dep["project"]:
+        return False
+    review = adoption.describe(cat.db, cat.site, cat.grant, dep, summary=True)
+    if not review:
+        return not any("observation" in unit for unit in slot.get("units", {}).values())
+    # The registered health can outlive the verified identity. Reuse needs a
+    # current match, but does not require permission or a recipe to replace it.
+    return (review["state"] == "verified" and review["unit_count"] > 0
+            and not {"unit_unavailable", "source_conflict"}.intersection(review["blockers"]))
 
 
 def _deployments(cat, environment, entry, binding, cache):
@@ -97,7 +108,7 @@ def _deployments(cat, environment, entry, binding, cache):
         valid = (release.get("source") == src and release.get("project") == app
                  and release.get("release_id", rid) == rid and release.get("revision")
                  and release.get("manifest", project.get("manifest")) == project.get("manifest")
-                 and slot.get("project") == app and _ready(dep))
+                 and _ready(cat, dep))
         meta = dict(application=app, deployment=ref, slot=dep["name"], source=src,
                     revision=release.get("revision"), release_id=rid)
         yield _Instance("deployment", app + " / " + dep["name"], bool(valid), meta, meta)
@@ -118,12 +129,12 @@ def _resources(cat, env, environment, entry):
             dep = cat.deps.get(owner)
             if not dep or dep["environment"] != environment:
                 continue
-            ready = _ready(dep)
+            ready = _ready(cat, dep)
         yield _Instance("resource", key, ready, [key, resource], {})
     if _official(entry):
         for ref, name, owner, offer in resources._offers(cat.db, env, cat.deps, environment):
             if cat.grant.has("resources", ref) and entry["id"] in offer.get("capabilities", []):
-                yield _Instance("resource", owner["name"] + " / " + name, _ready(owner),
+                yield _Instance("resource", owner["name"] + " / " + name, _ready(cat, owner),
                                 [ref, owner.get("release_id"), offer], {})
 
 

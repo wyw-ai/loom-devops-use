@@ -266,7 +266,7 @@ def _bound_file(value, mounts):
     return value
 
 
-def capture_container(project, service, *, peer=None, source_files=None, local=None):
+def capture_container(project, service, *, peer=None, source_files=None, local=None, details=None):
     """Observe an existing Compose service. Its identity alone cannot authorize a rebuild."""
     try:
         row = _containers(label(project), label(service))
@@ -297,6 +297,10 @@ def capture_container(project, service, *, peer=None, source_files=None, local=N
                     for name, net in (row["networks"] or {}).items()}
         identity = digest([project, service, row["id"], row["name"], row["hash"], row["image"],
                            row["ports"], mode, networks, mounts, peer, paths, files])
+        if details is not None:
+            # Only the explicit host CLI receives this review summary, never the API or journal.
+            details.update(id=row["id"], config_hash=row["hash"], networks=sorted(networks),
+                           ports=sorted((row["ports"] or {}).keys()), mounts=sorted(mounts), peer=peer)
         return _result("match", "verified", ready=True, digest=row["image"], identity=identity, files=files)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         raise Refusal("provider_unavailable") from None
@@ -473,6 +477,9 @@ def observe(site, deployment, release):
                 result[name] = _result("unknown", "unsupported_provider")
         except _ERRORS as exc:
             code = getattr(exc, "code", None)
+            if code == "not_installed":
+                result[name] = _result("absent", "not_installed")
+                continue
             reason = {
                 "replica_mount_changed": "mounts_changed",
                 "replica_slot_changed": "network_changed",

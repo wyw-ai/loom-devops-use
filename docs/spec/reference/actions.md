@@ -25,7 +25,7 @@
 | inspect | 无参数列目录，application、environment、deployment 三选一查详情，或用 query 查找对象。view=network 查看网络，view=replicas 加 deployment 查看副本，view=distribution 查软件包 | 查看状态及部署健康、入口与版本。部署上的 `running_replicas` 汇总已确认的运行成员数，停止或移除为 0，缺少清单时省略。`replicas` 表示可选的扩缩设置。明确需查更新时对部署请求 updates |
 | history | application、environment、deployment 三选一，kind?, ref?, limit?, cursor?。分发记录另用 view=distribution | 有权查看的版本、操作、备份、故障或分发批次 |
 | diagnose | deployment 或 operation_id，view?, since?, limit?, cursor?。traffic 传 route，replica_logs 传 deployment 和 replica | 排查失败原因。日志另授权 |
-| healthcheck | deployment, incident? | 按已登记的探针执行真实检查，返回操作号。同一环境中不同应用的不同部署可以同时提交检查，按操作号确认各自结果。同一应用、环境变更和结果未明的操作仍遵循互斥规则。 |
+| healthcheck | deployment, incident? | 按已登记的探针执行真实检查，返回操作号。同一环境中不同应用的不同部署可以同时提交检查，按操作号确认各自结果。同一应用、环境变更和结果未明的操作仍遵循互斥规则。拆分接管的容器只读取运行证据。若返回 `observation_drift` 或 `observation_unverified`，请查 `inspect` 的 `consistency`，缺少核验不代表业务宕机。身份变化需由执行宿主复核，不能通过重启或反复探测消除。 |
 
 ### 写代码前查开发约定
 

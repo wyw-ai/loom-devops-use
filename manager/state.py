@@ -248,7 +248,7 @@ class Store:
         containers = self.all("compose_handoff")
         if containers:
             from manager.compose_handoff import materialize
-            materialize(site, containers)
+            materialize(site, containers, self.all("compose_identity"))
         return site
 
     def site(self):

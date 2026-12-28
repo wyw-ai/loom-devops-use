@@ -545,7 +545,8 @@ def add_consistency(db, site, grant, dep, result, *, summary=False):
         if view:
             result["consistency"] = view
             if view["state"] != "verified" and ("health" in result or "running_replicas" in result):
-                result.update(running_replicas=None, registered_health=result.get("health"), health="unknown")
+                result.update(running_replicas=None, registered_health=result.get("health"),
+                              health=view.get("observed_health", "unknown"))
 
 
 def describe_units(db, site, deployment, result):

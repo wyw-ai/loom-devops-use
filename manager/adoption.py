@@ -83,6 +83,8 @@ def describe(db, site, grant, dep, *, summary=False):
         state, hint = "unknown", "登记或核对时效已变。请在执行宿主重新核对，勿沿用旧结果。"
     elif "unit_drift" in blockers:
         state, hint = "drift", "实测与登记不同。请核对差异单元和数据挂载，禁止整组覆盖。"
+        if observed and any(row.get("reason") == "identity_changed" for row in rows):
+            hint = "容器身份已变化。请在执行宿主核对镜像、配置、挂载及网络后重新确认实例，健康检查不会自动接管。"
     elif "unit_unknown" in blockers:
         state = "partial" if "match" in states else "unknown"
         hint = "缺少执行宿主的有效回执，请核对实例、通道和归属。"
@@ -94,6 +96,9 @@ def describe(db, site, grant, dep, *, summary=False):
             hint = "已核对原容器和依赖。单实例未登记可无中断接替的副本和恢复方案，禁止直接替换或重启。"
     result = dict(state=state, observed_at=record["at"] // 1000, blockers=blockers,
                   unit_count=len(rows), hint=hint, source_binding=binding)
+    if observed and state == "drift" and any(
+            row["state"] == "absent" or row.get("reason") == "not_ready" for row in rows):
+        result.update(observed_health="unhealthy", hint="未找到登记的容器或服务未就绪。请核对运行状态后重新检查健康。")
     if summary:
         # A receipt renewal without a state change must not invalidate discovery cursors.
         result.pop("observed_at")
@@ -207,6 +212,55 @@ def materialize(site, records):
     return site
 
 
+def _collect(site, dep, release):
+    facts = live_inventory.observe(site, dep, release)["units"]
+    return dict(facts=facts, units=_units(release, facts), at=now())
+
+
+def _record(db, dep, prior, stamp, evidence):
+    key = dep["deployment"]
+    facts = evidence["facts"]
+    changed = prior["facts"] != digest(facts)
+    receipt = dict(prior, units=evidence["units"], facts=digest(facts), at=evidence["at"])
+    if changed:
+        receipt["fingerprint"] = digest([stamp, facts])
+        db.put("adoption_history", new("review"), dict(receipt, deployment=key,
+               previous=dep["release_id"], target=dep["release_id"]))
+    db.put("adoption", key, receipt)
+    return changed
+
+
+def _probe_stamp(db, site, dep, release):
+    key = dep["deployment"]
+    prior = db.get("adoption", key)
+    require(dep["state"] == "running" and not dep.get("handed_off")
+            and dep["release_id"] == release["release_id"]
+            and prior["scope"] == scope(site, dep, release), "release_changed")
+    return digest([dep, prior]), prior
+
+
+def probe_observed(db, site, dep, release):
+    """A queued probe already owns the job, so it cannot use the idle-host CLI."""
+    slot = slot_for(site, dep)
+    units = slot.get("units", {})
+    require(slot.get("adopt_only") and units and set(units) == set(release["spec"]["sequence"])
+            and all(u.get("provider") == "docker" and u.get("observation") for u in units.values()),
+            "invalid_adoption_target")
+    stamp, _ = _probe_stamp(db, site, dep, release)
+    return dict(_collect(site, dep, release), stamp=stamp)
+
+
+def record_observed(db, site, dep, release, evidence):
+    """Commit the same evidence as the health result under the caller's writer lock."""
+    require(db.in_transaction, "transaction_required")
+    current = db.get("deployment", dep["deployment"])
+    target = db.get("release", current["release_id"])
+    stamp, prior = _probe_stamp(db, db.site(), current, target)
+    require(current == dep and target == release and evidence["stamp"] == stamp
+            and scope(site, dep, release) == prior["scope"], "stale_observation")
+    _record(db, dep, prior, stamp, evidence)
+
+
 def refresh(db, key, *, expected=None):
     """Refresh facts for a previously reviewed identity. Do not adopt a new one."""
     with db.atomic():
@@ -215,18 +269,11 @@ def refresh(db, key, *, expected=None):
         if expected is not None:
             require(expected == stamp, "stale_observation")
         require(prior["scope"] == scope(site, dep, target), "release_changed")
-    facts = live_inventory.observe(site, dep, target)["units"]
-    rows = _units(target, facts)
+    evidence = _collect(site, dep, target)
     with db.atomic():
         require(_baseline(db, key, None)[-1] == stamp, "stale_observation")
-        changed = prior["facts"] != digest(facts)
-        receipt = dict(prior, units=rows, facts=digest(facts), at=now())
-        if changed:
-            receipt["fingerprint"] = digest([stamp, facts])
-            db.put("adoption_history", new("review"), dict(receipt, deployment=key,
-                   previous=dep["release_id"], target=dep["release_id"]))
-        db.put("adoption", key, receipt)
-    return dict(deployment=key, changed=changed, units=rows)
+        changed = _record(db, dep, prior, stamp, evidence)
+    return dict(deployment=key, changed=changed, units=evidence["units"])
 
 
 def renew_one(db, node):
@@ -313,6 +360,8 @@ def main():
     mode.add_argument("--release-id", help="Reconcile only a matching, previously used release")
     mode.add_argument("--separate", nargs="+", metavar="UNIT", help="Split independent local OIC packages")
     mode.add_argument("--compose-group", type=Path, help="Observe an existing Compose group from a reviewed JSON map")
+    mode.add_argument("--review-container", action="store_true",
+                      help="Review a replacement Compose container for an unchanged release")
     mode.add_argument("--refresh", action="store_true", help="Recheck an enrolled deployment")
     p.add_argument("--apply", metavar="REVIEWED_FINGERPRINT")
     args = p.parse_args()
@@ -323,6 +372,9 @@ def main():
                 from manager.compose_handoff import transfer
                 from sdk.contract import loads
                 result = transfer(db, label(args.deployment), loads(args.compose_group.read_bytes()), apply=args.apply)
+            elif args.review_container:
+                from manager.compose_handoff import review_container
+                result = review_container(db, label(args.deployment), apply=args.apply)
             elif args.refresh:
                 require(not args.apply, "invalid_fields")
                 result = refresh(db, label(args.deployment))

@@ -116,6 +116,9 @@ def inventory(db, site, grant, key):
             evidence = by_name.get(item["unit"])
             if not evidence or review["state"] == "unknown":
                 item["health"] = "unknown"
+            elif evidence["state"] != "match" and "observed_container" in review["blockers"]:
+                item["health"] = ("unhealthy" if evidence["state"] == "absent"
+                                  or evidence.get("reason") == "not_ready" else "unknown")
             elif evidence["state"] != "match":
                 item["health"] = "unknown" if evidence["ready"] else "unhealthy"
     if snapshot := cluster_snapshot(db, site, dep):
