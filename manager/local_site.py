@@ -41,7 +41,7 @@ def bootstrap(home, cfg, db, stack, port):
         if not path.exists():
             sources, slots = example(home, ingress=bool(edge)) if cfg["example"] else ({}, {})
             actions = ("discover status history get_operation diagnose preflight save_project "
-                       "build publish share_artifact deploy rollback change_runtime undeploy healthcheck").split()
+                       "build publish share_artifact deploy rollback change_runtime undeploy healthcheck manage_hosts").split()
             operator = dict(token_env=CONSOLE, actions=actions, approvals=actions,
                             projects=["hello"] if sources else [], sources=list(sources),
                             deployments=[deployment_ref("local", "web")] if slots else [], environments=["local"],

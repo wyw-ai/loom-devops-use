@@ -75,6 +75,46 @@ def cluster_snapshot(db, site, dep):
                        switching_replicas=switching, mixed_versions=len(versions) > 1)
 
 
+def remote_index(db, *, hosts=None, placements=None):
+    """Read one snapshot per listing. Do not expose host credentials or ports."""
+    from manager import fleet
+    if placements is None:
+        placements = fleet.instances(db)
+    if not placements:
+        return {}
+    if hosts is None:
+        hosts = fleet.active(db)
+    index = {}
+    for instance in placements:
+        host = hosts.get(instance["host"])
+        available = host and instance["environment"] in host["environments"] and fleet.online(host)
+        status = "running" if instance["status"] == "healthy" else "unhealthy"
+        row = dict(replica=instance["replica"], host=instance["host"], release_id=instance["release_id"],
+                   status=status if available else "unavailable", actions=[])
+        index.setdefault(instance["deployment"], []).append(row)
+    return index
+
+
+def remote_members(index, dep):
+    if not index:
+        return []
+    return [row if row["release_id"] == dep["release_id"] else dict(row, status="drift")
+            for row in index.get(dep["deployment"], ())]
+
+
+def include_remote(dep, result, rows):
+    """Project a total only on reads. Local replica settings still drive local operations."""
+    if not rows:
+        return
+    running = result.get("running_replicas")
+    base = dep.get("replicas", running)
+    ready = sum(row["status"] == "running" for row in rows)
+    result.update(base_replicas=base, remote_replicas=len(rows), running_remote_replicas=ready,
+                  replicas=base + len(rows) if isinstance(base, int) else None,
+                  running_replicas=running + ready if running is not None else None,
+                  max_replicas=None)
+
+
 def inventory(db, site, grant, key):
     dep = db.get("deployment", label(key))
     grant.check("status", dep)
@@ -133,6 +173,16 @@ def inventory(db, site, grant, key):
                 item.update(status="switching", health="unknown")
     elif config := profile(slot):
         result.update(config, rolling=dep.get("rolling", config["defaults"]))
+    # Route weights, drain, logs and terminal all use local slot membership.
+    # Keep executor receipts separate so none can be targeted by those actions.
+    remote = remote_members(remote_index(db), dep)
+    if key in site.get("host_management", {}).get("deployments", {}) and not remote:
+        result.update(replicas=len(items), running_replicas=sum(i["status"] == "running" for i in items))
+    if remote:
+        result["remote_instances"] = remote
+        if not review or review["state"] == "verified":
+            result["running_replicas"] = len(items) if dep["state"] == "running" else 0
+        include_remote(dep, result, remote)
     return result
 
 

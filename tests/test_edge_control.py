@@ -88,6 +88,70 @@ class PublicIngress(TestCase):
         self.db.put("deployment", self.dep, dep)
         check(0)
 
+    def test_executor_placements_are_visible_but_not_local_targets(self):
+        from manager import fleet
+        dep = self.db.get("deployment", self.dep)
+        dep.pop("replicas", None)
+        self.db.put("deployment", self.dep, dep)
+        self.t.slot["units"]["server"]["provider"] = "docker"
+        self.t.write()
+        profile = dict(release_id=dep["release_id"], runtime="docker", stateless=True,
+                       image="example/web@sha256:"+"1"*64, port=8080, health="/health")
+        cfg = dict(deployments={self.dep: profile})
+        self.assertEqual(fleet.deployment(self.db, cfg, self.dep)[0]["replicas"], 3)
+
+        def place(key, *, live=True, status="healthy", release=None):
+            self.db.put("fleet_host", key, dict(host=key, name=key, oi_host="oi-"+key, platform="linux",
+                source="script", capabilities=["docker"], resources={}, executor="executor-"+key,
+                maintenance=False, environments=["team"], last_seen=now() if live else 0, credential="never-show"))
+            self.db.put("fleet_instance", key, dict(host=key, deployment=self.dep, port=6999,
+                replica="remote-"+key, environment="team", application="demo", status=status,
+                release_id=release or dep["release_id"]))
+
+        place("one")
+        self.assertEqual(fleet.deployment(self.db, cfg, self.dep)[0]["replicas"], 4)
+        place("one", status="unhealthy")
+        from manager.state import Grant
+        site = dict(self.site, host_management=cfg)
+        operator = Grant(site, "operator")
+        candidate, = fleet.inventory(self.db, site, operator)["deployments"]
+        self.assertEqual(candidate["shrink_only_host"], "one")
+        place("one")
+        place("two", live=False)
+        self.assertFalse(fleet.inventory(self.db, site, operator)["deployments"])
+        with self.assertRaisesRegex(Refusal, "host_conflict"):
+            fleet.deployment(self.db, cfg, self.dep)
+        place("three", release="other")
+        place("four", status="unhealthy")
+        brief, = [r for r in self.call("inspect", query="primary")["items"] if r.get("deployment") == self.dep]
+        info = self.call("inspect", deployment=self.dep)
+        detail = self.call("inspect", view="replicas", deployment=self.dep)
+        for row in (brief, info, detail):
+            self.assertEqual((row["replicas"], row["running_replicas"], row["base_replicas"]), (7, 4, 3))
+            self.assertEqual((row["remote_replicas"], row["running_remote_replicas"]), (4, 1))
+            self.assertIsNone(row["max_replicas"])
+        self.assertEqual(len(detail["items"]), 3)
+        extras = detail["remote_instances"]
+        self.assertEqual({i["host"]: i["status"] for i in extras},
+                         dict(one="running", two="unavailable", three="drift", four="unhealthy"))
+        self.assertTrue(all(i["actions"] == [] and "port" not in i for i in extras))
+        self.assertNotIn("never-show", str(detail))
+        self.assertEqual(self.db.get("deployment", self.dep), dep)
+        self.assertEqual(self.plan("replica", intent="restart", replica="remote-one")["state"], "blocked")
+
+        inventory = fleet.inventory(self.db, site, operator)
+        offline, = [r for r in inventory["items"] if not r["online"]]
+        self.assertTrue(offline["in_use"])
+        self.assertEqual(offline["instances"][0]["replica"], "remote-two")
+        self.assertNotIn("port", offline["instances"][0])
+        self.assertNotIn("never-show", str(inventory))
+        self.site["grants"]["host-manager"] = dict(actions=["status", "manage_hosts"], projects=["another"],
+                                                   environments=["team"], deployments=["*"])
+        scope = Grant(self.site, "host-manager")
+        limited = fleet.inventory(self.db, self.site, scope)
+        self.assertTrue(all(r["in_use"] and not r["instances"] for r in limited["items"]))
+        self.assertNotIn(self.dep, str(limited))
+
     def test_registration_callback_grants_and_cross_site_redaction(self):
         rid = self.host(transport="frp_tcp")
         state = self.call("inspect", view="network", environment="team", actor="bot")

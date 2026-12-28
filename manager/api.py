@@ -197,6 +197,7 @@ def deployment_choices(site, grant, projects, deployments):
 
 
 def discover(db, site, grant, args):
+    from manager import units
     rows = []
     tables = {}
     q = args.get("query", "").casefold()
@@ -212,6 +213,8 @@ def discover(db, site, grant, args):
         if args.get("kind", kind) != kind:
             continue
         tables[kind] = site["environments"] if kind == "environment" else db.all(kind)
+        if kind == "deployment":
+            remote = units.remote_index(db)
         for key, data in tables[kind].items():
             item = {kind: key}
             for k in (
@@ -283,6 +286,7 @@ def discover(db, site, grant, args):
             ):
                 if kind == "deployment":
                     describe_units(db, site, data, item)
+                    units.include_remote(data, item, units.remote_members(remote, data))
                     if grant.has("actions", "status"):
                         add_consistency(db, site, grant, data, item, summary=True)
                 if grant.has("actions","status"):
@@ -303,6 +307,8 @@ def discover(db, site, grant, args):
                 catalog = intake.choices(db, site, grant)
                 if catalog:
                     result["choices"]["onboarding"] = catalog
+        if grant.has("actions", "manage_hosts"):
+            result.setdefault("choices", {})["hosts"] = True
         if site.get("edge_control") or site.get("network"):
             result.setdefault("choices", {})["network"] = True
         links = link_choices(site, grant)
@@ -471,6 +477,8 @@ def query(db, site, grant, action, args):
                 answer["name"] = display
         # The infrastructure display name is not necessarily the runtime slot.
         describe_units(db, site, record, answer)
+        from manager import units
+        units.include_remote(record, answer, units.remote_members(units.remote_index(db), record))
         add_consistency(db, site, grant, record, answer)
         if answer.get("ingress"):
             answer["routes"] = routing.paths(site, answer)

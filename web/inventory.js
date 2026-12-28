@@ -1,6 +1,6 @@
 'use strict';
 // Only the content area follows a selected item.
-const pages={store:'应用商店',project:'应用',environment:'环境',distribution:'分发仓库',downloads:'下载中心',zone:'根域名管理',edge:'网关管理',search:'搜索结果'};
+const pages={store:'应用商店',project:'应用',environment:'环境',host:'主机',distribution:'分发仓库',downloads:'下载中心',zone:'根域名管理',edge:'网关管理',search:'搜索结果'};
 const appSections={info:'详情',build:'构建',release:'发布',locations:'环境'};
 const envSections={apps:'应用',nodes:'运行副本',hosts:'主机',resources:'资源与依赖',network:'公网与线路',activity:'操作记录'};
 let locationView={},returnView={},networkState=null;
@@ -8,7 +8,7 @@ const inEnvironment=()=>page==='environment'&&!!locationView.key;
 const environments=()=>[...new Set([...catalog,...pools()].map(i=>i.environment).filter(Boolean))];
 const visibleEnv=name=>catalog.find(i=>i.kind==='environment'&&i.environment===name)||{kind:'environment',environment:name};
 const viewPath=(p,key='',section='')=>'#'+[p,key,section].filter(Boolean).map(encodeURIComponent).join('/');
-const listName=p=>({project:'应用',environment:'环境',edge:'网关',zone:'根域名'})[p];
+const listName=p=>({project:'应用',environment:'环境',host:'主机',edge:'网关',zone:'根域名'})[p];
 const appTitle=r=>r.display_name||nameOf(r);
 const uniqueValues=(items,pick)=>[...new Set(items.map(pick).filter(Boolean))];
 function resetInventory(initial){
@@ -106,6 +106,7 @@ function runCount(ds){
 const unitCount=d=>d.unit_count??d.consistency?.unit_count??d.services?.length;
 const reviewRequired=(c,needsSource=true)=>!!c&&(c.state!=='verified'||
   !!c.blockers?.some(code=>needsSource||!code.startsWith('source_')));
+const deploymentLocked=(d,needsSource=true)=>d.remote_replicas>0||reviewRequired(d.consistency,needsSource);
 const reviewLabels={verified:'实测一致',drift:'实测有差异',partial:'部分已核对',unknown:'待核对'};
 const sourceBindingLabels={bound:'已绑定',matched:'有匹配来源',ambiguous:'多个候选',unbound:'未绑定',
   conflict:'来源冲突',unverified:'待核验'};
@@ -189,18 +190,22 @@ function applicationList(){
   setList(rows,hasRuntime||!rows.length?['应用名称 / 来源','登记版本','已关联环境','运行副本','状态','']:['应用名称 / 来源','交付方式',''],
     '还没有登记应用。点击「添加应用」从 GitHub 或模板开始。','directory');
 }
-function environmentList(){
+async function environmentList(v){
   heading('环境','查看每个环境中的应用、主机、资源和公网线路。','环境列表');
-  pageButton('新建环境',canConfigure()&&basePools().length?()=>environmentEditor():null);
+  pageButton('新建环境',choices.hosts?hostCenter.createEnvironment:
+    canConfigure()&&basePools().length?()=>environmentEditor():null);
+  const hosts=choices.hosts?await hostCenter.counts():null;
+  if(v!==revision)return;
   setList(environments().map(name=>{
     const r=visibleEnv(name),pool=poolFor(name),ds=businessDeployments().filter(d=>d.environment===name);
     const domains=new Set(ds.flatMap(d=>d.domains||[]));
     for(const entry of networkState?.routes||[])if(entry.environment===name&&entry.domain)domains.add(entry.domain);
     const lines=networkState?.lines.filter(l=>l.environment===name);
     return [itemName(name,pool?.purpose||r.purpose,svg('machines','directory-art'),()=>showPage('environment',name),'environment-name'),
+      ...(hosts?[button(String(hosts.get(name)||0),()=>showPage('environment',name,'hosts'),'ref')]:[]),
       uniqueValues(ds,d=>d.project).length,runCount(ds),domains.size,lines?primaryLines(lines).length:'—',
       pool?badge(poolStatus(pool),poolStatus(pool)==='可部署'?'ok':'warn'):r.offline?badge('离线','warn'):ds.length?healthOf(ds):badge('未部署'),svg('right')];
-  }),['环境名称 / 用途','应用','运行副本','域名','公网线路','状态',''],'没有可见的环境。','directory');
+  }),['环境名称 / 用途',...(hosts?['主机']:[]),'应用','运行副本','域名','公网线路','状态',''],'没有可见的环境。','directory');
 }
 function appDeploymentTable(ds){
   const showUnits=ds.some(d=>d.consistency||unitCount(d)>1);
@@ -210,13 +215,14 @@ function appDeploymentTable(ds){
     const urls=routesFor(d).map(r=>urlFor(d,r)).filter(Boolean);
     const replicas=Number.isInteger(d.running_replicas)?
       (unitCount(d)>1?'每单元 ':'')+d.running_replicas+' 副本':'未报告';
+    const remote=d.remote_replicas?' · 远程 '+d.running_remote_replicas+' / '+d.remote_replicas+' 就绪':'';
     return [itemName(d.environment,name,svg('cluster','directory-art'),()=>openResource(d),'runtime-name'),runningVersion(d),
       ...(showUnits?[unitCount(d)??'—']:[]),
-      node('div','',pill(d),node('small','',replicas)),
+      node('div','',pill(d),node('small','',replicas+remote)),
       node('div','entry-links',...urls.map(u=>link(u,new URL(u).host)),
         ...domains.filter(host=>!urls.some(u=>new URL(u).host===host)).map(host=>node('small','',host)),
         button(domains.length||urls.length?'域名与路由':'添加入口',()=>openResource(d,'network'),'ref')),
-      stepsBar(d.max_replicas&&!reviewRequired(d.consistency,false)?button('扩缩容',()=>runtimeAction('scale',d),'text'):null,button('管理运行',()=>openResource(d),'normal'))];
+      stepsBar(d.max_replicas&&!deploymentLocked(d,false)?button('扩缩容',()=>runtimeAction('scale',d),'text'):null,button('管理运行',()=>openResource(d),'normal'))];
   }),'尚未发布到任何环境。');
 }
 function deploymentPick(app){
@@ -224,11 +230,11 @@ function deploymentPick(app){
   if(!ds.length)return launchApp(app);
   const body=picker('发布新版','选择要更新的环境，或首次发布到其他环境。');
   for(const d of ds)body.append(itemName(d.environment+' / '+d.name,
-    reviewRequired(d.consistency)?'暂缓升级 · 查看接管核对':d.version,mark(d),()=>{$('picker').close();runtimeAction('update',d)},'resource'));
+    deploymentLocked(d)?'暂缓升级 · 查看升级条件':d.version,mark(d),()=>{$('picker').close();runtimeAction('update',d)},'resource'));
   body.append(button('发布到其他环境',()=>{$('picker').close();launchApp(app)},'text','plus'));
 }
 function releaseButton(app,ds){
-  if(ds.length===1&&reviewRequired(ds[0].consistency))
+  if(ds.length===1&&deploymentLocked(ds[0]))
     return pageButton('查看升级条件',()=>openResource(ds[0]),'shield');
   pageButton('发布新版',()=>deploymentPick(app));
 }
@@ -238,7 +244,7 @@ function launchApp(app){
   return changeOptions('launch',{application:app.project});
 }
 function runtimeAction(intent,d){
-  if(intent==='update'&&reviewRequired(d.consistency))return openResource(d);
+  if(intent==='update'&&deploymentLocked(d))return openResource(d);
   const project=githubProject(d.project);
   if(intent==='update'&&project)return githubEditor(project,d);
   return changeOptions(intent,{deployment:d.deployment});
@@ -389,7 +395,7 @@ function updateComparison(data,d){
   const state=data.update_state||'unavailable';
   const pending=data.code==='github_build_pending';
   const review=data.consistency||d.consistency;
-  const blocked=reviewRequired(review);
+  const blocked=d.remote_replicas>0||reviewRequired(review);
   const title=pending?'后台构建中':blocked&&state==='available'?'有候选版本':blocked&&state==='current'?
     '登记版本与推荐版本一致':updateLabels[state]||updateLabels.unavailable;
   const summary=node('div','comparison');
@@ -479,8 +485,8 @@ function releases(app,ds,v){
   const buttons=[button('仅构建',()=>changeOptions('build',{application:app.project}),'normal','box')];
   appendOverview(viewCard('版本库',box,...buttons),viewCard('各环境发布状态',
     inventoryTable(['环境 / 部署','登记版本','操作'],ds.map(d=>[itemName(d.environment,d.name,mark(d),()=>openResource(d)),runningVersion(d),
-      stepsBar(button(reviewRequired(d.consistency)?'查看升级条件':'发布新版',()=>runtimeAction('update',d),'text'),
-        ...(reviewRequired(d.consistency,false)?[]:[button('重启',()=>runtimeAction('restart',d),'text'),
+      stepsBar(button(deploymentLocked(d)?'查看升级条件':'发布新版',()=>runtimeAction('update',d),'text'),
+        ...(deploymentLocked(d,false)?[]:[button('重启',()=>runtimeAction('restart',d),'text'),
           button('回滚版本',()=>runtimeAction('rollback',d),'normal')]))]),'尚未发布')));
   if(!can('history')){
     box.replaceChildren(node('div','empty','需要历史记录权限才能查看版本库。'));empty('需要历史记录权限。');return;
@@ -558,7 +564,13 @@ async function showEnv(v,key,section){
   }
   if(section==='activity')return can('history')?activity(v):empty('需要历史记录权限。');
   if(['nodes','hosts'].includes(section)){
-    if(section==='hosts')pageButton('添加工具包',()=>showPage('store','toolkit',key),'store');
+    if(section==='hosts'){
+      pageButton('添加工具包',()=>showPage('store','toolkit',key),'store');
+      if(choices.hosts)await hostCenter.environment(v,key);
+      if(v!==revision)return;
+      if(!ds.length&&choices.hosts){$('records').hidden=true;return}
+      $('listTitle').textContent='运行副本所在主机';
+    }
     return envNodes(ds,v,section==='hosts');
   }
   pageButton('编辑环境',settings?()=>environmentEditor(pool):null,'filter');
@@ -613,6 +625,7 @@ async function showPage(next,key='',section='',fromBrowser=false){
     resources=found.items;renderList();return;
   }
   if(next==='store')return appCenter.show(v,key);
+  if(next==='host')return hostCenter.show(v,key);
   if(next==='project'&&!key)return applicationList();
   if(next==='downloads')return builds.downloads(v);
   if(next==='distribution'){
@@ -635,7 +648,7 @@ async function showPage(next,key='',section='',fromBrowser=false){
     $('list').replaceChildren();
   }
   if(next==='project')return showApp(v,key,section);
-  if(next==='environment')return key?showEnv(v,key,section):environmentList();
+  if(next==='environment')return key?showEnv(v,key,section):environmentList(v);
   return next==='zone'?showZones(key):showEdges(key,v);
 }
 function returnFromSearch(){return showPage(returnView.page||'project',returnView.key,returnView.section)}

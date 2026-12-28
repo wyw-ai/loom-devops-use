@@ -241,6 +241,16 @@ class Store:
     def before_intake(self):
         """Include transferred units when previewing a new GitHub catalog."""
         site = self.base_site()
+        for name, data in self.all("fleet_environment").items():
+            if name in site.get("environments", {}):
+                raise Refusal("environment_conflict")
+            site.setdefault("environments", {})[name] = dict(modes=[], slots={})
+            for actor, entry in site.get("grants", {}).items():
+                grant = Grant(site, actor)
+                if (actor == data["created_by"] and grant.has("actions", "manage_hosts")
+                        or entry.get("manage_environments") is True):
+                    if not grant.has("environments", name):
+                        entry.setdefault("environments", []).append(name)
         handoffs = self.all("unit_handoff")
         if handoffs:
             from manager.adoption import materialize as attach

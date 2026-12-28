@@ -66,7 +66,7 @@ TOOLS = {
         "只读 DevOps 开发规范。开发应用用 docs(doc='guide') 查 deployment.yaml、依赖绑定和来源发布规则。"
         "按项目说明写最小清单，用 preview 验证。遇到具体缺项再检索，无需预读其他示例。查现场用 inspect，查候选用 options。",
         query={**string("用文档中的字段名、术语或错误码。空格表示同节全部出现，勿拼入项目自定义值"), "maxLength": 100},
-        doc=string("接入软件源、安装套件填 store，节点配置填 nodes，开发应用填 guide。需要浏览目录时空参调用。与 query 同用时仅搜索本篇"),
+        doc=string("主机接入和扩容填 hosts。接入软件源、安装套件填 store，节点配置填 nodes，开发应用填 guide。需要浏览目录时空参调用。与 query 同用时仅搜索本篇"),
         section=string("与 doc 一起按目录或搜索结果中的章节原名直接阅读，读到节尾停止"),
         before={"type": "integer", "minimum": 0, "maximum": 1000, "description": "搜索命中处向前展示的字数"},
         after={"type": "integer", "minimum": 0, "maximum": 1000, "description": "搜索命中处向后展示的字数"},
@@ -75,6 +75,7 @@ TOOLS = {
         offset={"type": "integer", "minimum": 0, "description": "仅连续阅读，起始字符位置，从 0 计"},
         length={"type": "integer", "minimum": 1, "maximum": 4000, "description": "仅连续阅读，本次最多字数，按 next_offset 或 cursor 续读"}),
     "options": action(
+        "新服务器接入用 intent=host_join 和 environment；先 inspect(view=hosts)。机器就绪后指定应用扩容用 host_scale，加 node=主机标识、deployment=部署标识。"
         "应用商店安装工具包、应用或套件用 intent=install，item 填 inspect(view=store) 的 key，"
         "environment 选环境，node 选机器。订阅软件源用 store_add，管理用 store_sync/store_enable/store_disable/store_remove 和 source_id。"
         "构建安装包或下载文件用 intent=package。名称不确定时用 query 搜索，application 只填目录中的准确标识。"
@@ -90,7 +91,7 @@ TOOLS = {
         area=string("首次接管或初始化 DevOps 用 system。资源供给见 inspect(environment)。", *AREAS, "system", "store"),
         item=string("商店条目完整 key，如 loom/docker-host"), node=string("安装目标节点标识"),
         source_id=string("订阅的软件源标识"),
-        intent=string("已有 edge-use 用 gateway_attach，追加接管 gateway_adopt，归还 gateway_release，解除关联 gateway_detach。新建公网节点 edge_add，关联环境或切换线路 line_bind（WireGuard、FRP TCP、FRP WebSocket、直连），根域名 zone_add，解析 record_set，公网路由 route_set。GitHub 仅登记 github_register，修改构建方式 app_edit，授权来源登记 register，换源 switch_source，GitHub 首发 connect，新部署 launch，更新 update，"
+        intent=string("主机接入 host_join，创建空环境 host_environment，加入/移出环境 host_link/host_unlink，维护/恢复 host_maintenance/host_resume，移除 host_remove，跨机扩容 host_scale。已有 edge-use 用 gateway_attach，追加接管 gateway_adopt，归还 gateway_release，解除关联 gateway_detach。新建公网节点 edge_add，关联环境或切换线路 line_bind（WireGuard、FRP TCP、FRP WebSocket、直连），根域名 zone_add，解析 record_set，公网路由 route_set。GitHub 仅登记 github_register，修改构建方式 app_edit，授权来源登记 register，换源 switch_source，GitHub 首发 connect，新部署 launch，更新 update，"
                       "复用 reuse，回滚 rollback，扩容缩容 scale，单副本操作 replica，重启 restart，停机 stop，下线 undeploy。其他任务可按 area 查。")),
     "preview": action(
         "预览变更，使用 options 的 ref。通常只传 ref，省略即沿用原清单。blocked 时按提示处理。"
@@ -113,16 +114,18 @@ TOOLS = {
                      additionalProperties=False),
         replicas=dict(type="integer", minimum=1, description="scale 使用 preview(ref,replicas=目标总数)，不要传 changes"), ingress=LIST, add=LIST, update=LIST, remove=LIST,
         data=string("数据键"), backup_id=string(), destination=string("", "new", "replace"),
-        changes=dict(type="object", description="商店软件源添加传 url，可选 revision 为分支或完整提交。安装默认复用，明确要求升级或修复时传 mode=update 或 repair。仅套件且明确同意跳过缺项才传 allow_partial=true。仅候选注明 parameter=changes 或维护策略时填写。github_register 只需填 repository，GitHub 应用的 app_edit 沿用已登记的仓库地址。按候选选填 branch、build_provider、workflow、artifact。gateway_attach 传 resources 数组，空数组只关联。gateway_adopt 和 gateway_release 只选候选列出的资源键，gateway_detach 传空对象。edge_add 关联环境、line_bind 建立或切换线路时，transport 按候选选择，省略则沿用已有方式或站点默认。")),
+        changes=dict(type="object", description="host_join 可传 name、capabilities 数组（默认 docker）、source（script/ois/offline）、oi_host；host_scale 用 changes.replicas 指定总数。商店软件源添加传 url，可选 revision 为分支或完整提交。安装默认复用，明确要求升级或修复时传 mode=update 或 repair。仅套件且明确同意跳过缺项才传 allow_partial=true。仅候选注明 parameter=changes 或维护策略时填写。github_register 只需填 repository，GitHub 应用的 app_edit 沿用已登记的仓库地址。按候选选填 branch、build_provider、workflow、artifact。gateway_attach 传 resources 数组，空数组只关联。gateway_adopt 和 gateway_release 只选候选列出的资源键，gateway_detach 传空对象。edge_add 关联环境、line_bind 建立或切换线路时，transport 按候选选择，省略则沿用已有方式或站点默认。")),
     "apply": action(
+        "主机接入若有 command，原样交给用户在新机执行，然后结束本轮。带 follow_up 的操作会自动唤醒原会话，勿等待或反复轮询。"
         "执行已获准的部署或变更。确认用户要求执行且预览已批准，同时传原 plan_ref 和 confirm=true，只提交一次。"
-        "排队或执行中按原操作号调用 get_operation 等待至终态。等待期间不重复提交，不要求用户追问。",
+        "其余操作排队或执行中按原操作号调用 get_operation 等待至终态。等待期间不重复提交，不要求用户追问。",
         "plan_ref confirm", plan_ref=string(), confirm=dict(type="boolean", const=True)),
     "get_operation": action(
-        "仅传 operation_id 或 plan_ref 之一。查询超时时用原号重查，勿追加参数。仍 queued/running 时继续用原号等待，"
+        "仅传 operation_id 或 plan_ref 之一。已有 follow_up 的任务等待自动续接。其余查询超时时用原号重查，勿追加参数。仍 queued/running 时继续用原号等待，"
         "每轮只调用一次，不写轮询循环、不重提。失败看 code。构建成功看制品，用户要求公开才继续分享本次文件；"
         "部署成功还需确认 deployed 不为 false 和运行状态。", **REF),
     "inspect": action(
+        "接入服务器、查主机、执行器、可扩容部署和任务进度用 view=hosts。"
         "找应用商店、软件源、机器工具包、全家桶或套件用 view=store，可传 query，选择后 options(intent=install,item=key,environment=环境)。每页至多 50 条。"
         "用 view=builds 查构建节点、目标、任务、日志与私有文件，view=downloads 查公开下载链接，均可按 application 筛选。"
         "查看或更新 DevOps 自身用 view=manager，按 self_deployment 查版本和副本。日常构建、更新不依赖宿主接入。"
@@ -130,7 +133,8 @@ TOOLS = {
         "已配置环境组合可传 view=assembly，可选 environment。依次对 ready 项 preview(ref)、apply、get_operation，操作成功后重新查询。应用查重传 query=GitHub 仓库完整网址或应用名，省略 view。"
         "分发仓库和软件包用 view=distribution，可加 application 查已上架版本、候选及关联 Bundle。"
         "查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索。查单项时仅传 application、environment 或 deployment 之一，省略 view。更新前用 deployment 和 updates=true 核对真实来源与当前、候选版本。仅 available 通过 options(intent=update,deployment) 取新引用并用 candidate 作为 revision 预览。unavailable 或 diverged 时先核实。"
-        "用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。", view=string("", "network", "replicas","distribution","manager","system","inventory","assembly","store","builds","downloads"), **PACKAGE, **OBJECT, query=string(), updates=dict(type="boolean"), **PAGING),
+        "用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。", view=string("", "network", "replicas","distribution","manager","system","inventory","assembly","store","builds","downloads","hosts"),
+        include_devices=dict(type="boolean", description="主机列表省略或为 true 时查询 OIS 候选设备"), **PACKAGE, **OBJECT, query=string(), updates=dict(type="boolean"), **PAGING),
     "history": action(
         "按应用、部署、环境三选一查看有权访问的历史操作、版本、备份或事件。商店安装历史用 view=store。分发历史用 view=distribution。宿主操作用 view=system。", view=string("","distribution","system","store"), **PACKAGE, **OBJECT,
         kind=string("", "operation", "release", "backup", "incident"), ref=string(), **PAGING),

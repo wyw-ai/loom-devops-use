@@ -25,6 +25,8 @@ PERSONAL_LOGIN = ("请本人在已绑定的 RA 或管理台连接个人 GitHub�
                   "请站点管理员为当前身份启用个人授权。勿向 Agent 提供令牌或设备码。")
 APP_APPROVAL = "组织仓库可能需要组织所有者批准。勿向 Agent 提供令牌或设备码。"
 HINT = {
+    "host_in_use": "主机扩缩容进行中，请先核实原操作。",
+    "remote_replicas_active": "请先通过主机管理收回跨机副本，再变更原部署。",
     "group_frozen": "原组合已拆分，禁止整组写入。请在独立应用中核对版本。",
     "adoption_blocked": "接管核对未通过，请检查部署详情中的差异和回退条件。",
     "live_state_changed": "运行实例已变化。请在执行宿主重新核对，勿沿用原计划。",
@@ -231,7 +233,7 @@ def public_names(row):
 DIRECTORY_FIELDS = frozenset("""
     kind application environment deployment name display_name state health build_only
     version release_id replicas running_replicas max_replicas self_managed ingress_status infrastructure
-    unit_count consistency
+    unit_count consistency base_replicas remote_replicas running_remote_replicas
 """.split())
 
 
@@ -330,7 +332,9 @@ def interact(db, actor, action, args, request=None):
             Grant(db.site(), actor).check("discover", {})
         from sdk.documentation import lookup
         return lookup(args)
-    from manager import store
+    from manager import fleet, store
+    if fleet.handles(action, args):
+        return fleet.interact(db, actor, action, args)
     if store.handles(action, args):
         return store.interact(db, actor, action, args)
     from manager import distribution, gateways, builds

@@ -1017,3 +1017,41 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
   .store-title:hover>.ico{transform:translateX(3px)}
   .store-panel,.store-groups{animation:rise .2s var(--ease)}
 }
+
+/* Host enrollment and placement use the same panel for every source. */
+.host-activity{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:13px 20px}
+.host-activity>.ico{color:var(--purple)}
+.host-activity .text{flex-direction:row-reverse}
+#overview .surface:has(.host-profile)+.surface{margin-top:18px}
+.host-profile>dl{margin:16px 0}
+.host-profile .actions:first-child{margin-top:0}
+.host-profile .actions .danger{margin-left:auto}
+.host-fields,.host-roles{padding:0;margin:0;border:0;min-width:0;display:grid;gap:13px}
+.host-panel>div:empty,.host-fields>small:empty,.host-progress>p:empty{display:none}
+.host-panel dl,.host-panel .guidance{margin:0;grid-template-columns:minmax(80px,24%) minmax(0,1fr)}
+.host-panel label,.host-roles legend{font-size:13px;font-weight:560;color:var(--second)}
+.host-panel label{margin:0}
+.host-panel :is(select,input:not([type=checkbox])){display:block;font-weight:450;font-size:14px;text-overflow:ellipsis;color:var(--ink)}
+.host-pair,.host-roles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.host-roles legend{padding:0 0 7px}
+.host-roles label{display:flex;align-items:center;gap:8px;padding:10px 12px;font-weight:500;border:1px solid var(--line);border-radius:10px;cursor:pointer}
+.host-roles label:has(:checked){background:var(--lavender);border-color:var(--accent);color:var(--purple)}
+.host-panel .host-roles input{width:16px;height:16px;min-height:0;margin:0;accent-color:var(--accent);cursor:pointer}
+.host-panel .danger{color:var(--red)}
+.host-panel .dist-bottom{bottom:-15px;flex-wrap:wrap}
+.host-panel .host-job{padding:10px 0}
+.host-job+.host-job{border-top:1px solid var(--line)}
+.host-job .badge{flex:none}
+.host-progress,.host-invite{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.host-invite{background:var(--soft);padding:15px;border-radius:12px;justify-items:start}
+.host-invite code{background:var(--paper);white-space:pre-wrap;padding:11px 13px;border-radius:8px;user-select:all;overflow-wrap:anywhere}
+@media(max-width:520px){
+  .host-activity{padding:9px 12px;gap:7px}
+  .host-activity>.ico{display:none}
+  .host-activity small{font-size:11px}
+  .host-pair{grid-template-columns:minmax(0,1fr)}
+  .host-panel .dist-bottom{gap:7px}
+  .host-panel .dist-bottom button{font-size:12px;padding:8px 10px}
+  .host-roles label{padding:10px}
+  .host-panel dl{padding:14px;gap:10px}
+}

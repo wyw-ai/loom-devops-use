@@ -102,6 +102,13 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
     if existing:
         require(dep and grant.sees(dep), "not_found")
         require(not dep.get("handed_off"), "group_frozen")
+        if action in ("publish", "deploy", "rollback", "change_runtime", "restore", "undeploy"):
+            from manager import fleet
+            require(not any(j.get("deployment") == existing and fleet.live(j)
+                            for j in db.all("fleet_job").values()), "host_in_use")
+            if not (action == "change_runtime" and args.get("intent") == "restart"):
+                require(not any(i["deployment"] == existing for i in fleet.instances(db)),
+                        "remote_replicas_active")
         slot = site["environments"][dep["environment"]].get("slots", {}).get(dep["name"], {})
         require(not any("observation" in u for u in slot.get("units", {}).values()),
                 "adoption_blocked", blockers=["observed_container"])

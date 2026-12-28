@@ -15,7 +15,7 @@ DEPLOYMENT = deployment_ref("local", "manager")
 
 
 def _grant(actor, *, network=False):
-    changes = "save_project build publish deploy rollback".split()
+    changes = "save_project build publish deploy rollback manage_hosts".split()
     reads = "discover status history get_operation diagnose preflight healthcheck check_updates".split()
     grant = dict(token_env="LOOM_DEVOPS_LOCAL_" + ("CONSOLE" if actor == "operator" else "AGENT"),
                  actions=reads + changes, approvals=changes, projects=["devops"], sources=["devops"],

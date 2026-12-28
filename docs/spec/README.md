@@ -4,6 +4,7 @@
 
 | 要解决的问题 | 阅读位置 |
 | --- | --- |
+| 如何接入主机、关联环境并在原会话中继续扩容 | [主机目标](goals/acceptance.md#hosts) · [设备、执行器和接入任务](reference/hosts.md) |
 | 怎样订阅软件源并为设备或环境安装应用、工具包和套件 | [验收目标](goals/acceptance.md#app-center) · [操作流程](reference/app-center.md) · [节点与来源](reference/store-nodes.md) · [官方目录](https://github.com/wyw-ai/loom-app-center) |
 | 如何发现构建节点、构建桌面软件并分发文件 | [交付目标](goals/acceptance.md#build-use) · [节点、执行与制品](architecture/builds.md) · [Agent 与管理台](reference/actions.md#build-use) |
 | 如何通过已有运维能力只读接入旧版，再接管 DevOps 或首次初始化 | [首次准备与交接](../host-management.md#handoff) · [验收条件](goals/acceptance.md#system-lifecycle) · [管理归属和执行权](architecture/deployment.md#system-lifecycle) · [宿主操作](reference/actions.md#system-lifecycle) |
