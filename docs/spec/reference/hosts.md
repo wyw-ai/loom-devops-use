@@ -16,7 +16,9 @@ OIS 提供设备身份、连接和已发布能力。DevOps 持有纳管关系、
 
 ## 最小站点配置
 
-控制端仍只监听本地管理端口。向主机提供独立 HTTPS 地址，只转发 `/host-join/` 下的安装和执行器协议，不暴露管理 API。安装路径含短时票据，入口日志应隐藏这段路径。仅本机验收允许回环 HTTP。为签发端设置 OIS 的 `server_enrollment.issuer_env`，在 Manager 上设置同值的独立环境变量。OIC 和 OIS 应使用支持服务器接入的版本。
+控制端仍只监听本地管理端口。向主机提供独立 HTTPS 地址，仅转发 `GET /host-join/<operation_id>/<票据或平台>` 与 `POST /host-join/{claim,finish,sync}`，不暴露管理 API。入口要保留 Authorization，禁止记录安装票据、缓存下载或重放已发出的回调。仅本机验收允许回环 HTTP。OIC 和 OIS 应使用支持服务器接入的版本。Manager 和新设备都要能访问 `ois_url`，签发和配对要求 OIS 实际接收 TLS 或受信的回环请求，公网入口仅设置转发协议头不足以满足该条件。
+
+为 OIS 配置独立的 `server_enrollment.issuer_env`。每个 Manager 配置同值的凭据，`issuer_env` 与 `issuer_file` 必须且只能选一项。前者指定宿主进程继承的环境变量名，后者填 Manager 可读的绝对文件路径，例如 `/run/secrets/host-issuer`，文件仅含单行凭据，权限限于服务账号。Manager 按请求读取，轮换时与 OIS 同步并重新签发未完成的邀请。站点配置只保存引用。
 
 ```json
 {
@@ -37,7 +39,9 @@ OIS 提供设备身份、连接和已发布能力。DevOps 持有纳管关系、
 }
 ```
 
-只填本站实际提供的平台，OIC 路径位于 Manager 上。装配沿用[应用商店工具包策略](store-nodes.md)，程序路径位于目标机器上。已有的本机 `toolkit.json` 优先，默认能探测 Python 和 Docker。只有明确缺失的能力执行已批准的安装程序，安装后重新探测。未提供安装程序或检查失败则报出缺项。构建、工作区和网关的检查应验证对应服务的实际可用状态。安装单条命令要求目标主机有 curl 与 Python 3.10+。下载脚本也可以离线传递，运行时须能访问控制端和 OIS。
+只填本站实际提供的平台，每个 Manager 上的 OIC 路径和文件内容都要一致。首次从旧版[多副本站点](../../self-host.md#cluster)升级时，`manager.zip` 不包含宿主 Supervisor 和集群 Edge。应分别更新两层固定入口，逐个核验健康，保留原入口直到新入口就绪。正式发出命令前，用新邀请经对外地址验证下载和回调，核对响应为二进制、含摘要且禁止缓存。
+
+装配沿用[应用商店工具包策略](store-nodes.md)，程序路径位于目标机器上。已有的本机 `toolkit.json` 优先，默认能探测 Python 和 Docker。只有明确缺失的能力执行已批准的安装程序，安装后重新探测。未提供安装程序或检查失败则报出缺项。构建、工作区和网关的检查应验证对应服务的实际可用状态。安装单条命令要求目标主机有 curl 与 Python 3.10+。下载脚本也可以离线传递，运行时须能访问控制端和 OIS。
 
 站点身份需要 `actions` 和 `approvals` 中的 `manage_hosts`，授权环境、项目与部署沿用本站范围。查看部署需要 `status`。新建空环境用 `options(intent="host_environment", environment="staging")`。接入用 `options(intent="host_join", environment="staging")`，然后 `preview(ref=…, changes={"capabilities":["python","build"]})`。默认用途为 Docker。导入已有 OIC 时指定 `source="ois"` 和 `oi_host`，执行前让 `LOOM_OIC_CONFIG` 指向该设备的配置文件。OIC 通过当前在线通道证明设备身份，控制端校验一次性挑战。接入命令有效期 15 分钟，只在首次确认返回。等待期间不需要继续调用模型或请用户回复。
 

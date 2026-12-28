@@ -1,5 +1,6 @@
 """Loopback management API. OIC and operators use separate scoped site grants."""
 
+import hashlib
 import socket
 import threading
 from contextlib import closing, suppress
@@ -27,9 +28,11 @@ class Handler(BaseHTTPRequestHandler):
     def send_result(self, status, data, mime="application/json", *, cookie=None):
         body = data if isinstance(data, bytes) else compact(data).encode()
         self.send_response(status)
-        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Type", mime if mime == "application/octet-stream" else mime + "; charset=utf-8")
         if mime == "application/octet-stream" and self.path.startswith("/host-join/"):
-            self.send_header("Content-Disposition", 'attachment; filename="loom-host-install.py"')
+            name = "oic" if self.headers.get("Authorization") else "loom-host-install.py"
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            self.send_header("X-Artifact-SHA256", hashlib.sha256(body).hexdigest())
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         if cookie:

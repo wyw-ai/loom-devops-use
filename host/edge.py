@@ -18,6 +18,10 @@ FILE_HEADERS = ("Content-Type", "Content-Disposition", "X-Artifact-SHA256", "Cac
                 "X-Content-Type-Options", "Referrer-Policy")
 FILE_LABEL = r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,126}"
 FILE_PATH = re.compile(rf"/(?:downloads/{FILE_LABEL}|artifacts)/{FILE_LABEL}/{FILE_LABEL}")
+# The last component is either a platform or a URL-safe ticket (may start with '-' or '_').
+HOST_PACKAGE = re.compile(rf"/host-join/{FILE_LABEL}/[A-Za-z0-9_-]{{1,127}}")
+POST_PATHS = ("/v1/call", "/edge/enroll", "/edge/sync",
+              "/host-join/claim", "/host-join/finish", "/host-join/sync")
 MAX_FILE = 2 << 30  # Same upper bound as executor.packages, independent of the active manager.
 READS = {"browser_resume", "discover", "status", "inspect", "options", "get_operation",
          "docs", "interaction.docs",
@@ -26,6 +30,8 @@ READS = {"browser_resume", "discover", "status", "inspect", "options", "get_oper
 
 
 def file_request(method, path):
+    if method == "GET" and HOST_PACKAGE.fullmatch(path):
+        return True
     return ((method == "GET" or method == "POST" and path.startswith("/artifacts/"))
             and FILE_PATH.fullmatch(path) is not None)
 
@@ -181,9 +187,11 @@ class Handler(BaseHTTPRequestHandler):
         headers = {k: self.headers[k] for k in REQUEST_HEADERS if k in self.headers}
         if len(body) != int(size) or any("\r" in v or "\n" in v for v in headers.values()):
             return self.send_error(400)
-        if post and not download and self.path not in ("/v1/call", "/edge/enroll", "/edge/sync"):
+        if post and not download and self.path not in POST_PATHS:
             return self.send_error(404)
-        retry = not post or download or read_only(body)
+        # Only the management API uses the action envelope. Never replay a
+        # delivered enrollment, finish or heartbeat on another replica.
+        retry = not post or download or (self.path == "/v1/call" and read_only(body))
         choices = self.server.candidates()
         busy_retries = 0
         for index, (name, entry) in enumerate(choices):

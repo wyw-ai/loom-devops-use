@@ -1,15 +1,23 @@
 """Manager, host admission, executor receipts, and normal API fences on real PostgreSQL."""
+from contextlib import closing, nullcontext
+from http.client import HTTPConnection
 import json
 from pathlib import Path
 import secrets
 from tempfile import TemporaryDirectory
+from threading import Thread
+import time
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+from host.edge import Edge
+from host.supervisor import _Gateway
 from manager import api, fleet, host_join
 from manager.state import Store, now
 from sdk.contract import Refusal
+from web.server import server_at
 
 
 class Fleet(TestCase):
@@ -98,6 +106,65 @@ class Fleet(TestCase):
 
     def scale(self, n):
         return self.preview("scale", {"replicas": n}, node=self.host, deployment="my-app")
+
+    def test_issuer_file_is_exclusive_and_reloads(self):
+        path = self.db.path/"issuer"
+        cfg = dict(self.cfg, issuer_file=str(path))
+        path.write_bytes(b"first\r\n")
+        self.assertFalse(host_join.configured(cfg))
+        del cfg["issuer_env"]
+        self.assertTrue(host_join.configured(cfg))
+        self.assertEqual(host_join.issuer(cfg), "first")
+        path.write_bytes(b"rotated")
+        self.assertEqual(host_join.issuer(cfg), "rotated")
+        for value in (b"", b"invalid\nheader", b"bad\x00value", b"a"*8193):
+            path.write_bytes(value)
+            self.assertFalse(host_join.configured(cfg))
+        path.unlink()
+        self.assertFalse(host_join.configured(cfg))
+        self.assertFalse(host_join.configured(dict(cfg, issuer_file="relative")))
+
+    def test_join_through_edge_supervisor_and_manager(self):
+        def serve(server):
+            thread = Thread(target=server.serve_forever, args=(.02,))
+            thread.start()
+            self.addCleanup(thread.join, 3)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            return thread
+
+        manager = server_at(self.db, 0)
+        manager.worker = serve(manager)
+        slot = SimpleNamespace(port=manager.server_port)
+        gateway = _Gateway(("127.0.0.1", 0), SimpleNamespace(lease=lambda: nullcontext(slot)))
+        serve(gateway)
+        edge = Edge(("127.0.0.1", 0), "127.0.0.1:" + str(gateway.server_port), interval=.1)
+        serve(edge)
+        deadline = time.monotonic() + 5
+        while not edge.candidates() and time.monotonic() < deadline:
+            time.sleep(.02)
+
+        def request(path, data=None, *, auth=True):
+            headers = {"Content-Type": "application/json", **(self.auth if auth else {})}
+            with closing(HTTPConnection(*edge.server_address, timeout=5)) as client:
+                client.request("GET" if data is None else "POST", path,
+                               None if data is None else json.dumps(data), headers)
+                reply = client.getresponse()
+                body = reply.read()
+                self.assertEqual(reply.status, 200)
+                self.assertEqual(reply.getheader("Cache-Control"), "no-store")
+                return body if data is None else json.loads(body)
+
+        result = self.apply(self.preview("join", dict(capabilities=["python"]), environment="test"))
+        path = urlsplit(result["download_url"]).path
+        op = result["operation_id"]
+        compile(request(path, auth=False), "join.py", "exec")
+        job = request("/host-join/claim", dict(operation_id=op, ticket=path.rsplit("/", 1)[1], oi_host=None))
+        self.assertEqual(request(f"/host-join/{op}/linux-amd64"), Path(__file__).read_bytes())
+        report = dict(host=job["host"], channel=job["channel"], platform="linux", capabilities=["python"],
+                      resources=dict(cpu=2, memory_mb=1024, disk_free_mb=1024))
+        self.assertEqual(request("/host-join/finish", dict(report, operation_id=op))["status"], "succeeded")
+        self.assertEqual(request("/host-join/sync", report)["status"], "idle")
 
     def test_join_replay_and_membership(self):
         self.assertEqual(self.inspect()["items"], [])

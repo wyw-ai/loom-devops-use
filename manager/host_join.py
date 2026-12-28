@@ -20,6 +20,27 @@ class NoRedirect(request.HTTPRedirectHandler):
         raise Refusal("denied")
 
 
+def issuer(cfg):
+    """Resolve exactly one local credential reference. Never copy it into the site or job."""
+    if ("issuer_env" in cfg) == ("issuer_file" in cfg):
+        return ""
+    try:
+        if "issuer_env" in cfg:
+            value = os.getenv(cfg["issuer_env"], "")
+        else:
+            path = Path(cfg["issuer_file"])
+            if not path.is_absolute() or not path.is_file():
+                return ""
+            with path.open("r", encoding="ascii") as stream:
+                value = stream.read(8193)
+            if len(value) > 8192:
+                return ""
+            value = value.removesuffix("\n")
+        return value if re.fullmatch(r"[!-~]+", value) else ""
+    except (OSError, TypeError, ValueError):
+        return ""
+
+
 def configured(cfg):
     try:
         for key in ("url", "ois_url"):
@@ -27,7 +48,7 @@ def configured(cfg):
             if not (re.fullmatch(r"https?://[a-zA-Z0-9.:\[\]-]+(?:/[\w./-]*)?", cfg[key])
                     and url.hostname and (url.scheme == "https" or url.hostname in ("127.0.0.1", "::1"))):
                 return False
-        return bool(cfg["instance_id"] and os.getenv(cfg["issuer_env"]) and
+        return bool(cfg["instance_id"] and issuer(cfg) and
                     all(Path(p).is_absolute() and Path(p).is_file() for p in cfg["oic"].values())
                     and cfg["oic"])
     except (KeyError, ValueError, TypeError, AttributeError):
@@ -39,7 +60,9 @@ def ois(cfg, body=None, *, verify=False):
     url = cfg["ois_url"].rstrip("/") + "/api/v1/host/enrollments"
     if verify:
         url += "/verify"
-    headers = {"Content-Type": "application/json", "Authorization": "Bearer "+os.environ[cfg["issuer_env"]],
+    token = issuer(cfg)
+    require(token, "host_configuration")
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer "+token,
                "Loom-Expected-Instance": cfg["instance_id"]}
     req = request.Request(url, data=json.dumps(body).encode() if body else None, headers=headers)
     try:
