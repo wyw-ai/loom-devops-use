@@ -4,7 +4,14 @@ import re
 
 from sdk.contract import compact, digest, require
 
-SCHEMA = """
+EXECUTOR_MEMBERS = """
+CREATE TABLE IF NOT EXISTS loom_devops.executor_members (
+    site_id uuid NOT NULL, node text NOT NULL, instance text NOT NULL, artifact text NOT NULL,
+    seen_at timestamptz NOT NULL, PRIMARY KEY(site_id,node)
+);
+"""
+
+SCHEMA = EXECUTOR_MEMBERS + """
 CREATE TABLE IF NOT EXISTS loom_devops.bus_outbox (
     site_id uuid NOT NULL REFERENCES loom_devops.sites(id),
     id text NOT NULL, sender text NOT NULL, recipient text NOT NULL,
@@ -24,10 +31,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS bus_pair ON loom_devops.bus_outbox(site_id,req
     WHERE kind IN ('command','receipt');
 CREATE INDEX IF NOT EXISTS bus_inbound ON loom_devops.bus_inbox(site_id,recipient,kind,request_id);
 CREATE TABLE IF NOT EXISTS loom_devops.members (
-    site_id uuid NOT NULL, node text NOT NULL, instance text NOT NULL, artifact text NOT NULL,
-    seen_at timestamptz NOT NULL, PRIMARY KEY(site_id,node)
-);
-CREATE TABLE IF NOT EXISTS loom_devops.executor_members (
     site_id uuid NOT NULL, node text NOT NULL, instance text NOT NULL, artifact text NOT NULL,
     seen_at timestamptz NOT NULL, PRIMARY KEY(site_id,node)
 );

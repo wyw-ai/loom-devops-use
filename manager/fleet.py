@@ -152,6 +152,7 @@ def inventory(db, site, grant, *, discovery=None):
             continue
     items, matches, unresolved = host_inventory.project(db, site, grant, hosts, items)
     enabled = host_join.configured(cfg)
+    local_executor = any(row["source"] == "local_executor" for row in items)
     if discovery is not None:
         instance = cfg.get("instance_id")
         discovery.update(matches=matches, enabled=enabled,
@@ -165,7 +166,8 @@ def inventory(db, site, grant, *, discovery=None):
                 guidance="items 按机器归并，instances 为部署实例。只用已接管的 host 或 registrations[].host 管理附加副本。"
                          "查 OIC 连接用 inspect(view=hosts,query=主机 host)。hosts 含仅发现的已确认机器，另列 unconfirmed 待核实记录，不计入主机数。",
                 environments=sorted(e for e in site.get("environments", {}) if grant.has("environments", e)),
-                enabled=enabled, hint="" if enabled else HINT["host_configuration"])
+                enabled=enabled, hint="" if enabled else
+                "本站使用内置执行器。接入其他主机时再配置远程接入服务。" if local_executor else HINT["host_configuration"])
 
 
 def scope(grant, target):
@@ -283,7 +285,7 @@ def accept(db, cfg, actor, target, result):
 
 
 def _inspect(db, actor, args, *, inspect_all=False):
-    from manager import host_inventory, host_join
+    from manager import host_inventory, host_join, machine
     fields(args, "view", "include_devices query")
     require(type(args.get("include_devices", True)) is bool)
     query = label(args["query"]) if "query" in args else None
@@ -291,6 +293,23 @@ def _inspect(db, actor, args, *, inspect_all=False):
     with db.atomic():
         site = db.site()
         grant = Grant(site, actor)
+        local = machine.local_environment(site)
+        if local and not grant.has("actions", "manage_hosts"):
+            # Read-only status includes this installation's own placements.
+            # Never expose other enrollments, jobs, OIC credentials or discovery.
+            grant.check("status", dict(environment=local))
+            rows, _, unresolved = host_inventory.project(
+                db, {"standard_oi": site["standard_oi"], "environments": {local: site["environments"][local]}},
+                grant, {}, [])
+            items = [row for row in rows if row["host"] == "runtime-local"]
+            for row in items:
+                row.update(connection_count=0, connections=[])
+            return dict(items=[row for row in items if query is None or row["host"] == query],
+                        environments=[local], jobs=[], deployments=[], discovery="skipped", enabled=False,
+                        summary=dict(hosts=len(items), managed=0, discovered=0, unconfirmed=0,
+                                     deployments=sum(row["deployment_count"] for row in items),
+                                     instances=sum(len(row["instances"]) for row in items)),
+                        unresolved=unresolved, hint="本机执行器和已授权的运行实例可供查看。")
         grant.check("manage_hosts", {})
         cfg = site.get("host_management", {})
         result = inventory(db, site, grant, discovery=discovery)

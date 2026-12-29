@@ -314,7 +314,9 @@ def discover(db, site, grant, args):
                 catalog = intake.choices(db, site, grant)
                 if catalog:
                     result["choices"]["onboarding"] = catalog
-        if grant.has("actions", "manage_hosts"):
+        from manager.machine import local_environment
+        local = local_environment(site)
+        if grant.has("actions", "manage_hosts") or local and grant.has("environments", local):
             result.setdefault("choices", {})["hosts"] = True
         if site.get("edge_control") or site.get("network"):
             result.setdefault("choices", {})["network"] = True

@@ -17,6 +17,10 @@ from sdk.contract import Refusal, compact, digest, label, loads, require
 
 
 HINTS = {
+    "github_app_required": "该来源需要 GitHub 授权。请在设置绑定可读取该仓库的 GitHub App，再重新加载本机来源。",
+    "source_missing": "本机缺少配方所需的源码，检查锁定提交和仓库读取权限。",
+    "source_unavailable": "无法取得已登记的源码，请检查仓库网络或本机缓存。",
+    "github_revision_changed": "收到的源码与锁定版本不同。请核对仓库和发布配方。",
     "store_node_required": "从当前环境的授权节点中选择适用的目标；若无候选，请先接入节点。",
     "store_adapter_required": "目标节点还没有配置受托安装程序。",
     "store_adapter_offline": "无法连接节点安装程序，先核实节点状态。",
@@ -240,6 +244,11 @@ def _source(catalog, environment, entry, step, selection):
 def _automatic(catalog, environment, entry, step, context, selection=None):
     descriptor = entry.get("source", {})
     if descriptor.get("repository"):
+        standard = catalog.site.get("standard_oi", {})
+        if standard.get("environment") == environment and entry.get("official"):
+            error = standard.get("unavailable", {}).get(entry["id"])
+            if error:
+                raise Refusal(error)
         from manager import store_github
         step["repository"] = descriptor["repository"]
         store_github.plan(catalog, environment, entry, step, context, selection=selection)

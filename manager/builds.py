@@ -2,7 +2,7 @@
 import re
 from urllib.parse import urlsplit
 
-from manager import sources
+from manager import machine, sources
 from manager.state import Grant, now, page
 from providers import build_oi
 from sdk.contract import Refusal, check, digest, fields, label, new, require
@@ -335,6 +335,10 @@ def interact(db, actor, action, args):
     else:
         extra.update(nodes=nodes, targets=list(targets(db, site, grant, nodes, app)),
                      can_build=grant.has("actions", "build"), can_share=grant.has("actions", "share_artifact"))
+        # Native deployment builds run in executor.jobs. Only OI nodes can be
+        # selected for downloadable file recipes in the targets above.
+        if local := machine.deployment_builder(db, site, grant):
+            extra["nodes"] = [local, *nodes]
         from manager.lifecycle import package_builds
         items = list(_history(db, grant, app)) + list(package_builds(db, site, grant, app))
         items.sort(key=lambda row: row.get("created") or 0, reverse=True)
