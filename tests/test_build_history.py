@@ -81,7 +81,7 @@ class BuildHistory(TestCase):
         job.complete()
         other = job.db.get("operation", second)["release_id"]
         self.assertNotEqual(rid, other)
-        args = dict(intent="share_artifact", application="demo", limit=1)
+        args = dict(intent="distribute", target="download", application="demo", limit=1)
         self.assertEqual(job.call("options", **args)["total"], 2)
         result = job.call("options", release_id=rid, **args)
         self.assertEqual(result["total"], 1)
@@ -91,7 +91,7 @@ class BuildHistory(TestCase):
         self.assertEqual(job.call("options", release_id="rel-missing", **args)["items"], [])
         job.apply(job.call("preview", ref=offer["ref"]))
         self.assertEqual(job.call("options", release_id=rid, **args)["items"], [])
-        args["intent"] = "unshare_artifact"
+        args["intent"] = "withdraw"
         self.assertEqual(job.call("options", release_id=other, **args)["items"], [])
         item, = job.call("options", release_id=rid, **args)["items"]
         self.assertEqual(item["release_id"], rid)

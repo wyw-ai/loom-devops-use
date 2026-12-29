@@ -8,6 +8,7 @@ from sdk.contract import compact, digest, fields, require
 ROOT = Path(__file__).resolve().parents[1]
 # The caller selects a logical ID, never a filesystem path.
 DOCUMENTS = {
+    "delivery": ("构建、制品与 Release，部署、下载和 Registry 推荐回退", "docs/delivery.md"),
     "hosts": ("主机接入、能力装配与扩容", "docs/spec/reference/hosts.md"),
     "deployment": ("详细规则、同仓多应用与推断", "docs/application-deployment.md"),
     "guide": ("开发速查、本地和仓库来源、发布验证", "docs/agent-guide.md"),

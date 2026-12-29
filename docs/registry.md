@@ -91,6 +91,8 @@ oic install default/bundle/polaris-b/workspace --version latest --set root=E:/Wo
 oic install default/app/polaris-b/code-mode --version latest --run --set state_dir=E:/LoomState/code-mode
 ```
 
+这里的 `latest` 由 OIC 解析。若要安装 DevOps 当前推荐的版本，先查目标应用的 `recommended` 记录，再把 `--version` 的值换成该记录的 `revision`。推荐可能已回退，此时与最高版本号不同。
+
 ## 升级
 
 Registry 上架后设备保留现有版本。先确认升级影响哪些实例，再选择重启时间。
@@ -128,3 +130,16 @@ python -m unittest discover -s tests -p 'test_registry*.py'
 python -m unittest tests.test_catalog_distribution tests.test_distribution_manager tests.test_distribution_ui
 ```
 文件锁及发布回执重试测试在 Linux 上运行。管理台测试需要 Node、Playwright 和 Chromium，使用模拟接口。真实站点验收需另取线上证据。
+
+## 按应用追溯和撤回 Registry 推荐
+
+安装或更新时，一起更新管理器和发布进程。发布进程用同一目录下的 `registry_lane.py`、`publish.py`、`candidates.py`、`distribution.py` 与构建模块。保留站点配置、制品目录和私有 spool。升级前一起备份数据库、制品目录和 spool，在副本核对历史记录、ZIP 及其摘要。升级会一次性导入已完成的分发记录并规范现有计划及操作。首次读取受托目录时补全各版本和历史平台的构建信息。目录不可用时历史记录显示待核验，禁止利用缓存发起分发。
+
+管理台与 Agent 共用以下操作。
+
+- `inspect(view=releases,target=registry,application=filesystem)` 查看候选、已发版本与当前推荐，记下 release_id。可切换到 `artifacts` 和 `dependencies` 核对平台、架构、大小、摘要、派生组合和成员锁。查历史分发回执用 `history(view=distribution)`。
+- `options(intent=distribute,target=registry,application=filesystem,release_id=候选编号)` 只返回满足平台要求的组合。用 `preview(ref=返回的引用)` 核对原版本、目标制品和关联 Bundle。只有获准的发布方才能用 `apply(plan_ref=计划编号,confirm=true)` 提交。跟踪原操作的 `get_operation`，成功后查询各平台回执。
+- `options(intent=withdraw,target=registry,release_id=当前推荐编号)` 只在同一来源有完整、较早的已发版本时可用。预览里的 previous 指当前推荐，version 指回退目标。提交时重新验证推荐、目标 ZIP、成员与摘要，持锁原子写入 spool 中的 `withdrawn.json`。计划过期或制品损坏时保持原推荐。回退某个应用不会改写独立 Bundle 的成员锁。如需同时回退组合，另行预览该组合的推荐。
+- 推荐由 DevOps 管理。撤回只改变本目标的推荐记录，不调用 Registry 停用，也不删除 ZIP 或修改 access.json。对已安装设备、运行副本与读取授权没有写操作。新版本可在完整签收后接替推荐。回滚服务端时，数据库、spool 和制品目录须一致恢复。
+
+在隔离数据库运行 `python -m unittest tests.test_package_versions`。测试覆盖完整平台组合、派生版本、回退、损坏目标、历史迁移和授权可见性。

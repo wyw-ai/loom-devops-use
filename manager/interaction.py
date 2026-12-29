@@ -232,7 +232,7 @@ def public_names(row):
 # detail views, which remain accessible without a separate note-reading tool.
 DIRECTORY_FIELDS = frozenset("""
     kind application environment deployment name display_name state health build_only
-    version release_id replicas running_replicas max_replicas self_managed ingress_status infrastructure
+    version release_id delivery replicas running_replicas max_replicas self_managed ingress_status infrastructure
     unit_count consistency base_replicas remote_replicas running_remote_replicas
 """.split())
 
@@ -271,6 +271,20 @@ def observe(db, actor, action, args):
                 hint="请用 inspect(query=应用名) 找 kind=deployment 行，再传 deployment 和 updates=true。")
     if args.get("updates"):
         return api.call(db, actor, "check_updates", target)
+    if "project" in target:
+        from manager import distribution
+        app = label(target["project"])
+        site = db.site()
+        grant = Grant(site, actor)
+        if app in distribution.applications(site, grant):
+            record = db.get("project", app, False)
+            if (not record or record.get("removed") or not grant.has("actions", "status")
+                    or not grant.sees(target) or not grant.has("sources", record.get("source"))):
+                data = distribution.directory(db, site, grant, dict(view="distribution", application=app), "inspect")
+                return dict(data, kind="application", application=app, build_only=True, delivery=["registry"])
+            result = public_names(api.call(db, actor, "status", dict(target=target)))
+            result["delivery"] = ["download" if record.get("build_only") else "deployment", "registry"]
+            return result
     return public_names(api.call(db, actor, "status", dict(target=target)))
 
 
@@ -305,9 +319,14 @@ def package_receipt(db, actor, result):
             return result
         files = list(builds._files(db, site, grant, app, rid))
         if not files:
+            rel = db.get("release", rid, False)
+            if rel and not rel.get("package") and builds._access(grant, rel, history=True):
+                result.update(delivery="deployment",
+                              hint="服务已构建，尚未部署。用 options(intent=reuse, release_id=本次版本, "
+                                   "application=应用名, environment=目标环境) 部署同一份成品。")
             return result
         refs = {r["name"]: r["ref"] for r in
-                builds._choices(db, site, grant, "share_artifact", app, release_id=rid)}
+                builds._choices(db, site, grant, "distribute", app, release_id=rid)}
         items = []
         for row in files[:5]:
             item = {k: row[k] for k in ("name", "size", "sha256", "published", "public_url") if k in row}
@@ -319,7 +338,7 @@ def package_receipt(db, actor, result):
     if refs:
         result["hint"] += ("仅在用户要求公开下载时，继续用对应文件的 share_ref 调 preview(ref)，"
                            "核对名称和 release_id 后按审批结果 apply，返回 public_url。"
-                           "完整候选用 options(intent=share_artifact, release_id=本次版本)。")
+                           "完整候选用 options(intent=distribute, target=download, release_id=本次版本)。")
     return result
 
 
@@ -337,7 +356,14 @@ def interact(db, actor, action, args, request=None):
         return fleet.interact(db, actor, action, args)
     if store.handles(action, args):
         return store.interact(db, actor, action, args)
-    from manager import distribution, gateways, builds
+    from manager import distribution, gateways, builds, lifecycle
+    if action == "inspect" and args.get("view") in lifecycle.VIEWS:
+        return lifecycle.inspect(db, actor, args)
+    if action == "options" and args.get("target") == "registry" and args.get("intent") == "rollback":
+        raise Refusal("invalid_intent", hint="回退推荐请用 options(intent=withdraw, target=registry, "
+                      "application=包名, release_id=当前推荐)。先用 inspect(view=releases, application=包名) 核对。")
+    if action == "options" and args.get("intent") in builds.SHARE:
+        require(args.get("target") in ("registry", "download"), "distribution_target_required")
     if builds.handles(action, args):
         return builds.interact(db, actor, action, args)
     if distribution.handles(action, args):

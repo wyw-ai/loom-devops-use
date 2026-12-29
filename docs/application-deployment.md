@@ -57,7 +57,7 @@ build:
       distribution: download
 ~~~
 
-登记后用 inspect(view="builds", application="desktop") 查看实际匹配节点。用 options(intent="package", application="desktop") 预览并提交构建，按 operation_id 确认结果，文件默认私有。仅在明确需要公开下载时预览并提交 share_artifact。查看下载中心用 inspect(view="downloads")，撤销用 unshare_artifact。OIApp 及 Bundle 的 Registry 发布继续使用 distribute。
+登记后用 inspect(view="builds", application="desktop") 查看实际匹配节点。用 options(intent="build", target="download", application="desktop") 预览并提交构建，按 operation_id 确认结果，文件默认私有。仅在明确需要公开下载时预览并提交 distribute, target=download。查看下载中心用 inspect(view="downloads")，撤销用 withdraw, target=download。OIApp 及 Bundle 的 Registry 发布继续使用 distribute, target=registry。
 
 ## 清单字段 · 单元、输入与端点
 

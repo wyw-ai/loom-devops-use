@@ -35,7 +35,7 @@ dependencies:
 
 ## 构建与下载
 
-用 inspect(view="builds") 查节点，安装包选 package。默认私有，分享用 share_artifact。示例查 docs(doc="deployment",section="build.targets")。
+文件用 target=download，build 默认私有，公开选 distribute。节点查 inspect(view="builds")。见 docs(doc="deployment",section="build.targets")。
 
 ## 更新、回滚与故障
 

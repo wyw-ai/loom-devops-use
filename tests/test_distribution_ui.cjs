@@ -4,9 +4,9 @@ const assert=require('node:assert/strict');
 const html=require('node:fs').readFileSync(0,'utf8');
 const root='http://127.0.0.1:8086/';
 const platforms=['windows','linux'],repo='https://github.com/example/oi',registry='north';
-const app={application:'filesystem',kind:'app',registry,publisher:'official',arch:'amd64',
+const app={application:'filesystem',release_id:'rel-active',can_withdraw:true,kind:'app',registry,publisher:'official',arch:'amd64',
   version:'1.0.0',sha256:'1'.repeat(64),repository:repo,commit:'1'.repeat(40)};
-const candidate={version:'1.1.0',repository:repo,commit:'a'.repeat(40),sha256:'a'.repeat(64)};
+const candidate={release_id:'rel-next',version:'1.1.0',repository:repo,commit:'a'.repeat(40),sha256:'a'.repeat(64)};
 const members=['filesystem','workspace','shell','skills'].map(name=>({name,version:'1.0.0',sha256:app.sha256}));
 const bundle={...app,application:'workspace',kind:'bundle',packages:members};
 const registries=[{registry,title:'North Registry'},{registry:'private',title:'Internal Registry'}];
@@ -17,7 +17,7 @@ const submitted=platforms.flatMap(platform=>[
   {...bundle,platform,previous:'1.0.0',version:'2.0.0',sha256:'2'.repeat(64),
     packages:[{...candidate,name:'filesystem'},...members.slice(1)]}
 ]);
-const scope={registry,application:'filesystem',version:candidate.version};
+const scope={registry,target:'registry',intent:'distribute',release_id:candidate.release_id,application:'filesystem',version:candidate.version};
 const op={...scope,operation_id:'dist-10',status:'succeeded',created:Date.now()};
 async function run(page){
   let mode='ready',writes=0,reads=0,checks=0,history=0;
@@ -33,6 +33,7 @@ async function run(page){
     if(action==='discover')return reply({items:mode==='readonly'?[]:[{kind:'project',project:'workspace'}],
       choices:{distribution:{applications:['filesystem','workspace','workspace']}}});
     if(action==='status')return reply({project:'workspace'});
+    if(action==='interaction.inspect'&&input.view==='artifacts')return reply({items:[],total:0});
     if(action==='interaction.inspect'){
       reads++;assert.equal(input.view,'distribution');
       const filtered=items.filter(i=>!input.application||input.application===i.application);
@@ -40,10 +41,16 @@ async function run(page){
         cursor:input.cursor?undefined:'next',registries,can_publish:mode!=='readonly'});
     }
     if(action==='interaction.options'){
-      assert.deepEqual(input,{intent:'distribute',application:'filesystem',registry,package_kind:'app'});
-      return reply({items:[{...scope,ref:'offer',platforms,dependents:['workspace']}]});
+      if(input.intent==='withdraw'){
+        assert.deepEqual(input,{intent:'withdraw',target:'registry',release_id:app.release_id,application:'filesystem',registry,package_kind:'app'});
+        return reply({items:[{...app,target:'registry',ref:'withdraw',intent:'withdraw',previous_version:'0.9.0'}]});
+      }
+      assert.deepEqual(input,{intent:'distribute',target:'registry',release_id:candidate.release_id,application:'filesystem',registry,package_kind:'app'});
+      return reply({items:[{...scope,intent:'distribute',kind:'app',ref:'offer',platforms,dependents:['workspace']}]});
     }
     if(action==='interaction.preview'){
+      if(input.ref==='withdraw')return reply({...app,intent:'withdraw',target:'registry',state:'ready',approval:'approved',
+        plan_ref:'withdraw-plan',items:platforms.map(platform=>({...app,platform,previous:app.version,version:'0.9.0',sha256:'9'.repeat(64)}))});
       assert.deepEqual(input,{ref:'offer'});
       return reply({...scope,repository:repo,commit:candidate.commit,platforms,dependents:['workspace'],
         state:'ready',approval:'approved',plan_ref:'plan',items:mode==='stale'?[{...submitted[0],sha256:'changed'}]:submitted});
@@ -86,16 +93,23 @@ async function run(page){
   await $('sections').getByText('分发',{exact:true}).click();
   await $('list').locator('tbody').waitFor();
   assert.equal(await $('list').locator('tbody tr').count(),2);
-  await $('menu').locator('[data-page=distribution]').click();
+  await $('menu').locator('[data-page=artifacts]').click();
+  await $('sections').getByText('分发管理',{exact:true}).click();
   await $('list').getByText('预览分发').waitFor();
   assert.equal(await $('list').locator('tbody tr').count(),3);
-  await page.getByLabel('选择分发仓库').selectOption('private');
+  await page.getByLabel('选择 Registry').selectOption('private');
   await $('list').getByText(/暂无可见/).waitFor();
-  await page.getByLabel('选择分发仓库').selectOption(registry);
+  await page.getByLabel('选择 Registry').selectOption(registry);
   await $('list').getByText('Bundle · official').click();
   await $('taskBody').getByText(/固定子包/).first().click();
   await $('taskBody').getByText('skills',{exact:true}).first().waitFor();
   await close();
+  await $('list').getByText('filesystem',{exact:true}).click();
+  await click('撤回推荐');
+  await $('taskBody').getByText(/恢复上个已核验版本/).waitFor();
+  assert.equal(await $('taskBody').getByText('0.9.0',{exact:true}).count(),2);
+  await $('taskBody').getByText('确认撤回').waitFor();
+  assert.equal(writes,0);await close();
   await click('有更新');
   assert.equal(await $('list').locator('tbody tr').count(),1);
   for(const r of items)if(r.candidate)r.missing_platforms=['windows'];
@@ -136,7 +150,7 @@ async function run(page){
   assert.equal(history,1);
   await close();
   mode='disconnect';
-  await click('全部');await click('预览分发');await click('确认分发');
+  await click('分发管理');await click('预览分发');await click('确认分发');
   await click('查询原计划');
   await $('taskBody').getByText('dist-10',{exact:true}).waitFor();
   assert.equal(writes,2);

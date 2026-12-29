@@ -40,7 +40,9 @@ def distribution_input(name, args):
     """Choose a small first page when the caller has not requested a page size."""
     if name in ("inspect","history") and args.get("view") == "distribution":
         return {"limit": 4 if name == "inspect" else 5, **args}
-    if name == "options" and args.get("intent") == "distribute":
+    if name == "inspect" and args.get("view") in ("artifacts", "releases", "dependencies", "builds"):
+        return {"limit": 4, **args}
+    if name == "options" and args.get("intent") in ("distribute", "withdraw"):
         return {"limit": 6, **args}
     return args
 
@@ -54,13 +56,13 @@ def distribution_result(data):
     """
     if not isinstance(data, dict) or not data.get("items"):
         return data
-    if all(isinstance(row, dict) and row.get("action") == "distribute"
+    if all(isinstance(row, dict) and row.get("action") in ("distribute", "withdraw") and row.get("operation_id", "").startswith("dist-op-")
            and row.get("operation_id") for row in data["items"]):
-        fields = ("operation_id", "registry", "kind", "application", "version", "commit",
+        fields = ("operation_id", "action", "release_id", "registry", "kind", "application", "version", "commit",
                   "status", "code", "created", "finished", "refresh_error", "platforms", "dependents")
         return dict(data, items=[{k:row[k] for k in fields if k in row} for row in data["items"]],
                     next="get_operation", hint="按 operation_id 读取这一批的制品、摘要、依赖和回执。")
-    if not (data.get("intent") == "distribute" or data.get("action") == "distribute"
+    if not (data.get("intent") in ("distribute", "withdraw") or data.get("action") in ("distribute", "withdraw")
             or str(data.get("plan_ref", "")).startswith("dist-plan-")
             or all(isinstance(row, dict) and row.get("registry") and
                    row.get("kind") in ("app", "bundle") for row in data["items"])):

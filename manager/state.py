@@ -48,6 +48,8 @@ class Store:
             require(self.db.execute(
                 "SELECT 1 FROM loom_devops.sites WHERE id = %s", (self.site_id,)
             ).fetchone(), "site_not_registered")
+            from manager.lifecycle import migrate
+            migrate(self)
         except BaseException:
             self.close()
             raise
@@ -211,11 +213,19 @@ class Store:
     def put(self, kind, key, value):
         # An executor checkpoint must be durable before the next external action.
         with contextlib.nullcontext() if self.in_transaction else self.atomic():
+            if (kind in ("release", "download_binding", "store_op")
+                    or kind in ("operation", "distribution_operation") and value.get("status") == "queued"):
+                from manager.lifecycle import MIGRATION
+                marker = self.get("migration", MIGRATION, False)
+                require(not marker or "staged" not in marker, "migration_in_progress")
             self.db.execute(
                 "INSERT INTO loom_devops.documents (site_id,kind,id,data) VALUES (%s,%s,%s,%s::json) "
                 "ON CONFLICT(site_id,kind,id) DO UPDATE SET data=excluded.data",
                 (self.site_id, kind, key, compact(value)),
             )
+            if kind == "release":
+                from manager.lifecycle import index
+                index(self, key, value)
             if kind == "operation" and os.getenv("LOOM_CLUSTER_NODES"):
                 from manager.fabric import fact
                 fact(self, value)

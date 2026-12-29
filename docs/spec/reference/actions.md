@@ -5,11 +5,13 @@
 从 `inspect(view="store")` 查看软件源、可见环境、节点和条目。用完整 key 选取 `options(intent="install")` 的候选，再预览。用 `history(view="store")` 找回本人操作。软件源的订阅和同步另行确认。详细流程见[商店操作](app-center.md)与[节点配置](store-nodes.md)。
 
 <a id="build-use"></a>
-## 构建与下载
+## 构建、版本与分发
 
-用 `inspect(view="builds", application=应用名)` 看固定版本、可选目标、匹配节点、历史和制品。安装包用 `options(intent="package", application=应用名)`，按目标挑一个 ref，`preview(ref)` 自动选空闲节点。需要固定时只传 `changes.node` 中的候选 ID。无匹配时检查配方、工具链、授权和忙闲。确认来源与影响后 `apply(plan_ref, confirm=true)`，按原 operation_id 轮询，完成后再次查 builds。仅构建不公开。
+从 `inspect(view="releases", application=应用名)` 选择版本，用 view=artifacts 查摘要、存储和使用方，view=dependencies 反查锁定的成员，view=deliveries 查下载分发记录。服务构建后指定 `options(intent="reuse", release_id=已构建版本, application=应用名, environment=目标环境)`，复用成品，避免重建。各查询可按 release_id、artifact_id、query 筛选，返回 items、total 和可选 cursor。Registry 历史走 history(view="distribution")。只改分发时不重新部署。
 
-需要公开下载才选择 `share_artifact`，核对 release_id、文件和摘要后预览、提交。通过 `inspect(view="downloads")` 取 public_url。撤销用 `unshare_artifact`。站点相对地址从此管理台访问。私有地址只接受有权用户的本站认证。服务使用 `build`、`reuse` 或 `launch`，OIApp 与 Bundle 使用 `distribute`。不要把下载、分发、上线或设备安装当作同一步。
+用 `inspect(view="builds", application=应用名)` 看固定版本、可选目标、匹配节点、历史和制品。安装包用 `options(intent="build", target="download", application=应用名)`，按目标挑一个 ref，`preview(ref)` 自动选空闲节点。需要固定时只传 `changes.node` 中的候选 ID。无匹配时检查配方、工具链、授权和忙闲。确认来源与影响后 `apply(plan_ref, confirm=true)`，按原 operation_id 轮询，完成后再次查 builds。仅构建不公开。
+
+需要公开下载才选择 `distribute, target=download`，核对 release_id、文件和摘要后预览、提交。通过 `inspect(view="downloads")` 取 public_url。撤销用 `withdraw, target=download`。站点相对地址从此管理台访问。私有地址只接受有权用户的本站认证。服务使用 `build`、`reuse` 或 `launch`，OIApp 与 Bundle 使用 `distribute, target=registry`。不要把下载、分发、上线或设备安装当作同一步。
 
 ## 公开 Action
 
@@ -18,7 +20,7 @@
 | Action | 输入 | 语义 |
 | --- | --- | --- |
 | docs | query?, doc?, section?, before?, after?, limit?, cursor?, offset?, length? | 只读检索当前 Manager 随包发布的开发规范和样例。无参数返回清单速查和目录 |
-| options | query?, application?, environment?, deployment?, area?, intent?, registry?, package_kind?, limit?, cursor? | 按授权查找当前可选变更。可搜应用、来源、部署名、域名。向 Registry 分发用 distribute。无结果要读 hint，结果有歧义时只问缺少的选择 |
+| options | query?, application?, environment?, deployment?, area?, intent?, target?, release_id?, registry?, package_kind?, limit?, cursor? | 按授权查找当前可选变更。可搜应用、来源、部署名、域名。分发用 distribute，撤销用 withdraw，以 target 选择 registry 或 download。无结果要读 hint，结果有歧义时只问缺少的选择 |
 | preview | ref，另按候选提供业务选项 | 原引用确定来源与位置、版本与必要修订。状态为 ready、blocked 或 no_change。预检不修改运行状态 |
 | apply | plan_ref, confirm=true | 批准且意图明确时提交原计划，返回同一操作。批准缺失、只要求预览时不得提交 |
 | get_operation | operation_id 或 plan_ref | 查询完成状态，断线时优先查原计划。拿到操作号不能报告上线成功。单独登记成功只改变来源。deployed=false 且返回待批准制品时才等待批准并按 release_id 复用 |
@@ -43,7 +45,7 @@
 | --- | --- |
 | application | github_register、app_edit、register、switch_source、connect、remove |
 | version | build、launch、update、reuse、rollback |
-| distribution | distribute |
+| distribution | distribute、withdraw |
 | runtime | replica、start、stop、restart、scale、undeploy |
 | resource | launch、update、reuse、undeploy 中的依赖变更 |
 | network | gateway_attach、gateway_adopt、gateway_release、gateway_detach、edge_add、line_bind、zone_add、record_set、route_set、route_remove、line_unbind、edge_reset、edge_remove、record_remove、zone_remove、ingress |
@@ -123,7 +125,7 @@ DevOps OIApp 在未指定页大小时分别取 4 条目录、6 条候选、5 条
 | 调用 | 如何决策 |
 | --- | --- |
 | `inspect(view="distribution", application="filesystem")` | 核对 `registries`、`can_publish` 和分平台 `items`。当前版本、提交、仓库与摘要在顶层，候选在 `candidate`。首次分发可没有已发布版本。App 的 `dependents` 为关联 Bundle，Bundle 的 `packages` 固定各成员的版本和摘要 |
-| `options(intent="distribute", registry=…, application="filesystem", package_kind="app")` | 只选获准的目标提交、版本和平台集合。已签收的单平台包可能仍缺其他平台。无匹配时报告所缺的候选或授权，不能擅自用部署更新或设备升级代替 |
+| `options(intent="distribute", target="registry", registry=…, application="filesystem", package_kind="app")` | 只选获准的目标提交、版本和平台集合。已签收的单平台包可能仍缺其他平台。无匹配时报告所缺的候选或授权，不能擅自用部署更新或设备升级代替 |
 | `preview(ref=…)` | 使用本次候选的原始引用。核对 `items` 的平台、`previous`、新版本与 SHA-256，展开关联 Bundle 成员。只读时止步。仅 `state=ready` 且 `approval=approved` 并符合用户意图才可确认 |
 | `apply(plan_ref=…, confirm=true)` | 提交整批。按返回的有效期操作，当前为 300 秒。不可自行增删平台或 Bundle。计划过期或目标变化时重新检查和预览 |
 | `get_operation(operation_id=…)` | 无操作号时只传原 `plan_ref`。排队或执行中继续查原操作。单项 `acknowledged` 表示签收。整批 `succeeded` 后再回查目录中的版本、平台、成员和摘要。失败或未确认要说明原操作和缺少的回执 |
