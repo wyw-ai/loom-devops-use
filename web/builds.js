@@ -44,7 +44,7 @@ const builds=(()=>{
   function settingsTabs(section){
     const tabs=node('nav','tabs');
     tabs.setAttribute('aria-label','站点设置');
-    for(const [key,label,open] of [['github','GitHub App 绑定',()=>githubAppDialog()],['store','软件源管理',()=>appCenter.settings()],['builds','构建与制品',settings]]){
+    for(const [key,label,open] of [['github','GitHub App 绑定',()=>githubAppDialog()],['store','软件源管理',()=>appCenter.settings()]]){
       const tab=button(label,()=>section!==key&&open(),'');
       current(tab,key===section);
       tabs.append(tab);
@@ -61,37 +61,55 @@ const builds=(()=>{
     return label;
   }
   const nodeState=n=>n.code?'不可用':!n.enabled?'已停用':!free(n)?'繁忙':n.busy?'有空位':'空闲';
-  function settings(){
-    const body=picker('构建与制品',''),root=node('div','build-body');
-    $('taskScope').textContent='设置';
-    body.replaceChildren(settingsTabs('builds'),root);
-    const list=node('div','builder-list');
-    const again=button('刷新节点',load,'text','refresh');
-    const title=node('h3','grow','构建节点');
-    root.append(node('p','','自动发现已接入的 build-use 节点。构建时按目标平台、配方、工具和剩余容量匹配。'),
-      stepsBar(title,again),list);
-    async function load(){
-      again.disabled=true;
-      list.replaceChildren(node('p','hint','正在发现构建节点…'));
-      try{
-        const {nodes,can_build,hint}=await request('inspect',{view:'builds',limit:1});
-        if(!active(root))return;
-        title.textContent='构建节点 · '+nodes.filter(free).length+' / '+nodes.length+' 可用';
-        list.replaceChildren();
-        if(!nodes.length)list.append(node('p','guidance',hint||(!can_build?'当前账号未获准查看构建节点。':
-          '没有发现可见节点。请核对 build-use 的运行状态与站点授权。')));
-        for(const n of nodes){
-          const occupancy=n.busy+' / '+n.capacity+' 已占用';
-          list.append(node('section','builder',
-            stepsBar(svg('machines','directory-art'),node('div','grow',node('b','',n.host||n.id),
-              node('small','',[n.host&&n.id!==n.host?n.id:'',n.platform].filter(Boolean).join(' · '))),
-              badge(nodeState(n),free(n)?'ok':n.enabled?'warn':'')),
-            n.code?problem(explain(n.code)):pairs({'并行任务':occupancy,'构建配方':asList(n.recipes)||'未报告','可用工具':asList(n.tools)||'未报告'})));
-        }
-      }catch(e){if(e!==stale&&active(root))list.replaceChildren(problem(explain(e.message)))}
-      finally{again.disabled=false}
+  const tabs={records:'构建记录',nodes:'构建节点',recipes:'构建配方'};
+  const forProject=key=>showPage('project',key,'build');
+  const projectNames=()=>[...new Set([...projectRows().map(p=>p.project),...distribution.applications()])].sort();
+  function chooseApplication(){
+    const panel=modal('选择要构建的应用','构建中心');
+    const input=node('input'),list=node('div','builder-list');
+    input.type='search';input.placeholder='搜索应用';input.setAttribute('aria-label','搜索要构建的应用');
+    panel.append(node('label','entry',svg('search'),input),list);
+    const names=projectNames();
+    function render(){
+      const q=input.value.trim().toLowerCase();
+      list.replaceChildren(...names.filter(n=>n.toLowerCase().includes(q)).map(n=>itemName(n,null,mark({project:n}),
+        ()=>{$('picker').close();return forProject(n)},'resource')));
+      if(!list.children.length)list.append(node('p','hint',names.length?'没有匹配的应用。':'请先在应用页登记来源。'));
     }
-    return load();
+    input.oninput=render;render();input.focus();
+  }
+  async function center(v,section){
+    heading('构建中心',({records:'跟踪构建进度，查看日志和生成的制品。',nodes:'通过 OIS 自动发现构建节点，按平台、配方、工具和剩余容量匹配。',
+      recipes:'应用清单中声明的文件构建目标、所需工具及预期制品。'})[section],tabs[section]);
+    setSections(tabs,true);
+    if(section==='records')return show(null,v);
+    empty(section==='nodes'?'正在发现构建节点…':'正在读取构建配方…');
+    try{
+      const {nodes,targets,can_build,hint}=await request('inspect',{view:'builds',limit:1});
+      if(v!==revision)return;
+      if(section==='recipes'){
+        setList(targets.map(t=>{
+          const matching=nodes.filter(n=>t.nodes.includes(n.id));
+          return [itemName(t.recipe,t.application+' · '+t.target,mark({project:t.application}),()=>forProject(t.application)),
+            t.platform,asList(t.requires)||'—',asList(t.outputs),matching.filter(free).length+' / '+matching.length+' 可用',
+            button('查看构建',()=>forProject(t.application),'text','right')];
+        }),['配方 / 应用','目标平台','所需工具','输出文件','匹配节点','操作'],hint||'暂无文件构建配方。','build-table');
+        return;
+      }
+      const list=node('div','builder-list node-grid');
+      $('count').textContent=nodes.filter(free).length+' / '+nodes.length+' 可用';
+      if(!nodes.length)return empty(hint||(!can_build?'当前账号未获准查看构建节点。':
+        '没有发现可见节点。请核对 build-use 的运行状态与站点授权。'));
+      for(const n of nodes){
+        const occupancy=n.busy+' / '+n.capacity+' 已占用';
+        list.append(node('section','builder',
+          stepsBar(svg('machines','directory-art'),node('div','grow',node('b','',n.host||n.id),
+            node('small','',[n.host&&n.id!==n.host?n.id:'',n.platform].filter(Boolean).join(' · '))),
+            badge(nodeState(n),free(n)?'ok':n.enabled?'warn':'')),
+          n.code?problem(explain(n.code)):pairs({'并行任务':occupancy,'构建配方':asList(n.recipes)||'未报告','可用工具':asList(n.tools)||'未报告'})));
+      }
+      $('list').replaceChildren(list);
+    }catch(e){if(e!==stale&&v===revision)empty(explain(e.message))}
   }
   function fileLink(path,privateFile=false){
     if(!path)return;
@@ -204,24 +222,37 @@ const builds=(()=>{
     }catch(e){if(e!==stale&&v===revision)empty(explain(e.message))}
   }
   function state(op){
-    return badge(results[op.status]||op.status||'待核实',op.status==='succeeded'?'ok':op.status==='failed'?'bad':running(op)?'working':'warn');
+    return badge(op.status==='unverified'?'待核验':results[op.status]||op.status||'待核实',op.status==='succeeded'?'ok':op.status==='failed'?'bad':running(op)?'working':'warn');
   }
   function receipt(panel,op){
     panel.replaceChildren(stepsBar(node('h3','grow',op.target||op.name||op.application),state(op)),
       node('div','build-digest',node('small','','操作号'),node('code','grow',op.operation_id),copy(op.operation_id)));
     if(op.code)panel.append(problem(explain(op.code)));
   }
-  function artifact(file,op,context){
+  function visibility(file){
+    if(file.available===false)return badge('已停用');
+    if(file.withdrawn)return badge('已撤销');
+    if(file.verified===false||!file.sha256)return badge('待核验','warn');
+    return file.published?badge('已公开','ok'):badge('未公开');
+  }
+  function fileTools(file,release_id,context){
+    // Build history can be visible without permission to publish this file.
+    // Recheck the exact Release, filename and digest on options and preview.
     const published=file.published===true;
     const tools=stepsBar(downloadLink(file),publicLink(file));
-    if(context.canShare&&op.release_id&&op.status==='succeeded'){
-      const intent=published?'unshare_artifact':'share_artifact';
+    if(file.can_share===true&&release_id&&/^[0-9a-f]{64}$/.test(file.sha256)&&
+       file.available!==false&&(published||file.verified!==false)){
+      const intent=published?'withdraw':'distribute';
       tools.append(node('span','spacer'),button(published?'撤销发布':'发布到下载中心',()=>review(context,intent,
-        {release_id:op.release_id,name:file.name,sha256:file.sha256}),published?'text danger':'normal'));
+        {release_id,name:file.name,sha256:file.sha256}),published?'text danger':'normal'));
     }
+    return tools;
+  }
+  function artifact(file,op,context){
     return node('section','build-file',
-      stepsBar(node('b','grow',file.name),badge(published?'已公开':'未公开',published?'ok':'')),
-      node('small','',size(file.size)+' · SHA-256'),digest(file,true),tools);
+      stepsBar(node('b','grow',file.name),visibility(file)),
+      node('small','',size(file.size)+' · SHA-256'),file.sha256?digest(file,true):node('small','','未记录摘要'),
+      fileTools(file,op.status==='succeeded'?op.release_id:null,context));
   }
   function details(panel,op,context){
     $('taskTitle').textContent='构建详情';
@@ -233,14 +264,19 @@ const builds=(()=>{
       '构建时间':formatTime(op.created)}));
     if(op.artifacts?.length){
       panel.append(node('h3','','构建制品 · '+op.artifacts.length));
-      for(const file of op.artifacts)panel.append(artifact(file,op,context));
+      for(const file of op.artifacts){
+        if(op.target==='registry')panel.append(node('section','build-file',
+          stepsBar(node('b','grow',file.name),node('small','',file.platform)),file.sha256?digest(file,true):null));
+        else panel.append(artifact(file,op,{...context,application:op.application}));
+      }
     }
     if(op.digests&&Object.keys(op.digests).length)panel.append(node('h3','','服务制品'),pairs(op.digests));
+    if(op.release_id)panel.append(button('查看版本与制品',()=>artifacts.openRelease(op.application,op.release_id),'text','box'));
     // Build tools emit ANSI terminal controls. Keep the log plain text when
     // displayed or copied, and follow the tail unless the user scrolled up.
     const logs=op.logs?.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'');
     const output=logs?node('pre','log-lines build-log',logs):node('p','hint',
-      op.logs==null?'当前账号没有查看构建日志的权限。':running(op)?'正在等待构建日志…':'暂无构建日志。');
+      op.target==='registry'?'已签收 Registry 软件包，构建证据可在「版本与制品」查看。':op.logs==null?'当前账号没有查看构建日志的权限。':running(op)?'正在等待构建日志…':'暂无构建日志。');
     panel.append(stepsBar(svg('terminal'),node('h3','grow','构建日志'),logs?copy(logs):null),
       output);
     if(logs)output.scrollTop=followTail?output.scrollHeight:offset;
@@ -261,7 +297,7 @@ const builds=(()=>{
       receipt(panel,op);
       const row=await context.reload(op.operation_id);
       if(!active(panel))return;
-      if(intent==='package'&&row){
+      if(intent==='build'&&row){
         details(panel,row,context);
         if(running(row))context.watch(panel,row);
         return;
@@ -271,10 +307,10 @@ const builds=(()=>{
         return setTimeout(()=>follow(panel,ref,context,intent),2500);
       }
       if(op.status==='succeeded'){
-        const hint={package:'构建已完成，请刷新构建历史查看制品。',share_artifact:'制品已公开，可在下载中心查看。',
-          unshare_artifact:'已从下载中心撤下，原公开链接已失效。'};
+        const hint={build:'构建已完成，请刷新构建历史查看制品。',distribute:'制品已公开，可在下载中心查看。',
+          withdraw:'已从下载中心撤下，原公开链接已失效。'};
         panel.append(node('p','build-note',hint[intent]));
-        if(intent==='share_artifact')panel.append(button('前往下载中心',()=>{$('picker').close();return showPage('downloads')},'primary','download'));
+        if(intent==='distribute')panel.append(button('前往下载中心',()=>{$('picker').close();return showPage('downloads')},'primary','download'));
       }else if(!op.code)panel.append(problem(op.hint||'执行结果尚未确认，请核对原操作。'));
       if(op.status==='unknown')panel.append(button('查询原操作',()=>follow(panel,ref,context,intent),'normal','refresh'));
     }catch(e){
@@ -283,19 +319,19 @@ const builds=(()=>{
     }
   }
   async function review(context,intent,expected,nodeId){
-    const {application}=context,building=intent==='package',sharing=intent==='share_artifact';
+    const {application}=context,building=intent==='build',sharing=intent==='distribute';
     const panel=modal(building?'预览构建':sharing?'发布到下载中心':'撤销发布',application);
     panel.append(node('p','hint','正在核对来源和操作权限…'));
     try{
-      const offers=await all('options',{intent,application,...(building?{}:{release_id:expected.release_id})},'items',()=>active(panel));
-      const matches=item=>item.application===application&&Object.entries(expected).every(([k,v])=>item[k]===v);
+      const offers=await all('options',{intent,target:'download',application,...(building?{}:{release_id:expected.release_id})},'items',()=>active(panel));
+      const matches=item=>item.intent===intent&&item.application===application&&Object.entries(expected).every(([k,v])=>item[k]===v);
       const selected=offers.filter(matches);
       if(selected.length!==1||!selected[0].ref)throw Error('未找到匹配的可执行方案。请刷新后检查来源、目标和权限。');
       const plan=await request('preview',{ref:selected[0].ref,...(nodeId?{changes:{node:nodeId}}:{})});
       if(!active(panel))return;
       if(plan.state!=='ready'||!plan.plan_ref)
         throw Error(plan.hint||explain(plan.code)||'此计划尚未获准执行。');
-      if(!matches(plan)||plan.intent!==intent||building&&(!plan.node||nodeId&&plan.node!==nodeId||
+      if(!matches(plan)||building&&(!plan.node||nodeId&&plan.node!==nodeId||
          !selected[0].nodes.includes(plan.node)||asList(selected[0].outputs)!==asList(plan.outputs)))
         throw Error('构建目标、节点或制品已变化。请刷新后重新预览。');
       if(plan.approval!=='approved'){
@@ -328,7 +364,7 @@ const builds=(()=>{
   function composer(app,data,context,root){
     const {application}=context;
     const targets=data.targets.filter(t=>t.application===application),nodes=data.nodes;
-    const tools=stepsBar(button('构建节点',settings,'text','server'));
+    const tools=stepsBar(button('查看构建节点',()=>showPage('builds','nodes'),'text','server'));
     if(!app.build_only&&data.can_build&&can('build'))
       tools.append(button('仅构建 Release',()=>changeOptions('build',{application}),'normal','box'));
     if(distribution.applications().includes(application))
@@ -338,8 +374,8 @@ const builds=(()=>{
     const currentNode=root.querySelector('[name=buildNode]')?.value;
     root.replaceChildren(viewCard(targets.length?'发起构建':'构建方式',form,tools));
     if(!targets.length){
-      form.append(node('p','',app.build_only?'没有可见的构建目标。请核对应用清单、固定版本与授权。':
-        '此应用未提供可下载文件的构建目标。服务版本可在「发布」页构建和管理。'));
+      form.append(node('p','',app.build_only&&distribution.applications().includes(application)?'此应用通过软件包构建流程签收制品。在「版本与制品」查看结果，在「分发」预览 Registry 变更。':app.build_only?'没有可见的构建目标。请核对应用清单、固定版本与授权。':
+        '此应用未提供可下载文件的构建目标。可选择「仅构建 Release」生成服务版本，再到「版本与制品」查看。'));
       return;
     }
     const target=node('select'),select=node('select');
@@ -350,7 +386,7 @@ const builds=(()=>{
     const selected=()=>targets.find(t=>t.target===target.value);
     const start=button('预览构建',()=>{
       const {target,platform,commit,revision}=selected();
-      return review(context,'package',{target,platform,commit,revision},select.value);
+      return review(context,'build',{target,platform,commit,revision},select.value);
     },'primary','hammer');
     function update(){
       const t=selected();
@@ -383,27 +419,48 @@ const builds=(()=>{
   }
   function historyTable(rows,context){
     const open=op=>{
-      const panel=modal('构建详情',context.application);
+      const panel=modal('构建详情',op.application);
       details(panel,op,context);
       if(running(op))context.watch(panel,op);
     };
     setList(rows.map(op=>{
       const total=op.artifacts?.length||0;
       const published=op.artifacts?.filter(f=>f.published).length;
-      return [itemName(op.target||'Release',version(op)||op.operation_id,node('span','mark',svg(op.target?'hammer':'box')),()=>open(op)),
-        node('div','',builder(op,context)||'—',op.platform?node('small','',op.platform):null),
-        node('div','',formatTime(op.created),op.actor?node('small','','由 '+op.actor+' 发起'):null),state(op),
-        total?node('div','',total+' 个文件',node('small','',published?published+' 个已公开':'未公开')):op.release_id?shortVersion(op.release_id):'—',
+      const withdrawn=op.artifacts?.filter(f=>f.withdrawn).length;
+      const summary=[published&&published+' 个已公开',withdrawn&&withdrawn+' 个已撤销'].filter(Boolean).join(' · ');
+      const target=op.target==='registry'?(op.package_kind==='bundle'?'Bundle':'OIApp'):op.target||'服务构建';
+      const duration=op.finished&&op.finished>=op.created?node('small','',((op.finished-op.created)/1000).toFixed(1)+' 秒'):null;
+      return [itemName(context.global?op.application:target,[context.global?target:'',version(op)||op.operation_id].filter(Boolean).join(' · '),node('span','mark',svg(op.target?'hammer':'box')),()=>open(op)),
+        node('div','',builder(op,context)||uniqueValues(op.artifacts||[],a=>a.builder).join('、')||'—',
+          node('small','',op.platform||uniqueValues(op.artifacts||[],a=>a.platform).join('、'))),
+        node('div','',formatTime(op.created),duration),state(op),
+        total?node('div','',total+' 份制品',op.target==='registry'?null:node('small','',summary||'未公开')):op.release_id?shortVersion(op.release_id):'—',
         button(total?'日志与制品':'查看日志',()=>open(op),'text','right')];
-    }),['目标 / 版本','节点 / 平台','构建时间','状态','制品','操作'],'还没有构建记录。构建开始后可在这里查看进度和日志。','build-table');
+    }),[context.global?'应用 / 目标 / 版本':'目标 / 版本','节点 / 平台','构建时间','状态','制品','操作'],'还没有构建记录。构建开始后可在这里查看进度和日志。','build-table');
   }
   function show(app,v){
-    const application=app.project,root=node('div');
+    let application=app?.project;
+    const root=node('div');
+    if(!app){
+      const filter=node('select');
+      filter.setAttribute('aria-label','按应用筛选');
+      options(filter,[['','全部应用'],...projectNames().map(name=>[name,name])],'');
+      filter.onchange=safe(()=>{
+        application=filter.value||undefined;
+        pageStack.length=1;
+        viewer=null;
+        previousRows=undefined;
+        $('count').textContent='';
+        empty('正在读取构建记录…');
+        return reload();
+      });
+      root.append(node('div','dist-tools',node('label','dist-select',svg('box'),filter)));
+    }
     appendOverview(root);
     empty('正在读取构建目标和历史…');
     const pageStack=[''];
     let timer,viewer,serial=0,previousForm,previousRows;
-    const context={application,reload,watch:(panel,op)=>{viewer={panel,op}}};
+    const context={application,global:!app,reload,watch:(panel,op)=>{viewer={panel,op}}};
     async function reload(find){
       if(v!==revision)return;
       clearTimeout(timer);
@@ -413,14 +470,14 @@ const builds=(()=>{
       try{
         const data=await request('inspect',{view:'builds',application,limit:20,...(cursor?{cursor}:{})});
         if(v!==revision||id!==serial)return;
-        context.canShare=data.can_share===true;
         context.hosts=new Map(data.nodes.map(n=>[n.id,n.host]));
         const fingerprint=JSON.stringify([data.targets,data.nodes,data.can_build,data.hint]);
-        if(previousForm!==fingerprint){
+        if(!app)pageButton('发起构建',data.can_build?chooseApplication:null,'hammer');
+        if(app&&previousForm!==fingerprint){
           composer(app,data,context,root);
           previousForm=fingerprint;
         }
-        const rows=data.builds.filter(op=>op.application===application).sort((a,b)=>b.created-a.created);
+        const rows=data.builds.filter(op=>!application||op.application===application).sort((a,b)=>b.created-a.created);
         const table=JSON.stringify([cursor,data.cursor,rows,[...context.hosts]]);
         if(previousRows!==table){
           previousRows=table;
@@ -453,5 +510,5 @@ const builds=(()=>{
     }
     return reload();
   }
-  return {show,downloads,settingsTabs};
+  return {show,downloads,settingsTabs,tabs,center,fileTools,visibility,digest,size,modal};
 })();

@@ -16,7 +16,7 @@ async function test(page){
     version:'v1.2.5',release_id:'r-one',state:'running',running_replicas:2,origin:old};
   const staging={...prod,environment:'preview',name:'canary',deployment:'second',release_id:'r-two',origin:undefined};
   const items=[app,prod,staging];
-  const release={release_id:'r-one',project:'atlas',source:'site-1',revision:'v1.2.5',origin:old,created:1700000000000};
+  const release={release_id:'r-one',application:'atlas',state:'ready',artifacts:[],delivery:['deployment'],source:'site-1',revision:'v1.2.5',origin:old,created:1700000000000};
   let state='available',stale=false,wrongPreview=false,code;
   page.setDefaultTimeout(6000);
   page.on('pageerror',e=>errors.push(e.message));
@@ -28,10 +28,10 @@ async function test(page){
     if(action==='browser_resume')return reply({authenticated:true,ref:'test',expires_at:Date.now()+600000});
     if(action==='discover')return reply({items,choices:{intents:['start','stop','restart','scale']}});
     if(action==='status'&&input.target.project==='atlas')return reply(app);
-    if(action==='history'){
-      if(input.kind!=='release')return reply({items:[]});
-      if(input.ref==='r-one')return reply(release);
-      return reply({items:[release,{...release,revision:'v0',release_id:'unused',origin:undefined}]});
+    if(action==='interaction.inspect'&&input.view==='releases'){
+      assert.equal(input.application,'atlas');
+      if(input.release_id==='r-one')return reply({items:[release],total:1});
+      return reply({items:[release,{...release,revision:'v0',release_id:'unused',origin:undefined}],total:2});
     }
     if(action==='check_updates'){
       checks.push(input);
@@ -112,11 +112,11 @@ async function test(page){
   await $('taskBody').getByText('构建依赖').click();
   await $('taskBody').getByText('v0.9.2',{exact:true}).waitFor();
   await fits();await close('picker');
-  await $('sections').getByText('发布',{exact:true}).click();
-  await $('overview').getByText('v1.2.5',{exact:true}).first().click();
+  await $('sections').getByText('版本与制品',{exact:true}).click();
+  await $('list').getByText('v1.2.5',{exact:true}).first().click();
   await $('taskBody').getByText(old.sha256,{exact:true}).waitFor();
   await close('picker');
-  await $('overview').getByText('v0',{exact:true}).click();
+  await $('list').getByText('v0',{exact:true}).click();
   await $('taskBody').getByText('未记录版本出处').waitFor();
   await close('picker');
   app.update_source={kind:'unbound',label:'未绑定更新源',mode:'unbound'};

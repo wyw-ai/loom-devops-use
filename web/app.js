@@ -477,8 +477,9 @@ function help(){
   const r=businessDeployments()[0];
   const items=[
     ['store','应用商店','挑选应用、工具包和套件，选择环境或节点后预览安装。可在「设置 → 软件源管理」同步其他仓库。','store'],
-    ['grid','应用','在「添加应用」登记 GitHub 仓库，或从模板选择「仅登记」「一键拉起」。在发布页管理 Release、重启和回滚。','project'],
-    ['box','分发仓库','对比 OIApp 和 Bundle 版本，预览关联变更，发布后查看仓库回执。已安装的设备不会自动升级。','distribution'],
+    ['grid','应用','在「添加应用」登记 GitHub 仓库，或从模板选择「仅登记」「一键拉起」。在「版本与制品」核对 Release，在「发布」管理部署、重启和回滚。','project'],
+    ['hammer','构建中心','查看构建记录、日志、配方与可用节点。构建完成后可在制品仓库查看结果。','builds'],
+    ['box','制品仓库','追溯版本、制品与使用位置，管理公开下载与 Registry 分发。现有设备不会自动升级。','artifacts'],
     ['download','下载中心','按应用或平台查找已公开的制品，核对 SHA-256 后下载。在「应用 → 构建」发起构建、查看日志和管理公开链接。','downloads'],
     ['server','环境',r?'例如应用 '+r.project+' 在 '+r.environment+' 中的部署名为 '+nameOf(r)+'。打开环境查看资源、运行副本和线路。':'查看主机、依赖分配、运行副本和线路。','environment'],
     ['world','根域名管理','将根记录、泛解析或单个名称关联到公网节点。外部 DNS 还需要在域名服务商处配置解析。','zone'],
@@ -1935,7 +1936,7 @@ function showPlan(pre,a,input){
   const keep={persistent_data:'持久数据',backups:'备份',history:'历史记录'};
   const intent=pre.intent||input.intent;
   body.append(pairs({'操作':pre.title||$('changeTitle').textContent,'部署':input.name||title?.name||scope.deployment,'应用':pre.application||scope.project||input.application,'环境':scope.environment||input.environment,
-    '制品编号':input.release_id,'清单路径':input.manifest,'依赖':pre.assembly?.length?undefined:input.bindings&&Object.entries(input.bindings).map(([key,b])=>key+' → '+b.ref).join('、'),
+    '版本编号':input.release_id,'清单路径':input.manifest,'依赖':pre.assembly?.length?undefined:input.bindings&&Object.entries(input.bindings).map(([key,b])=>key+' → '+b.ref).join('、'),
     '版本':nextVersion&&[oldVersion,nextVersion].filter(Boolean).join(' → '),'执行顺序':pre.sequence,'变更意图':({scale:'调整副本数',stop:'停止',start:'启动',restart:'重启'})[intent],'副本数':input.replicas&&[detail.replicas,input.replicas].filter(Boolean).join(' → '),
     '自更新':pre.strategy==='owner_last'?(pre.replicas+' 个节点 · 管理端与执行端逐一核对 · 负责人最后更新'):undefined,
     '滚动策略':pre.rolling&&('至少 '+pre.min_ready+' 个就绪，临时新增上限 '+pre.rolling.max_surge+'，观察 '+pre.rolling.min_ready_seconds+' 秒，排空 '+pre.rolling.drain_timeout+' 秒'),

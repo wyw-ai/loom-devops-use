@@ -6,9 +6,9 @@
 | --- | --- |
 | 如何识别已有主机和部署、接管 OIS 设备并在原会话中继续扩容 | [主机目标](goals/acceptance.md#hosts) · [设备、执行器和接入任务](reference/hosts.md) |
 | 怎样订阅软件源并为设备或环境安装应用、工具包和套件 | [验收目标](goals/acceptance.md#app-center) · [操作流程](reference/app-center.md) · [节点与来源](reference/store-nodes.md) · [官方目录](https://github.com/wyw-ai/loom-app-center) |
-| 如何发现构建节点、构建桌面软件并分发文件 | [交付目标](goals/acceptance.md#build-use) · [节点、执行与制品](architecture/builds.md) · [Agent 与管理台](reference/actions.md#build-use) |
+| 如何发现构建节点、构建桌面软件并分发文件 | [交付目标](goals/acceptance.md#build-use) · [节点、执行与制品](architecture/builds.md) · [Agent 与管理台](reference/actions.md#build-use) · [四个交付场景验收记录](../lifecycle-verification.md) |
 | 如何通过已有运维能力只读接入旧版，再接管 DevOps 或首次初始化 | [首次准备与交接](../host-management.md#handoff) · [验收条件](goals/acceptance.md#system-lifecycle) · [管理归属和执行权](architecture/deployment.md#system-lifecycle) · [宿主操作](reference/actions.md#system-lifecycle) |
-| 怎样把 OIApp 及受影响的 Bundle 一起发布到 Registry，保持设备不变 | [分发验收](goals/acceptance.md#distribution) · [批次与依赖归属](architecture/deployment.md#distribution) · [Agent 操作](reference/actions.md#distribution) · [站点与 CI](../registry.md#setup) |
+| 怎样把 OIApp 及受影响的 Bundle 一起发布到 Registry，保持设备不变 | [分发验收](goals/acceptance.md#distribution) · [制品与推荐版本](architecture/distribution.md) · [批次与依赖归属](architecture/deployment.md#distribution) · [Agent 操作](reference/actions.md#distribution) · [站点与 CI](../registry.md#setup) |
 | 同一仓库如何交付多个服务，如何从主干构建更新指定部署 | [站点接入与制品清单](../update-sources.md#server-ci) · [交付与发布分工](architecture/deployment.md#sources) · [检查结果与更新步骤](reference/actions.md#updates) · [来源与更新验收](goals/acceptance.md#updates) |
 | 已有 Caddy、Nginx 如何登记、接管和归还 | [网关归属验收](goals/ingress.md#ownership) · [网关分工](architecture/ingress.md) · [交互契约](reference/ingress.md#gateway) |
 | 页面与对象如何对应，如何验收从接入到回滚 | [管理台入口与应用详情](architecture/console.md) · [跨入口验收](goals/acceptance.md#console) |
@@ -36,7 +36,7 @@
 
 [应用和环境的两种视图](architecture/deployment.md#views)共享一份状态。[资源装配](reference/runtime.md#assembly)应让 Agent 只给出应用和目标环境就能获得确定方案。授权、容量、依赖健康、持久数据和影响范围有疑问时必须在动手前停下。
 
-**用户说出想改变什么，系统补齐可确定的事实。** 管理台从应用、环境、分发仓库、根域名管理和网关管理进入，列表和详情都在右侧。部署承接应用与环境之间的长期运行关系，资源通过提供、分配和绑定进入应用。分发仓库管理 OIApp 与 Bundle 的可用版本。新会话应能在没有站点手册、示例 ID 或预置任务提示的情况下找到可执行方案，遇到多解只问影响结果的问题。见[八项冷启动验收](goals/acceptance.md#cold)和[发布边界](architecture/deployment.md)。
+**用户说出想改变什么，系统补齐可确定的事实。** 管理台从应用、环境、构建中心、制品仓库、下载中心、根域名管理和网关管理进入，列表和详情都在右侧。部署承接应用与环境之间的长期运行关系，资源通过提供、分配和绑定进入应用。制品仓库统一追溯文件、镜像、OIApp 与 Bundle 的 Release 和使用方。新会话应能在没有站点手册、示例 ID 或预置任务提示的情况下找到可执行方案，遇到多解只问影响结果的问题。见[八项冷启动验收](goals/acceptance.md#cold)和[发布边界](architecture/deployment.md)。
 
 1. 同一管理台能展示不同应用、多个环境以及独占、共享、外部依赖。操作者可以沿记录查到执行主体、制品、变更原因和恢复点。
 2. 发起者离线不影响主机完成已受理的安全步骤。已结束的发布有明确结果，发布后的故障单独记录。

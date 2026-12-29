@@ -1,11 +1,8 @@
 """Exercise the private CI inbox and the site publisher with real app and Bundle ZIPs."""
-import contextlib
 import io
 import json
-import os
 from pathlib import Path
 import shutil
-import sys
 import tempfile
 import threading
 import time
@@ -14,14 +11,6 @@ import unittest
 from unittest.mock import patch
 
 from catalog import build, candidates, distribution, publish, registry_lane as lane
-
-
-@contextlib.contextmanager
-def windows_atomic(path):
-    # Windows cannot replace a file while its original handle is still open.
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        yield f
-    Path(f.name).replace(path)
 
 
 class RegistryLaneTests(unittest.TestCase):
@@ -52,9 +41,6 @@ class RegistryLaneTests(unittest.TestCase):
                            ref=spec["ref"], sha=spec["builder"], event_name="workflow_dispatch",
                            workflow_ref="org/builder/.github/workflows/registry-build.yml@" + spec["ref"],
                            runner_environment="github-hosted", run_id="42")
-        if os.name == "nt":
-            self.enterContext(patch.dict(sys.modules, fcntl=SimpleNamespace(LOCK_EX=1, flock=lambda *_: None)))
-            self.enterContext(patch.object(publish, "atomic", windows_atomic))
         # Defer execution until after request() releases the manager request lock.
         self.workers, self.calls = [], []
         self.bad_receipt = None
@@ -75,7 +61,8 @@ class RegistryLaneTests(unittest.TestCase):
         self.calls.append((kind, args["manifest"]["platform"], sha))
         if len(self.calls) == self.bad_receipt:
             sha = "0" * 64
-        result = dict(args["manifest"], kind=kind, sha256=sha)
+        result = dict(args["manifest"], kind=kind, sha256=sha, source="lab", deprecated=False,
+                      size_bytes=args["artifact_ref"]["file_ref"]["size_bytes"])
         return io.BytesIO(json.dumps(dict(result=result)).encode())
 
     def save(self, kind, name, platform, version, files, **kwargs):
@@ -283,8 +270,21 @@ class RegistryLaneTests(unittest.TestCase):
         while self.workers:
             self.workers.pop()()
         for req in (msg, other):
-            self.assertEqual(self.site.request(dict(req, action="status"))["status"], "succeeded")
+            status = self.site.request(dict(req, action="status"))
+            self.assertEqual(status["status"], "succeeded")
+            self.assertTrue(all(i["receipt"]["sha256"]==i["sha256"] for i in status["items"]))
         self.assertEqual(len(self.calls), 4)
+
+    def test_derived_bundle_requires_its_own_complete_platform_set(self):
+        self.rule["required_platforms"]={"bundle/kit":self.platforms}
+        self.seed(self.kit("linux"))
+        self.stage(self.app("linux")[0])
+        self.assertFalse(self.offers())
+        staged, = [r for r in self.site.request(dict(action="inventory"))["items"] if r.get("candidate")]
+        self.assertEqual(staged["missing_platforms"],["windows"])
+        self.seed(self.kit("windows"))
+        self.stage(self.app("windows")[0])
+        self.assertEqual(len(self.offers()),1)
 
     def test_changed_plan_or_corrupt_materialization_never_reaches_registry(self):
         msg = self.batch()

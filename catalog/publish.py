@@ -115,8 +115,12 @@ def submit(policy, entry):
         result = json.load(r)
     receipt = result.get("result", {})
     if (receipt.get("sha256") != sha or receipt.get("kind") != entry["kind"]
+            or receipt.get("size_bytes") != entry["size_bytes"] or receipt.get("deprecated") is not False
+            or not receipt.get("source")
             or any(receipt.get(k) != entry["manifest"][k] for k in ("name", "version", "publisher", "platform", "arch"))):
         raise ValueError("invalid Registry receipt: " + str((result.get("error") or {}).get("code", "unknown")))
+    return {k:receipt[k] for k in ("source","kind","name","version","publisher","platform","arch",
+                                  "size_bytes","sha256","deprecated")}
 
 
 def publish(policy, entry, src):
@@ -132,9 +136,9 @@ def publish(policy, entry, src):
             with atomic(dest) as f, src.open("rb") as stream:
                 shutil.copyfileobj(stream, f, 1 << 20)
         verify(dest, entry)
-        submit(policy, entry)
+        receipt = submit(policy, entry)
         with atomic(target / (sha + ".json")) as f:
-            f.write(json.dumps(entry, sort_keys=True).encode())
+            f.write(json.dumps(dict(entry, receipt=receipt), sort_keys=True).encode())
         access[sha] = rule["channels"]
         with atomic(acl) as f:
             f.write(json.dumps(access, sort_keys=True).encode())

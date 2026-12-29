@@ -292,6 +292,13 @@ def discover(db, site, grant, args):
                 if grant.has("actions","status"):
                     origins.decorate(db,site,grant,kind,data,item)
                 rows.append(dict(item, kind=kind))
+    if "project" in tables and not args.get("include_choices") and "environment" not in args:
+        from manager import distribution
+        known = {row["project"] for row in rows if row["kind"] == "project"}
+        for app in distribution.applications(site, grant):
+            if app in known or args.get("project", app) != app or q not in app.casefold():
+                continue
+            rows.append(dict(kind="project", project=app, build_only=True, delivery=["registry"]))
     result = page(rows, grant.actor, args)
     if (
         args.get("include_choices")

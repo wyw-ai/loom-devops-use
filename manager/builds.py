@@ -7,8 +7,8 @@ from manager.state import Grant, now, page
 from providers import build_oi
 from sdk.contract import Refusal, check, digest, fields, label, new, require
 
-SHARE = ("share_artifact", "unshare_artifact")
-TASKS = ("package", *SHARE)
+SHARE = ("distribute", "withdraw")
+TASKS = ("build", *SHARE)
 HINT = {
     "no_build_node": "未发现匹配的构建节点。请检查 build-use 的授权、平台、工具链和配方。",
     "build_node_busy": "匹配节点正在构建。稍后重新预览或选择其他匹配节点。",
@@ -43,7 +43,7 @@ def bind(candidate, args):
 
 
 def handles(action, args):
-    return (action == "options" and args.get("intent") in TASKS
+    return (action == "options" and args.get("intent") in TASKS and args.get("target") == "download"
             or action == "inspect" and args.get("view") in ("builds", "downloads")
             or action == "preview" and str(args.get("ref")).startswith("pkg-")
             or action == "apply" and str(args.get("plan_ref")).startswith("file-"))
@@ -102,9 +102,10 @@ def _base(site):
 def files(db, site, rid, release, shares=None):
     for item in release.get("files", []):
         key = file_id(rid, item["name"])
-        share = (db.get("file_share", key, False) if shares is None else shares.get(key)) or {}
+        share = (db.get("download_binding", key, False) if shares is None else shares.get(key)) or {}
         url = "/artifacts/" + rid + "/" + item["name"]
-        info = dict(item, url=url, published=bool(share.get("published")))
+        info = dict(item, url=url, published=bool(share.get("published")),
+                    withdrawn=bool(share and not share["published"]))
         if info["published"]:
             info["public_url"] = _base(site) + "/downloads/" + share["id"] + "/" + rid + "/" + item["name"]
         yield info
@@ -117,7 +118,7 @@ def download(db, parts, authenticate):
     site = db.site()
     require(not rel.get("pruned") and rel.get("package"), "not_found")
     if kind == "downloads" and len(parts) == 4:
-        share = db.get("file_share", file_id(rid, name))
+        share = db.get("download_binding", file_id(rid, name))
         require(share["published"] and share["id"] == parts[1], "not_found")
     else:
         require(kind == "artifacts" and len(parts) == 3, "not_found")
@@ -129,6 +130,11 @@ def download(db, parts, authenticate):
     return artifact, file_path(db, artifact["sha256"])
 
 
+def can_share(grant, rel):
+    return (_access(grant, rel) and not rel.get("pruned") and bool(rel.get("package"))
+            and all(grant.has("actions", a) for a in ("history", "share_artifact", "preflight", "get_operation")))
+
+
 def _files(db, site, grant, app, release_id=None):
     grant.check("history", {})
     if release_id:
@@ -136,7 +142,7 @@ def _files(db, site, grant, app, release_id=None):
         shares = None
     else:
         releases = db.all("release").items()
-        shares = db.all("file_share")
+        shares = db.all("download_binding")
     for rid, rel in releases:
         if (not rel or not rel.get("package") or rel.get("pruned") or not _access(grant, rel)
                 or app and app != rel["project"]):
@@ -179,6 +185,8 @@ def _log_tail(text):
 
 def _details(db, site, grant, rows):
     for row in rows:
+        if row.get("package_kind"):
+            continue
         if _audit(grant, "build_logs"):
             log = db.get("build_log", row["operation_id"], False)
             if log and log.get("text"):
@@ -186,7 +194,8 @@ def _details(db, site, grant, rows):
         if row.get("release_id"):
             rel = db.get("release", row["release_id"], False)
             if rel and not rel.get("pruned") and _access(grant, rel, history=True):
-                row["artifacts"] = list(files(db, site, rel["release_id"], rel))
+                row["artifacts"] = [dict(f, can_share=can_share(grant, rel))
+                                    for f in files(db, site, rel["release_id"], rel)]
                 if not rel.get("package"):
                     row["digests"] = rel.get("artifacts", {})
 
@@ -194,7 +203,7 @@ def _details(db, site, grant, rows):
 def _choices(db, site, grant, kind, app=None, nodes=(), release_id=None):
     if not grant.has("actions", "get_operation") or not grant.has("actions", "preflight"):
         return
-    if kind == "package":
+    if kind == "build":
         if not grant.has("actions", "build"):
             return
         rows = targets(db, site, grant, nodes, app)
@@ -202,14 +211,15 @@ def _choices(db, site, grant, kind, app=None, nodes=(), release_id=None):
         if not grant.has("actions", "share_artifact"):
             return
         rows = (f for f in _files(db, site, grant, app, release_id)
-                if f["published"] == (kind == "unshare_artifact"))
+                if f["published"] == (kind == "withdraw"))
     for row in rows:
         key = digest([grant.actor, kind, {k:v for k,v in row.items() if k != "nodes"}, digest(site)])
         item = dict(row, intent=kind, ref="pkg-" + kind + "-" + key)
-        if kind == "package":
+        if kind == "build":
             item.update(parameter="changes", optional=["node"], hint="默认按空闲容量自动匹配，可传 changes.node。文件默认私有。")
         else:
-            item["hint"] = ("任何持有链接的人都能下载此文件。" if kind == "share_artifact"
+            item["target"] = "download"
+            item["hint"] = ("任何持有链接的人都能下载此文件。" if kind == "distribute"
                             else "立即停止此公开链接，不删除版本或文件。")
         yield item
 
@@ -224,7 +234,7 @@ def _preview(db, actor, args):
     grant = Grant(before, actor)
     grant.check("status", {})
     grant.check("preflight", {})
-    nodes = build_oi.discover(before.get("build_oi")) if kind == "package" else []
+    nodes = build_oi.discover(before.get("build_oi")) if kind == "build" else []
     with db.atomic():
         site = db.site()
         require(site == before, "stale_option")
@@ -232,7 +242,7 @@ def _preview(db, actor, args):
         require(item, "stale_option")
         app = item["application"]
         changes = args.get("changes", {})
-        if kind == "package":
+        if kind == "build":
             fields(changes, "", "node")
             matches = [n for n in build_oi.matches(nodes, item) if n["id"] == changes.get("node", n["id"])]
             require(matches, "no_build_node")
@@ -272,12 +282,12 @@ def _share(db, actor, args):
         require(plan["expires_at"] >= now(), "plan_expired")
         rid = item["release_id"]
         require(item in _choices(db, site, grant, item["intent"], plan["project"], release_id=rid), "stale_plan")
-        enabled = item["intent"] == "share_artifact"
+        enabled = item["intent"] == "distribute"
         key = file_id(rid, item["name"])
-        share = dict(id=new("link"), published=enabled)
-        db.put("file_share", key, share)
+        share = dict(id=new("link"), published=enabled, release_id=rid, name=item["name"], sha256=item["sha256"])
+        db.put("download_binding", key, share)
         oid = new("op")
-        op = dict(operation_id=oid, actor=actor, action=item["intent"], status="succeeded",
+        op = dict(operation_id=oid, actor=actor, target="download", action=item["intent"], status="succeeded",
                   plan_ref=plan["plan_ref"], project=plan["project"], release_id=rid,
                   name=item["name"], sha256=item["sha256"], created=now(), finished=now(), steps=[])
         if enabled:
@@ -298,6 +308,8 @@ def interact(db, actor, action, args):
                 raise
             return dict(state="blocked", code=exc.code, hint=HINT.get(exc.code, "请重新核对构建目标、来源与节点。"))
     optional = "application cursor limit query area"
+    if action == "options":
+        optional += " target"
     if action == "options" and args.get("intent") in SHARE:
         optional += " release_id"
     fields(args, "intent" if action == "options" else "view", optional)
@@ -310,7 +322,7 @@ def interact(db, actor, action, args):
     kind = args.get("intent", args.get("view"))
     extra = {}
     nodes = []
-    if kind in ("builds", "package") and grant.has("actions", "build"):
+    if kind in ("builds", "build") and grant.has("actions", "build"):
         try:
             nodes = build_oi.discover(site.get("build_oi"))
         except Refusal as error:
@@ -323,7 +335,9 @@ def interact(db, actor, action, args):
     else:
         extra.update(nodes=nodes, targets=list(targets(db, site, grant, nodes, app)),
                      can_build=grant.has("actions", "build"), can_share=grant.has("actions", "share_artifact"))
-        items = _history(db, grant, app)
+        from manager.lifecycle import package_builds
+        items = list(_history(db, grant, app)) + list(package_builds(db, site, grant, app))
+        items.sort(key=lambda row: row.get("created") or 0, reverse=True)
     q = args.get("query", "").casefold()
     rows = [i for i in items if not q or q in str(i).casefold()]
     result = page(rows, actor, args)

@@ -78,8 +78,8 @@ class Packages(TestCase):
     def call(self, action, **fields):
         return self.trial.ask("interaction." + action, fields)
 
-    def preview(self, intent="package", **fields):
-        item, = self.call("options", application="demo", intent=intent)["items"]
+    def preview(self, intent="build", **fields):
+        item, = self.call("options", application="demo", target="download", intent=intent)["items"]
         return self.call("preview", ref=item["ref"], **fields)
 
     def apply(self, plan):
@@ -120,14 +120,14 @@ class Packages(TestCase):
         self.assertEqual(builds.download(self.db, private, lambda: "operator")[1].read_bytes(), self.raw)
         self.assertEqual(self.call("inspect", view="downloads")["downloads"], [])
         self.assertFalse(self.call("options", intent="launch", application="demo")["items"])
-        share = self.apply(self.preview("share_artifact"))
+        share = self.apply(self.preview("distribute"))
         published, = self.call("get_operation", operation_id=key)["artifacts"]
         self.assertEqual(published["public_url"], share["public_url"])
         self.assertNotIn("share_ref", published)
         public = share["public_url"][1:].split("/")
         builds.download(self.db, public, None)
-        self.apply(self.preview("unshare_artifact"))
-        self.apply(self.preview("share_artifact"))
+        self.apply(self.preview("withdraw"))
+        self.apply(self.preview("distribute"))
         with self.assertRaises(Refusal):
             builds.download(self.db, public, None)
 

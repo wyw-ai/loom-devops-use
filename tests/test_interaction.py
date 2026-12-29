@@ -335,7 +335,12 @@ class Interaction(TestCase):
         pin = "b"*64
         spec["document"]["artifacts"]["app"] = dict(kind="oiapp", source="offline", package="sample", version=pin)
         release["artifacts"]["app"] = pin
-        self.db.put("release", dep["release_id"], release)
+        # A different runtime and binary must be represented by a separate Release.
+        rid = "rel-" + pin[:32]
+        dep["versions"][rid] = dep["versions"][dep["release_id"]]
+        dep["release_id"] = rid
+        self.db.put("release", rid, dict(release, release_id=rid))
+        self.db.put("deployment", target["deployment"], dep)
         root = self.trial.root
         slot["units"]["server"] = dict(provider="oic", instance="demo", package="sample",
             releases={pin: str(root / "app.yaml")}, local=dict(host="lab", channel="local",

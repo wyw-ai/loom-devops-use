@@ -68,6 +68,7 @@ class Publisher:
         self.spool = Path(policy["spool"])
         self.inbox = self.spool/"candidates"
         self.work = self.spool/"distribution"
+        self.withdrawn = self.spool/"withdrawn.json"
         self.work.mkdir(mode=0o700,exist_ok=True)
         self.mutex = threading.Lock()
         self.serial = threading.Lock()
@@ -77,11 +78,12 @@ class Publisher:
         rule = self.policy["repositories"][row["repo"]]
         data = dict(application=m["name"],kind=row["kind"],version=m["version"],
                     publisher=m["publisher"],platform=m["platform"],arch=m["arch"],
-                    sha256=row["sha256"],repository="https://github.com/"+rule["repository"],
+                    sha256=row["sha256"],size_bytes=row["size_bytes"],
+                    repository="https://github.com/"+rule["repository"],
                     commit=row["commit"])
         if row["kind"]=="bundle":
             data["packages"] = m["packages"]
-        for key in ("run_id","builder","builder_repository","derived_from","trigger_sha256"):
+        for key in ("run_id","builder","builder_repository","derived_from","trigger_sha256","receipt"):
             if key in row:
                 data[key] = row[key]
         return data
@@ -94,16 +96,96 @@ class Publisher:
                 rows[row["sha256"]] = row
         return rows
 
-    def inventory(self):
-        released = self.released()
-        active = current(released.values())
-        pending = []
+    def pending(self):
         for p in self.inbox.glob("*.json"):
             row = json.loads(p.read_bytes())
             if candidates.managed(self.policy,row):
                 publish.checked(row,self.policy)
-                pending.append(row)
-        newest = current(pending)
+                yield row
+
+    def recommendations(self, released):
+        # A newer, independently published version supersedes a previous withdrawal.
+        # Never silently fall through to a different older version on lost evidence.
+        moved = json.loads(self.withdrawn.read_bytes()) if self.withdrawn.exists() else {}
+        active = current(released.values())
+        for key, row in active.items():
+            while row["sha256"] in moved:
+                target = released.get(moved[row["sha256"]])
+                check(target and coordinate(target)==key and version(target)<version(row),"invalid_recommendation")
+                row = target
+            active[key] = row
+        return active, moved
+
+    def previous(self, released, active, moved):
+        # Only move a complete release, including every platform in the current set.
+        groups = {}
+        for row in released.values():
+            if row["sha256"] not in moved:
+                key = coordinate(row)[:2]
+                group = version(row),row["commit"],row["repo"]
+                groups.setdefault(key,{}).setdefault(group,{})[coordinate(row)] = row
+        result = {}
+        for (kind,name), versions in groups.items():
+            old = {k:v for k,v in active.items() if k[:2]==(kind,name)}
+            if not old or len({(version(v),v["commit"],v["repo"]) for v in old.values()})!=1:
+                continue
+            first = next(iter(old.values()))
+            if not candidates.managed(self.policy,first):
+                continue
+            rule = self.policy["repositories"][first["repo"]]
+            required = rule.get("required_platforms",{}).get(kind+"/"+name,[])
+            if not set(required).issubset(k[2] for k in old):
+                continue
+            for (ver,commit,repo), targets in sorted(versions.items(), reverse=True):
+                if ver>=version(first) or repo!=first["repo"] or targets.keys()!=old.keys():
+                    continue
+                rows = [targets[k] for k in sorted(old)]
+                if any(any(pin["sha256"] not in released for pin in r["manifest"].get("packages",[])) for r in rows):
+                    continue
+                pairs = [[old[coordinate(r)]["sha256"],r["sha256"]] for r in rows]
+                key = digest(["withdraw",pairs])
+                offer = dict(key=key,application=name,kind=kind,version=first["manifest"]["version"],
+                             publisher=first["manifest"]["publisher"],commit=first["commit"],
+                             platforms=sorted(k[2] for k in old),dependents=[],
+                             repository=self.public(first)["repository"],intent="withdraw",
+                             previous_version=rows[0]["manifest"]["version"])
+                result[key] = offer, rows, pairs
+                break
+        return result
+
+    def versions(self, packages):
+        released = self.released()
+        active, moved = self.recommendations(released)
+        previous = self.previous(released,active,moved)
+        withdrawable = {a for _,_,pairs in previous.values() for a,_ in pairs}
+        rows = []
+        for published,entries in ((True,released.values()), (False,self.pending())):
+            for r in entries:
+                sha = r["sha256"]
+                if not published and sha in released:
+                    continue
+                if r["kind"]+"/"+r["manifest"]["name"] not in packages:
+                    continue
+                path = (self.art if published else self.inbox)/(sha+".zip")
+                try:
+                    st = path.lstat()
+                    exists = path.is_file() and not path.is_symlink() and st.st_size==r["size_bytes"]
+                    created = st.st_mtime_ns//1000000
+                except FileNotFoundError:
+                    exists,created = False,0
+                expected = self.policy["repositories"][r["repo"]].get("required_platforms",{})
+                rows.append(dict(self.public(r),created=created,verified=exists,published=published,
+                                 required_platforms=expected.get(r["kind"]+"/"+r["manifest"]["name"],[]),
+                                 recommended=published and active.get(coordinate(r))==r,
+                                 withdrawn=sha in moved,can_withdraw=sha in withdrawable))
+        return dict(items=rows)
+
+    def inventory(self):
+        released = self.released()
+        active, moved = self.recommendations(released)
+        previous = self.previous(released,active,moved)
+        highest = current(released.values())
+        newest = current(r for r in self.pending() if r["sha256"] not in released)
         bundles = [r for r in active.values() if r["kind"]=="bundle"]
         groups,items,offers = {},[],{}
         staged = {}
@@ -125,7 +207,7 @@ class Publisher:
             if old and nxt and version(nxt)==version(old) and candidates.conflicts(old,nxt):
                 # Quarantine an already staged collision without hiding other updates.
                 item["code"] = "immutable_conflict"
-            elif nxt and (not old or version(nxt)>version(old)):
+            elif nxt and (not old or version(nxt)>version(highest[key])):
                 item["candidate"] = self.public(nxt)
                 staged[nxt["sha256"]] = item
                 m=nxt["manifest"]
@@ -135,24 +217,43 @@ class Publisher:
         for (kind,name,ver,repo,commit),members in groups.items():
             platforms = sorted(r["manifest"]["platform"] for r,_,_ in members)
             required = self.policy["repositories"][repo].get("required_platforms",{}).get(kind+"/"+name,[])
-            missing = sorted(set(required).difference(platforms))
+            missing = set(required).difference(platforms)
+            related = {}
+            for _,_,others in members:
+                for bundle in others:
+                    m = bundle["manifest"]
+                    related.setdefault((bundle["repo"],m["name"]),set()).add(m["platform"])
+            for (bundle_repo,bundle_name),available in related.items():
+                rules = self.policy["repositories"][bundle_repo].get("required_platforms",{})
+                missing.update(set(rules.get("bundle/"+bundle_name,[])).difference(available))
             if missing:
                 for r,_,_ in members:
-                    staged[r["sha256"]]["missing_platforms"] = missing
+                    staged[r["sha256"]]["missing_platforms"] = sorted(missing)
                 continue
             deps = sorted({b["manifest"]["name"] for _,_,others in members for b in others})
             key = digest([[r["sha256"],old and old["sha256"],sorted(x["sha256"] for x in others)]
                           for r,old,others in members])
             offer = dict(key=key,application=name,kind=kind,version=ver,platforms=platforms,
+                         publisher=members[0][0]["manifest"]["publisher"],
                          commit=commit,repository=self.public(members[0][0])["repository"],dependents=deps)
             offers[key] = offer,members
-        return dict(items=items,choices=[v[0] for v in offers.values()]),offers,released
+        return dict(items=items,choices=[v[0] for v in offers.values()],
+                    withdrawals=[v[0] for v in previous.values()]),offers,released
 
     def plan(self,key):
         _,offers,released = self.inventory()
+        active,moved = self.recommendations(released)
+        if key not in offers:
+            prev = self.previous(released,active,moved)
+            check(key in prev,"stale_option")
+            offer, entries, pairs = prev[key]
+            items = [dict(self.public(r),previous=offer["version"],status="pending") for r in entries]
+            fingerprint = digest([entries,self.policy,pairs])
+            summary = dict(offer,items=items,fingerprint=fingerprint)
+            save(self.work/(fingerprint+".json"),dict(summary=summary,entries=entries,pairs=pairs))
+            return summary
         check(key in offers,"stale_option")
         offer,members = offers[key]
-        active = current(released.values())
         # Leave room for independent member updates sharing a CI version.
         numbers = [version(b) for _,_,others in members for b in others]
         next_ver = offer["version"]
@@ -163,7 +264,7 @@ class Publisher:
         # Reserve one common, unused version for every platform in this plan.
         related_ids = {coordinate(b) for _,_,others in members for b in others}
         if related_ids:
-            reserved = set()
+            reserved = {version(row) for row in released.values() if coordinate(row) in related_ids}
             for path in self.inbox.glob("*.json"):
                 row = json.loads(path.read_bytes())
                 if coordinate(row) in related_ids:
@@ -210,17 +311,35 @@ class Publisher:
         return summary
 
     def _commit(self,job):
-        import fcntl
         data = job["plan"]
         items = job["items"]
         entries = data["entries"]
         # Serialize with standalone publishers. Expose the batch to OIS only
         # after every Registry receipt matches its pinned coordinates and SHA.
-        with (self.art/".publish.lock").open("a") as lock:
-            fcntl.flock(lock.fileno(),fcntl.LOCK_EX)
+        with publish.publish_lock(self.art/".publish.lock"):
             _,offers,released=self.inventory()
+            if data["summary"].get("intent")=="withdraw":
+                pairs = data["pairs"]
+                check(digest([entries,self.policy,pairs])==job["fingerprint"],"stale_plan")
+                active,moved = self.recommendations(released)
+                if not all(moved.get(a)==b for a,b in pairs):
+                    prev = self.previous(released,active,moved)
+                    check(job["key"] in prev and prev[job["key"]][1:]==(entries,pairs),"stale_plan")
+                    for r in entries:
+                        publish.checked(r,self.policy)
+                        path = self.art/(r["sha256"]+".zip")
+                        publish.verify(path,r)
+                        distribution.verify(r,path,self.art)
+                    moved.update(pairs)
+                    save(self.withdrawn,moved)
+                for i in items:
+                    i["status"]="succeeded"
+                return
             if all(r["sha256"] in released for r in entries):
                 for i in items:
+                    receipt = released[i["sha256"]].get("receipt")
+                    check(receipt,"missing_receipt")
+                    i["receipt"] = receipt
                     i["status"]="succeeded"
                 return
             check(digest([entries,self.policy])==job["fingerprint"],"stale_plan")
@@ -247,11 +366,12 @@ class Publisher:
             for r in entries:
                 distribution.verify(r,self.art/(r["sha256"]+".zip"),self.art)
             for item,r in zip(items,entries):
-                publish.submit(self.policy,r)
+                item["receipt"] = publish.submit(self.policy,r)
+                check(item["receipt"]["source"]==items[0]["receipt"]["source"],"source_mismatch")
                 item["status"]="acknowledged"
                 self.checkpoint(job)
-            for r in entries:
-                save(self.art/(r["sha256"]+".json"),r)
+            for item,r in zip(items,entries):
+                save(self.art/(r["sha256"]+".json"),dict(r,receipt=item["receipt"]))
             save(acl,access)
             for i in items:
                 i["status"]="succeeded"
@@ -304,6 +424,8 @@ class Publisher:
         action=msg["action"]
         if action=="inventory":
             return self.inventory()[0]
+        if action=="versions":
+            return self.versions(set(msg["packages"]))
         key,fp=msg["key"],msg.get("fingerprint")
         with self.mutex:
             if action=="plan":

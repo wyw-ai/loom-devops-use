@@ -11,7 +11,7 @@ const nodes=[node,{...node,id:'win-2',host:'compiling',busy:1},{...node,id:'win-
 const payload=Buffer.from('test artifact');
 const sha256=require('node:crypto').createHash('sha256').update(payload).digest('hex');
 const name='Desktop-Setup-Windows-x64-v3.1.0.exe',url='/artifacts/'+release_id+'/'+name;
-const file={name,sha256,size:payload.length,published:false,url};
+const file={name,sha256,can_share:true,size:payload.length,published:false,url};
 const win={application,target:'win',platform,commit,revision,recipe:'desktop-win',requires:node.tools,
   outputs:[name],distribution:'download',nodes:['win-1','win-2']};
 const linux={...win,target:'linux',platform:'linux/amd64',nodes:[],outputs:['desktop.AppImage'],recipe:'desktop-linux'};
@@ -51,33 +51,35 @@ async function run(page){
       if(input.application==='backend')return reply({nodes,targets:[],can_build:true,builds:[{...build,application:'backend',
         target:undefined,artifacts:[],digests:{web:'sha256:abc'}}]});
       const active={...build,status:'running',logs:'compiling',artifacts:[]};
-      const record=unfinished?active:build;
+      const record=unfinished?active:{...build,artifacts:[{...file,can_share:mode!=='readonly'}]};
       if(submitted)unfinished=false;
       const old={...build,status:'failed',operation_id:'build-0',code:'build_node_unavailable',artifacts:[]};
-      return reply({nodes,targets:[win,linux],can_share:mode!=='readonly',can_build:mode!=='readonly',
+      return reply({nodes,targets:[win,linux],can_share:true,can_build:mode!=='readonly',
         builds:input.cursor?[old]:submitted?[record]:[],cursor:submitted&&!input.cursor?'b2':undefined});
     }
     if(action==='interaction.options'){
       if(input.application!==application)errors.push(input.application);
-      if(input.intent.endsWith('share_artifact') && input.release_id!==release_id)errors.push('missing release');
+      if(input.target!=='download'||!['build','distribute','withdraw'].includes(input.intent))errors.push('intent/target');
+      if(input.intent!=='build' && input.release_id!==release_id)errors.push('missing release');
       current=input.intent;
-      return reply({items:[{intent:current,ref:current,...(current==='package'?win:{...target,...file})}]});
+      return reply({items:[{intent:current,ref:current,...(current==='build'?win:{...target,...file})}]});
     }
     if(action==='interaction.preview'){
       previews.push(input);
       return reply({intent:current,state:'ready',approval:'approved',plan_ref:'plan-'+current,
-        ...(current==='package'?{...win,node:mode==='stale'?'wrong':'win-1'}:{...target,...file})});
+        ...(current==='build'?{...win,node:mode==='stale'?'wrong':'win-1'}:{...target,...file})});
     }
     if(action==='interaction.apply'){
       writes.push(input);
-      if(current==='package'){submitted=unfinished=true;return route.abort()}
-      file.published=current==='share_artifact';
+      if(current==='build'){submitted=unfinished=true;return route.abort()}
+      file.published=current==='distribute';
+      file.withdrawn=current==='withdraw';
       file.public_url=file.published?'/downloads/share-1/'+release_id+'/'+name:undefined;
       return reply({operation_id:current,status:'succeeded'});
     }
     if(action==='interaction.get_operation'){
       checks.push(input);
-      return current==='package'?reply({application,operation_id:'build-1',status:'running'}):
+      return current==='build'?reply({application,operation_id:'build-1',status:'running'}):
         reply({application,operation_id:current,status:'succeeded',name});
     }
     errors.push(action);return route.abort();
@@ -117,7 +119,7 @@ async function run(page){
   await page.getByRole('combobox',{name:'构建节点'}).selectOption('win-1');
   await click('预览构建');
   await $('taskBody').getByText(commit,{exact:true}).waitFor();
-  assert.deepEqual(previews,[{ref:'package'},{ref:'package',changes:{node:'win-1'}}]);
+  assert.deepEqual(previews,[{ref:'build'},{ref:'build',changes:{node:'win-1'}}]);
   assert.equal(writes.length,0);
   await click('确认构建');
   await click('查询原计划');
@@ -125,8 +127,8 @@ async function run(page){
   await $('taskBody').getByText('signed <setup> & verified',{exact:true}).waitFor();
   await $('taskBody').getByText('builder-a',{exact:true}).waitFor();
   assert.equal(await $('list').getByText('station',{exact:true}).getAttribute('title'),node.id);
-  assert.deepEqual(checks,[{plan_ref:'plan-package'}]);
-  assert.deepEqual(writes,[{plan_ref:'plan-package',confirm:true}]);
+  assert.deepEqual(checks,[{plan_ref:'plan-build'}]);
+  assert.deepEqual(writes,[{plan_ref:'plan-build',confirm:true}]);
   await download(label('下载'));
   assert.deepEqual(privateReads,[['POST','demo',root.slice(0,-1)]]);
   await page.setViewportSize({width:360,height:780});
@@ -179,17 +181,26 @@ async function run(page){
   mode='readonly';
   await $('reload').click();
   await click('日志与制品');
+  await $('taskBody').getByText('已撤销',{exact:true}).waitFor();
   assert.equal(await label('发布到下载中心').count(),0);
   await close();
   assert.ok(await label('预览构建').isDisabled());
   await click('切换导航');
   await click('设置');
-  await click('构建与制品');
-  await $('taskBody').getByText('空闲',{exact:true}).waitFor();
-  await $('taskBody').getByText('繁忙',{exact:true}).waitFor();
-  await $('taskBody').getByText('已停用',{exact:true}).waitFor();
-  await fits();await close();
-  await $('back').click();
+  assert.equal(await label('构建与制品').count(),0);
+  await close();
+  await click('切换导航');
+  await click('构建中心');
+  await $('list').getByText('station',{exact:true}).waitFor();
+  await click('构建节点');
+  await $('list').getByText('空闲',{exact:true}).waitFor();
+  await $('list').getByText('繁忙',{exact:true}).waitFor();
+  await $('list').getByText('已停用',{exact:true}).waitFor();
+  await fits();await click('构建配方');
+  await $('list').getByText('desktop-win',{exact:true}).waitFor();
+  await fits();await click('构建记录');
+  await click('切换导航');
+  await $('menu').locator('[data-page=project]').click();
   await $('list').getByText('backend',{exact:true}).click();
   await click('构建');
   await label('仅构建 Release').waitFor();

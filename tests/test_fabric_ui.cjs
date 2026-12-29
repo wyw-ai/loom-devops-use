@@ -151,7 +151,7 @@ async function run(page){
     await el('details').locator('.members tbody tr').first().waitFor();
     await close('drawer');
     await tab('release');
-    await el('overview').getByText('发布到环境').first().waitFor();
+    await el('overview').getByText('选择已有版本').first().waitFor();
     await el('overview').getByText('发布新版',{exact:true}).click();
     await field('revision').selectOption('v2');
     await published();

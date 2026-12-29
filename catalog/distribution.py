@@ -50,12 +50,15 @@ def _manifest(entry, kind):
 
 def dependencies(bundle):
     """Return the exact pins indexed by publisher and name, never by version alone."""
-    packages = _manifest(bundle, "bundle").get("packages")
+    manifest = _manifest(bundle, "bundle")
+    packages = manifest.get("packages")
     if not isinstance(packages, list) or not packages:
         raise ValueError("missing bundle packages")
     found, names = {}, set()
     for pin in packages:
         key = _identity(pin)
+        if any(k in pin and pin[k]!=manifest[k] for k in ("platform","arch")):
+            raise ValueError("bundle member platform mismatch")
         if key[1] in names or not _SHA.fullmatch(pin.get("sha256", "")):
             raise ValueError("duplicate or invalid bundle package")
         names.add(key[1])

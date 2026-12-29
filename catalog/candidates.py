@@ -84,7 +84,6 @@ def check_available(policy, entries):
 
 
 def store(policy, entry, source):
-    import fcntl
     publish.checked(entry,policy)
     publish.verify(source,entry)
     root = Path(policy["spool"])/"candidates"
@@ -93,8 +92,7 @@ def store(policy, entry, source):
     meta = metadata(root, entry)
     # A Bundle may also be created by the site publisher. Its coordinates
     # are immutable even if there has never been a CI candidate for them.
-    with (Path(policy["directory"])/".publish.lock").open("a") as lock:
-        fcntl.flock(lock.fileno(),fcntl.LOCK_EX)
+    with publish.publish_lock(Path(policy["directory"])/".publish.lock"):
         check_available(policy, [entry])
         if meta.exists():
             old=json.loads(meta.read_bytes())

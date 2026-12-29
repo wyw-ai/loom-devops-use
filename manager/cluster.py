@@ -89,6 +89,8 @@ def _committed(db, op):
         return finish(db, op, "failed", code="candidate_failed", recovery="restored")
     if roll["verb"] == "probe":
         return finish(db, op, "succeeded", health="healthy")
+    from manager.lifecycle import finish_switch
+    finish_switch(db, op)
     plan = db.get("plan", op["plan_ref"])
     deployed = plan["bound"]["deployed"]
     candidate = deepcopy(plan["bound"]["candidate"])

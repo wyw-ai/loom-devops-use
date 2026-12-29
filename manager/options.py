@@ -342,7 +342,10 @@ class Catalog:
         return alternatives
 
     def options(self, args):
-        fields(args, "", "query application environment deployment intent limit cursor area")
+        fields(args, "", "query application environment deployment intent limit cursor area release_id")
+        if "release_id" in args:
+            require(args.get("intent") in ("reuse", "rollback"), "invalid_intent")
+            label(args["release_id"])
         for k in ("application", "environment", "deployment", "cursor"):
             if k in args:
                 label(args[k])
@@ -387,6 +390,8 @@ class Catalog:
         rows = []
         result = dict(items=rows)
         for row, *_ in self.proposals(args):
+            if "release_id" in args and args["release_id"] != row.get("release_id"):
+                continue
             if q and not matches(row):
                 continue
             if offset:

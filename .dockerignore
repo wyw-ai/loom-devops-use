@@ -13,6 +13,14 @@ catalog/*
 !docs/
 docs/*
 !docs/agent-guide.md
+!docs/delivery.md
+!docs/spec/
+docs/spec/*
+!docs/spec/reference/
+docs/spec/reference/*
+!docs/spec/reference/hosts.md
+!docs/spec/reference/app-center.md
+!docs/spec/reference/store-nodes.md
 !docs/application-deployment.md
 !deploy/
 deploy/*
@@ -46,6 +54,7 @@ vendor/github_use/*
 !web/app.js
 !web/inventory.js
 !web/builds.js
+!web/artifacts.js
 !web/fabric.js
 !web/github.js
 !web/distribution.js

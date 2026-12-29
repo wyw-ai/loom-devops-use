@@ -14,6 +14,12 @@ from catalog import build, distribution
 
 
 class Distribution(unittest.TestCase):
+    def test_member_cannot_override_the_bundle_platform(self):
+        bundle = copy.deepcopy(self.first)
+        bundle["manifest"]["packages"][0]["platform"]="windows"
+        with self.assertRaisesRegex(ValueError,"platform mismatch"):
+            distribution.dependencies(bundle)
+
     def setUp(self):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)

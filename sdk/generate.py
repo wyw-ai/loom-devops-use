@@ -4,8 +4,8 @@ from pathlib import Path
 
 AREAS = {
     "application": ("github_register", "app_edit", "register", "switch_source", "connect", "remove"),
-    "version": ("build", "package", "share_artifact", "unshare_artifact", "launch", "update", "reuse", "rollback"),
-    "distribution": ("distribute",),
+    "version": ("build", "launch", "update", "reuse", "rollback"),
+    "distribution": ("distribute", "withdraw"),
     "runtime": ("replica", "start", "stop", "restart", "scale", "undeploy"),
     "resource": ("launch", "update", "reuse", "undeploy"),
     "network": ("gateway_attach", "gateway_adopt", "gateway_release", "gateway_detach",
@@ -15,9 +15,8 @@ AREAS = {
 }
 
 INTENTS = {
-    "package": "构建下载文件", "share_artifact": "公开文件到下载中心",
-    "unshare_artifact": "撤销公开下载",
-    "distribute": "向分发仓库发布 OIApp 或 Bundle，自动重组关联 Bundle",
+    "withdraw": "撤销公开下载或回退 Registry 推荐",
+    "distribute": "分发指定文件到下载中心或包到 Registry",
     "gateway_attach": "关联已有 edge-use，可选择范围",
     "gateway_adopt": "接管已关联网关的指定配置",
     "gateway_release": "归还配置，保留现有业务",
@@ -66,7 +65,7 @@ TOOLS = {
         "只读 DevOps 开发规范。开发应用用 docs(doc='guide') 查 deployment.yaml、依赖绑定和来源发布规则。"
         "按项目说明写最小清单，用 preview 验证。遇到具体缺项再检索，无需预读其他示例。查现场用 inspect，查候选用 options。",
         query={**string("用文档中的字段名、术语或错误码。空格表示同节全部出现，勿拼入项目自定义值"), "maxLength": 100},
-        doc=string("主机接入和扩容填 hosts。接入软件源、安装套件填 store，节点配置填 nodes，开发应用填 guide。需要浏览目录时空参调用。与 query 同用时仅搜索本篇"),
+        doc=string("构建、复用、分发和推荐回退填 delivery。主机接入和扩容填 hosts。接入软件源、安装套件填 store，节点配置填 nodes，开发应用填 guide。需要浏览目录时空参调用。与 query 同用时仅搜索本篇"),
         section=string("与 doc 一起按目录或搜索结果中的章节原名直接阅读，读到节尾停止"),
         before={"type": "integer", "minimum": 0, "maximum": 1000, "description": "搜索命中处向前展示的字数"},
         after={"type": "integer", "minimum": 0, "maximum": 1000, "description": "搜索命中处向后展示的字数"},
@@ -78,15 +77,16 @@ TOOLS = {
         "先 inspect(view=hosts)。接入用 intent=host_join，可带 environment。已有机器加 query=主机 host，选 connections 中 can_adopt=true 的连接，预览传 changes.source=ois 与 changes.oi_host=连接的 host。机器就绪后指定应用扩容用 host_scale，加 node=主机标识、deployment=部署标识。"
         "应用商店安装工具包、应用或套件用 intent=install，item 填 inspect(view=store) 的 key，"
         "environment 选环境，node 选机器。订阅软件源用 store_add，管理用 store_sync/store_enable/store_disable/store_remove 和 source_id。"
-        "构建安装包或下载文件用 intent=package。名称不确定时用 query 搜索，application 只填目录中的准确标识。"
-        "文件默认私有。用户要求发布下载时用 share_artifact，撤销用 unshare_artifact，传本次 release_id。"
+        "已构建服务上线用 intent=reuse 并传 release_id，避免重新构建。构建安装包或下载文件用 intent=build, target=download。名称不确定时用 query 搜索，application 只填目录中的准确标识。"
+        "文件默认私有。用户要求发布下载时用 distribute，撤销用 withdraw，均传 target=download 和本次 release_id。"
         "编写部署清单或查询依赖约定用 docs(doc='guide')。"
-        "已有环境自定义组合可 inspect(view=assembly)。接管已有 DevOps 或初始化新系统用 area=system。发布 OIApp 或 Bundle 到 Registry 用 intent=distribute 和 application 包名，自动重组受影响的 Bundle，不安装设备。"
+        "已有环境自定义组合可 inspect(view=assembly)。接管已有 DevOps 或初始化新系统用 area=system。发布 OIApp 或 Bundle 到 Registry 用 intent=distribute, target=registry 和 application 包名，自动重组受影响的 Bundle，不安装设备。回退推荐用 intent=withdraw, target=registry，传 inspect(view=releases) 中推荐版的 release_id。"
         "应用、发布、域名、公网节点和线路变更先用此工具。按应用或来源、服务名、域名搜候选。"
         "新 GitHub 仓库先用 inspect(query=仓库地址) 查重。仅登记选 github_register，同时首发选 connect。仓库地址传给 preview，省略 options 的 query。"
-        "环境指站点内的环境，不是 Host。新部署选 launch，复用成品选 reuse，结果含各版本的使用方 used_by，无需逐个查详情。唯一匹配时以返回的 ref 调 preview，多解先确认。"
+        "环境指站点内的环境，不是 Host。新部署选 launch，构建后部署同一份成品选 reuse 并传 release_id，结果含各版本的使用方 used_by，无需逐个查详情。唯一匹配时以返回的 ref 调 preview，多解先确认。"
         "仅登记来源没有匹配项时停止，告知需要管理员批准。不要猜位置或 ID。", **OBJECT, **PAGING, **PACKAGE,
-        release_id=string("仅公开或撤销下载时筛选指定的构建版本"),
+        target=string("分发目的地。构建文件也指定 download，服务构建省略", "download", "registry"),
+        release_id=string("指定复用、回滚、分发或要回退的当前推荐版本"),
         query=string("应用、环境、来源、部署或域名的名称片段。要做的动作填 intent"),
         area=string("首次接管或初始化 DevOps 用 system。资源供给见 inspect(environment)。", *AREAS, "system", "store"),
         item=string("商店条目完整 key，如 loom/docker-host"), node=string("安装目标节点标识"),
@@ -127,13 +127,14 @@ TOOLS = {
     "inspect": action(
         "查主机用 view=hosts，items 按实际主机归并，instances 含已有部署。传 query=主机 host 精确查详情及 connections 中的 OIC 连接。managed=false 只读，confirmed=false 归属待核实。"
         "找应用商店、软件源、机器工具包、全家桶或套件用 view=store，可传 query，选择后 options(intent=install,item=key,environment=环境)。每页至多 50 条。"
-        "用 view=builds 查构建节点、目标、任务、日志与私有文件，view=downloads 查公开下载链接，均可按 application 筛选。"
+        "用 view=releases 查版本与使用方，artifacts 查摘要和存储，dependencies 查套件成员及依赖，deliveries 查文件分发历史。用 view=builds 查构建节点、目标、任务、日志与私有文件，view=downloads 查公开下载链接，均可按 application 筛选。"
         "查看或更新 DevOps 自身用 view=manager，按 self_deployment 查版本和副本。日常构建、更新不依赖宿主接入。"
         "仅首次接管或初始化宿主查 view=system。view=inventory 仅查宿主的未接管对象和来源。"
         "已配置环境组合可传 view=assembly，可选 environment。依次对 ready 项 preview(ref)、apply、get_operation，操作成功后重新查询。应用查重传 query=GitHub 仓库完整网址或应用名，省略 view。"
         "分发仓库和软件包用 view=distribution，可加 application 查已上架版本、候选及关联 Bundle。"
         "查询应用、环境内资源和分配、部署状态和域名。无参数列目录，传 query 搜索。查单项时仅传 application、environment 或 deployment 之一，省略 view。更新前用 deployment 和 updates=true 核对真实来源与当前、候选版本。仅 available 通过 options(intent=update,deployment) 取新引用并用 candidate 作为 revision 预览。unavailable 或 diverged 时先核实。"
-        "用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。", view=string("", "network", "replicas","distribution","manager","system","inventory","assembly","store","builds","downloads","hosts"),
+        "用 view=network 查网关、配置归属、域名、线路和路由。gateways 是已关联实例，available_gateways 是候选，主备线路看 lines。关联状态不证明流量可达，可按 environment、application 或 deployment 筛选关联项。副本用 view=replicas 加 deployment。", view=string("", "network", "replicas","distribution","manager","system","inventory","assembly","store","builds","downloads","hosts","artifacts","releases","dependencies","deliveries"),
+        target=string("交付方式","download","registry","deployment"), release_id=string("按版本追溯"), artifact_id=string("按制品追溯"),
         include_devices=dict(type="boolean", description="主机列表和详情默认发现 OIC 连接，false 仅读取本地记录"), **PACKAGE, **OBJECT, query=string(), updates=dict(type="boolean"), **PAGING),
     "history": action(
         "按应用、部署、环境三选一查看有权访问的历史操作、版本、备份或事件。商店安装历史用 view=store。分发历史用 view=distribution。宿主操作用 view=system。", view=string("","distribution","system","store"), **PACKAGE, **OBJECT,
