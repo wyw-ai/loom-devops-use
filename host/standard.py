@@ -336,7 +336,7 @@ class Runtime:
             result = self.execute(req["app"], req["payload"])
         except Exception as e:
             print("Local provider:", getattr(e, "code", type(e).__name__), flush=True)
-            result = dict(ok=False)
+            result = dict(ok=False, code=e.code) if isinstance(e, Refusal) else dict(ok=False)
         save(path.with_suffix(".ack"), result)
         path.unlink()
 

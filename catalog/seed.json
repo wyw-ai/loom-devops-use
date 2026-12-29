@@ -2,8 +2,8 @@
   {
     "id": "registry",
     "repository": "https://github.com/wyw-ai/loom-oi",
-    "commit": "af4e8c25811ed00065802c7dabfae72833b2d156",
-    "tree": "2ba27a77b0add0e57870318351c59dfd76c36960",
+    "commit": "873a4e6e0d535a2a655d9d8d0e8328433f548170",
+    "tree": "fed6204d6a07805974d5f5bfc3396f3bc865e847",
     "manifest": "deploy/registry/deployment.yaml",
     "driver": "apps",
     "inputs": [
@@ -28,8 +28,8 @@
   {
     "id": "memory",
     "repository": "https://github.com/wyw-ai/memory-use",
-    "commit": "cb7d5e349a4e3ba0fb9a4366819266201bfc8d33",
-    "tree": "1ff4d48a15393d6bef0eaa8734190b210a118dcd",
+    "commit": "427a7d308358ffa64c2fc6ad305bed90f995b66a",
+    "tree": "e91720e46fcb754c9b4795ee170f72835d999216",
     "manifest": "deploy/deployment.yaml",
     "driver": "apps",
     "inputs": [

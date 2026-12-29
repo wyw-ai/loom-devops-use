@@ -264,6 +264,19 @@ def build(site, release):
     return artifacts
 
 
+def _provider_failure(reply):
+    # Expose only actionable, known failures, never a raw adapter message.
+    code = reply.get("code") if isinstance(reply, dict) else None
+    if isinstance(code, str) and code in {
+        "service_not_ready", "service_not_running", "process_exited", "runtime_missing",
+        "sandbox_unavailable", "sandbox_not_ready", "sandbox_registration_failed",
+        "native_build_failed", "allocation_missing", "binding_changed", "changed_source",
+        "model_connection_required", "oic_disconnected", "service_configuration_failed",
+    }:
+        return code
+    return "provider_rejected"
+
+
 def adapter(config, action, payload):
     require(config and config.get("argv"), "provider_not_configured")
     raw = command(
@@ -274,7 +287,8 @@ def adapter(config, action, payload):
     try:
         reply = loads(raw)
         require(
-            isinstance(reply, dict) and reply.get("ok") is True, "provider_rejected"
+            isinstance(reply, dict) and reply.get("ok") is True,
+            _provider_failure(reply)
         )
         return reply
     except ValueError:
