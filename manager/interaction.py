@@ -217,7 +217,7 @@ def public_names(row):
         out.update(next="await_digest_approval",
                    hint="仅构建完成。待制品获批后用 options(intent=reuse) 选择此 release_id 和原位置，再预览。")
     if out.get("operation_id") and out.get("status") in ("queued", "running"):
-        out.update(next="get_operation",
+        out.update(next="get_operation", next_input=dict(operation_id=out["operation_id"]),
                    hint="操作已受理。用原 operation_id 调 get_operation 等待至终态。每轮一次，不循环、不重复提交。")
     elif (out.get("action") == "publish" and out.get("status") == "succeeded"
           and out.get("deployment") and out.get("deployed") is not False):

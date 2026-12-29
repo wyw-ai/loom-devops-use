@@ -276,6 +276,9 @@ class Store:
         if site.get("github"):
             from manager.intake import materialize, _catalog
             site = materialize(site, _catalog(self))
+        if site.get("standard_oi"):
+            from manager import store_native
+            store_native.materialize(site, self.all(store_native.KIND))
         placements = self.all("store_placement")
         if placements:
             from manager.store_images import materialize

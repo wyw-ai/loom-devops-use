@@ -90,6 +90,8 @@ async function mock(route){
       const source=selection.source_id?{...state.sources.find(s=>s.id===selection.source_id)}:
         {...second,id:'added',name:'其他',url:changes.url};
       if('revision' in changes)source.revision=changes.revision;
+      if(selection.intent==='store_sync')source.local_recipes=[{id:'other-app',commit:'a'.repeat(40),
+        repository:'https://github.com/example/other-app',driver:'process'}];
       if(selection.intent==='store_disable')source.enabled=false;
       if(selection.intent==='store_enable')source.enabled=true;
       if(selection.intent==='store_remove')source.removed=true;
@@ -326,7 +328,7 @@ async function mock(route){
     const upstream=dialog.locator('.store-origin').filter({hasText:second.name+' (other)'});
     for(const label of ['同步','跟踪版本','停用','移除'])await btn(label,upstream).waitFor();
     await fits();await snapshot('settings');await click('添加软件源');
-    await dialog.getByText(/订阅或同步只更新目录，不会自动安装/).waitFor();
+    await dialog.getByText(/订阅不会启动应用/).waitFor();
     await page.getByLabel('GitHub 仓库地址').fill('https://example.org/other/repo');
     await click('预览添加');await dialog.getByText(/请填写 GitHub/).waitFor();
     await page.getByLabel('GitHub 仓库地址').fill('https://github.com/example/locked');
@@ -344,9 +346,11 @@ async function mock(route){
     const added=el('.store-origin').filter({hasText:'其他'});
     await btn('跟踪版本',added).click();
     await page.getByLabel(/分支或完整提交号/).fill('stable');
-    await click('预览同步');await btn('确认同步',dialog).waitFor();
+    await click('预览同步');await btn('确认并信任本机配方',dialog).waitFor();
+    await dialog.getByText('本机按需构建 · 1 项').waitFor();
+    await fits();
     assert.deepEqual(previews.at(-1).changes,{revision:'stable'});
-    await click('确认同步');await click('返回软件源');
+    await click('确认并信任本机配方');await click('返回软件源');
     for(const label of ['停用','启用','移除']){
       await btn(label,added).click();
       await click('确认'+label);await click('返回软件源');

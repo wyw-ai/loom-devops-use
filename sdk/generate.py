@@ -142,7 +142,8 @@ TOOLS = {
     "diagnose": action("用 operation_id 或 deployment 查失败原因、耗时和日志。查路由连接与日志传 view=traffic 和 route，副本日志传 view=replica_logs、deployment 和 replica。",
                        **dict(operation_id=string(), deployment=string(), since=string("起始时间，Unix 毫秒的十进制字符串"),
                               route=string("traffic 对应的 route"), replica=string(), view=string("", "summary", "logs", "metrics", "traffic", "replica_logs"), **PAGING)),
-    "healthcheck": action("执行部署的健康探针。仅查看已有状态用 inspect。",
+    "healthcheck": action("需要实时检查时，每个部署提交一次。记录各自的 operation_id，按原号用 get_operation 查结果。"
+                          "同一检查未完成时复用原操作。仅查看已有状态用 inspect。",
                           "deployment", deployment=string(), incident=string()),
 }
 

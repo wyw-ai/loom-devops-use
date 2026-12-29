@@ -405,6 +405,8 @@ def main():
             "manager_grant_denied": "Manager 拒绝了当前站点授权。请核对站点角色和操作范围。重复申请 RA 权限无效。",
             "host_grant_denied": "宿主拒绝了当前授权，请核对接管权限。",
             "grant_unavailable": "本机站点授权文件不可用，请设备所有者检查。",
+            "busy": "相关操作尚未结束。已有操作号时用 get_operation 查询，否则先查目标状态。请勿循环重提。",
+            "outcome_unknown": "先核实上一操作的实际结果，暂停提交新操作。",
         }.get(code, code)
         if not cancel or not cancel.is_set():
             emit(type="error", call_id=cid, error=dict(code=code.upper(), message=hint))

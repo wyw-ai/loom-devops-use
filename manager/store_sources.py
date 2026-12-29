@@ -26,7 +26,8 @@ def _list(values):
 
 
 def validate(data, url):
-    fields(data, "version id name items")
+    fields(data, "version id name items", "recipes")
+    require("recipes" not in data or data["recipes"] == "recipes.json", "invalid_recipe")
     require(type(data["version"]) is int and data["version"] == 1, "invalid_catalog_version")
     official = url.lower() == OFFICIAL.lower()
     require((label(data["id"]).lower() == "loom") == official and
@@ -119,7 +120,7 @@ def visible(source, grant):
 
 
 def headers(source):
-    return {k: v for k, v in source.items() if k != "items"}
+    return {k: v for k, v in source.items() if k != "items" and not k.startswith("_")}
 
 
 def sources(db, site):
@@ -145,7 +146,11 @@ def fetch(db, actor, url, revision):
                               revision=revision if pinned else None, branch="HEAD" if pinned else revision or "HEAD",
                               provenance=proof)
         data = read(root / "catalog.json", url)
-    return snapshot(data, url, commit, revision, private=proof.get("private", True))
+        source = snapshot(data, url, commit, revision, private=proof.get("private", True))
+        if data.get("recipes"):
+            from manager import store_native
+            store_native.subscribe(source, data, root, db.base_site(), actor)
+        return source
 
 
 def modify(db, actor, intent, current, changes, rows):

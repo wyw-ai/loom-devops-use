@@ -434,7 +434,7 @@ const appCenter=(()=>{
       }
       if(steps.length)panel.append(stepList(steps,changeTarget,shared));
       if(ready&&(!skipped||partial)){
-        const confirm=button(skipped?'确认部分安装':'确认'+ctx.label,async()=>{
+        const confirm=button(skipped?'确认部分安装':ctx.source&&p.source?.local_recipes?.length&&['store_add','store_sync'].includes(ctx.args.intent)?'确认并信任本机配方':'确认'+ctx.label,async()=>{
           if(!active(panel)||!confirm.isConnected||confirm.disabled)return;
           back.disabled=confirm.disabled=true;
           const ref={plan_ref:p.plan_ref};
@@ -530,6 +530,12 @@ const appCenter=(()=>{
       node('div','dist-source',s.local_delivery?'由标准安装提供，只读':repositoryLink(s.url,s.commit)||s.url,
         s.commit?node('code','',shortVersion(s.commit)):null),
       node('small','',[s.count+' 项',s.local_delivery?'按交付版本固定':s.revision?shortVersion(s.revision):'默认分支',s.bundled?'随管理台提供':time?'同步于 '+formatTime(time):''].filter(Boolean).join(' · ')),
+      s.local_recipes?.length?node('div','guidance',
+        node('strong','','本机按需构建 · '+s.local_recipes.length+' 项'),
+        node('p','','仅信任你认可的源码。确认订阅后，安装时会在本机构建并运行所列版本。'),
+        ...s.local_recipes.map(r=>node('div','dist-source',node('b','',r.id+' '),
+          repositoryLink(r.repository,r.commit),node('code','',shortVersion(r.commit)),
+          r.runtime?node('small','','运行工具 ',repositoryLink(r.runtime)):null))):null,
       s.error?problem(explain(s.error)):null);
   }
   function change(intent,s,changes,back=settings){
@@ -555,7 +561,7 @@ const appCenter=(()=>{
       return change(s?'store_sync':'store_add',s,changes,()=>editor(s,changes));
     },'primary','arrow');
     panel.append(node('label','','GitHub 仓库地址',url),node('p','','仓库根目录需要包含 catalog.json。私有仓库会自动匹配已有授权。若无法读取，请到「设置 → GitHub App 绑定」核对仓库范围。'),
-      node('label','','分支或完整提交号（可选）',rev),node('p','','填写 40 位提交号可固定版本。订阅或同步只更新目录，不会自动安装应用。'),error,
+      node('label','','分支或完整提交号（可选）',rev),node('p','','填写 40 位提交号可固定版本。有本机构建配方时，预览将列出需信任的源码。订阅不会启动应用。'),error,
       node('div','dist-bottom',button('返回',settings),submit));
     (s?rev:url).focus();
   }

@@ -138,7 +138,8 @@ def _stop(proc):
 
 
 class Stack:
-    def __init__(self, root, cfg, realm):
+    def __init__(self, root, cfg, realm, *, profiles=None):
+        self.profiles = profiles if profiles is not None else {}
         self.root, self.cfg, self.realm = Path(root), cfg, label(realm)
         self.started = {}
 
@@ -150,8 +151,9 @@ class Stack:
             output.mkdir()
             if app == "magpie":
                 inside(source, "deploy/magpie/compose.yaml")
-                require(MAGPIE.is_file() and os.access(MAGPIE, os.X_OK), "runtime_missing")
-                save(output / "runtime.json", dict(executable=sha(MAGPIE)))
+                executable = self._runtime(app)
+                require(executable.is_file() and os.access(executable, os.X_OK), "runtime_missing")
+                save(output / "runtime.json", dict(executable=sha(executable)))
             elif app == "diagram":
                 _copy(source, output / "app", ("core", "tools", "worker.py", "oiapp.py", "app.yaml"))
                 output = output / "app"
@@ -186,8 +188,14 @@ class Stack:
             cmd = ["node", "/app/core/archify/bin/archify.mjs", "--help"]
             require(sandbox(release.name, cmd, 10)[0] == 0, "sandbox_unavailable")
 
+    def _runtime(self, app):
+        from host import seed_tools
+        runtime = self.profiles.get(app, {}).get("runtime")
+        return seed_tools.resolve(self.root, runtime) if runtime else MAGPIE
+
     def _magpie(self, stack, home, release, **_):
-        require(json.loads((release / "runtime.json").read_text())["executable"] == sha(MAGPIE),
+        executable = self._runtime("magpie")
+        require(json.loads((release / "runtime.json").read_text())["executable"] == sha(executable),
                 "artifact_changed")
         token = home / "web.token"
         if not token.exists():
@@ -200,7 +208,7 @@ class Stack:
                    XDG_STATE_HOME=str(home / "state"), XDG_DATA_HOME=str(home / "data"),
                    MAGPIE_NAME="magpie", MAGPIE_ADDR=base, MAGPIE_WEB_KEY=key,
                    MAGPIE_PUBLIC_URL="http://" + base)
-        proc = self._start(stack, home, [MAGPIE, "web", "--addr", base, "--no-open"], env)
+        proc = self._start(stack, home, [executable, "web", "--addr", base, "--no-open"], env)
         def check():
             deadline = time.monotonic() + 12
             while proc.poll() is None:

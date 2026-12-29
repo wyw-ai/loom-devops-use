@@ -17,6 +17,10 @@ from sdk.contract import Refusal, compact, digest, label, loads, require
 
 
 HINTS = {
+    "runtime_platform_unavailable": "运行工具未提供当前系统和架构的版本，请选受支持的执行器。",
+    "runtime_download_failed": "请检查执行器访问运行工具发布仓库的网络。",
+    "runtime_digest_mismatch": "运行工具摘要不符，已终止构建。请核对可信版本。",
+    "source_binding_conflict": "现有运行位置或依赖已绑定其他来源，请先核对仓库与固定版本。",
     "github_app_required": "该来源需要 GitHub 授权。请在设置绑定可读取该仓库的 GitHub App，再重新加载本机来源。",
     "source_missing": "本机缺少配方所需的源码，检查锁定提交和仓库读取权限。",
     "source_unavailable": "无法取得已登记的源码，请检查仓库网络或本机缓存。",
@@ -321,7 +325,7 @@ def _providers(catalog, environment, entries, items, options):
             yield matches[0]
 
 
-def _apps(db, site, grant, environment, entries, mode, selections, items):
+def _apps(db, site, grant, environment, entries, mode, selections, items, issues=None):
     if not entries:
         return []
     env = site["environments"][environment]
@@ -336,6 +340,8 @@ def _apps(db, site, grant, environment, entries, mode, selections, items):
         step = dict(id=entry["id"], name=entry["name"], kind="app", state="blocked")
         output.append(step)
         try:
+            if issues and entry["id"] in issues:
+                raise Refusal(issues[entry["id"]])
             source = _source(catalog, environment, entry, step, selection)
             if not source:
                 require(not selection or selection.startswith("manifest-")
@@ -435,7 +441,7 @@ def _apps(db, site, grant, environment, entries, mode, selections, items):
     return output
 
 
-def preview(db, actor, item, items, environment, node=None, *, allow_partial=False, mode="install", selections=None):
+def preview(db, actor, item, items, environment, node=None, *, allow_partial=False, mode="install", selections=None, subscription=None):
     require(type(allow_partial) is bool and mode in ("install", "update", "repair"), "invalid_input")
     site = db.site()
     grant = Grant(site, actor)
@@ -449,7 +455,13 @@ def preview(db, actor, item, items, environment, node=None, *, allow_partial=Fal
         selections = {}
     require(isinstance(selections, dict) and selections.keys() <= {e["id"] for e in apps}
             and all(isinstance(v, str) and 0 < len(v) <= 127 for v in selections.values()), "invalid_input")
-    steps.extend(_apps(db, site, grant, environment, apps, mode, selections, items))
+    bindings, issues = {}, {}
+    if subscription and subscription.get("_profiles"):
+        from manager import store_native
+        bindings, issues = store_native.prepare(db, site, subscription, apps, environment, actor)
+        store_native.materialize(site, bindings)
+        grant = Grant(site, actor)
+    steps.extend(_apps(db, site, grant, environment, apps, mode, selections, items, issues))
     require(steps, "invalid_store_item")
     blocked = [s for s in steps if s["state"] == "blocked"]
     pending = [s for s in steps if s["state"] in ("install", "waiting")]
@@ -464,7 +476,7 @@ def preview(db, actor, item, items, environment, node=None, *, allow_partial=Fal
             return dict(state="blocked", steps=steps, code=blocked[0]["code"], hint=hint)
         for row in blocked:
             row.update(state="skipped")
-    return dict(state="ready" if pending else "no_change", steps=steps)
+    return dict(state="ready" if pending else "no_change", steps=steps, _native=bindings)
 
 
 def _publish(db, actor, environment, step, key):

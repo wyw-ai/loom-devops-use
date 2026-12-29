@@ -36,6 +36,20 @@ def operation(db, grant, args):
     return visible(grant, db.get("operation", key))
 
 
+def _matching_probe(db, site, plan, prior):
+    """Share work only while this caller's exact observation is in flight."""
+    if prior.get("actor") != plan["actor"] or not prior.get("plan_ref"):
+        return False
+    original = db.get("plan", prior["plan_ref"], False)
+    return (
+        original is not None
+        and original.get("operation_id") == prior["operation_id"]
+        and original.get("args") == plan["args"]
+        and original.get("bound") == plan["bound"]
+        and original.get("site_hash") == digest(site)
+    )
+
+
 def accept(db, site, grant, action, args, request):
     if action == "healthcheck":
         dep = db.get("deployment", args["deployment"])
@@ -71,6 +85,7 @@ def accept(db, site, grant, action, args, request):
     if action != "healthcheck":
         require(plan["expires_at"] >= now(), "plan_expired")
         recheck(db, site, grant, plan)
+    joined = None
     for prior in db.pending().values():
         # Independent probes only record observations on their own deployment.
         # Keep same-project, mutation and uncertain-outcome fences intact.
@@ -79,10 +94,12 @@ def accept(db, site, grant, action, args, request):
             and prior["status"] in ("queued", "running")
             and not prior.get("network_change")
             and prior.get("deployment")
-            and prior["deployment"] != plan["deployment"]
-            and prior["project"] != plan["project"]
         ):
-            continue
+            if prior["deployment"] != plan["deployment"] and prior["project"] != plan["project"]:
+                continue
+            if prior["deployment"] == plan["deployment"] and _matching_probe(db, site, plan, prior):
+                joined = prior
+                continue
         if (
             (prior.get("network_change") and "network" in plan["bound"])
             or prior["project"] == plan["project"]
@@ -94,6 +111,13 @@ def accept(db, site, grant, action, args, request):
             require(
                 False, "outcome_unknown" if prior["status"] == "unknown" else "busy"
             )
+    if joined:
+        # A replay of the second request after completion must still resolve to
+        # the original operation, including its actual failure or incident.
+        if request:
+            plan.update(operation_id=joined["operation_id"], site_hash=digest(site))
+            db.put("plan", plan["plan_ref"], plan)
+        return visible(grant, joined)
     from manager.sharing import reserve
     reserve(db, plan)
     key = new("op")

@@ -117,6 +117,16 @@ class OperationWait(unittest.TestCase):
 
 
 class WorkerFrames(unittest.TestCase):
+    def test_busy_remains_an_error_with_a_read_only_next_step(self):
+        stream = io.BytesIO(b'{"type":"start","protocol":1}\n'
+                            b'{"type":"invoke","call_id":"probe","handler":"healthcheck"}\n')
+        with patch("sys.stdin", SimpleNamespace(buffer=stream)), patch.object(worker, "emit") as send, \
+                patch.object(worker, "invoke", return_value=dict(error="busy")):
+            worker.main()
+        frame = send.call_args.kwargs
+        self.assertEqual((frame["type"], frame["error"]["code"]), ("error", "BUSY"))
+        self.assertIn("get_operation", frame["error"]["message"])
+
     def test_wait_does_not_block_another_call_and_cancel_stops_it(self):
         entered, stopped = threading.Event(), threading.Event()
         frame = dict(type="invoke", call_id="wait", handler="get_operation")

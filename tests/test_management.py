@@ -272,9 +272,46 @@ class Trial(unittest.TestCase):
             self.assertEqual(self.ask("healthcheck", {"deployment": ref}, "@local")["status"], "queued")
         probe = self.ask("healthcheck", self.target)
         self.assertEqual(len(self.db.pending()), 13)
+        self.assertEqual(self.ask("healthcheck", self.target), probe)
+        self.assertEqual(probe["status"], "queued")
+
+    def test_running_probe_is_shared_only_for_the_exact_observation(self):
+        self.start()
+        probe = self.ask("healthcheck", self.target)
+        ref = probe["operation_id"]
+        self.db.put("operation", ref, dict(probe, status="running"))
+        joined = call(self.db, "operator", "interaction.healthcheck", self.target, "second")
+        self.assertEqual((joined["operation_id"], joined["next"]), (ref, "get_operation"))
+        self.assertEqual(joined["next_input"], {"operation_id": ref})
+        self.assertEqual(len(self.db.pending()), 1)
+        with self.assertRaisesRegex(Refusal, "denied"):
+            self.ask("healthcheck", self.target, "readonly")
+        with self.assertRaisesRegex(Refusal, "busy"):
+            self.ask("healthcheck", self.target, "@local")
+        self.db.put("incident", "inc", self.target)
+        with self.assertRaisesRegex(Refusal, "busy"):
+            self.ask("healthcheck", dict(self.target, incident="inc"))
+        with self.assertRaisesRegex(Refusal, "request_conflict"):
+            call(self.db, "operator", "healthcheck", dict(self.target, incident="inc"), "second")
+        drain(self.db)
+        done = call(self.db, "operator", "healthcheck", self.target, "second")
+        self.assertEqual((done["operation_id"], done["status"]), (ref, "succeeded"))
+        self.assertNotEqual(self.ask("healthcheck", self.target)["operation_id"], ref)
+
+    def test_probe_never_joins_after_site_or_deployment_drift(self):
+        self.start()
+        self.ask("healthcheck", self.target)
+        self.site["grants"]["readonly"]["audit"] = []
+        self.write()
         with self.assertRaisesRegex(Refusal, "busy"):
             self.ask("healthcheck", self.target)
-        self.assertEqual(probe["status"], "queued")
+        self.site["grants"]["readonly"]["audit"] = ["*"]
+        self.write()
+        ref = self.target["deployment"]
+        row = self.db.get("deployment", ref)
+        self.db.put("deployment", ref, dict(row, revision=row["revision"] + 1))
+        with self.assertRaisesRegex(Refusal, "busy"):
+            self.ask("healthcheck", self.target)
 
     def test_probe_respects_environment_mutations_and_uncertain_results(self):
         self.start()

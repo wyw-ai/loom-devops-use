@@ -600,7 +600,7 @@
       }
     },
     "healthcheck": {
-      "description": "执行部署的健康探针。仅查看已有状态用 inspect。",
+      "description": "需要实时检查时，每个部署提交一次。记录各自的 operation_id，按原号用 get_operation 查结果。同一检查未完成时复用原操作。仅查看已有状态用 inspect。",
       "input_schema": {
         "type": "object",
         "required": [

@@ -38,7 +38,7 @@ def git_tree(folder):
     return tree(folder).hex()
 
 
-def source_path(root, row, scope, included):
+def source_path(root, row, scope, included, actor="console"):
     repo = github.canonical(row["repository"])
     name = repo.split("/")[-1]
     require(name not in ("", ".", "..") and re.fullmatch("[0-9a-f]{40}", row["commit"]), "invalid_recipe")
@@ -60,7 +60,7 @@ def source_path(root, row, scope, included):
         else:
             if row.get("requires_login") and not (github_access.configuration() or scope.exists()):
                 raise Refusal("github_app_required")
-            sha = github.fetch(repo, tree, revision=row["commit"], actor="console", scope=scope)
+            sha = github.fetch(repo, tree, revision=row["commit"], actor=actor, scope=scope)
             require(sha == row["commit"] and git_tree(tree) == row["tree"], "github_revision_changed")
         record = dict(pin, digest=snapshot(tree))
         tree.rename(path)
@@ -68,7 +68,22 @@ def source_path(root, row, scope, included):
     return path
 
 
-def load_sources(root, rows, scope, included):
+def copy_input(cache, root, row):
+    name = github.canonical(row["repository"]).split("/")[-1]
+    target = root / name
+    if target.exists() or not (cache / name).is_dir():
+        return
+    original = source_path(cache, row, None, None)
+    record = loads((cache / ("." + name + ".json")).read_bytes())
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        checked = Path(tmp) / "input"
+        shutil.copytree(original, checked)
+        require(snapshot(checked) == record["digest"], "changed_source")
+        checked.rename(target)
+        save(root / ("." + name + ".json"), record)
+
+
+def load_sources(root, rows, scope, included, *, actor="console"):
     root.mkdir(exist_ok=True, mode=0o700)
     require(root.resolve() == root, "invalid_path")
     paths, missing, repos = {}, {}, {}
@@ -81,7 +96,7 @@ def load_sources(root, rows, scope, included):
                 pin, job = repos[name]
                 require(pin == (repo, row["commit"], row["tree"]), "source_binding_conflict")
             else:
-                job = pool.submit(source_path, root, row, scope, included)
+                job = pool.submit(source_path, root, row, scope, included, actor)
                 repos[name] = ((repo, row["commit"], row["tree"]), job)
             require(app not in paths, "duplicate_project")
             paths[app] = job
@@ -99,6 +114,7 @@ class Recipes:
         self.root, self.cfg, self.realm = root, cfg, realm
         self.drivers = {}
         self.profiles = {}
+        self.inputs = {}
         self.missing = {}
         self.packages = {}
         self.journal = root / "units"
@@ -112,6 +128,9 @@ class Recipes:
         require(isinstance(rows, list) and len(rows) <= 128, "invalid_recipe")
         scope = self.root / ("github-app-" + db.site_id.hex)
         paths, missing = load_sources(self.root.parent / "sources", rows, scope, Path("/opt/seed"))
+        self.register(rows, paths, missing, entrypoint, reserved)
+
+    def register(self, rows, paths, missing, entrypoint, reserved):
         for row in rows:
             if not row.get("driver"):
                 continue
@@ -149,8 +168,10 @@ class Recipes:
                 from host.seed_stack import Stack as Driver
             else:
                 from host.seed_process import Processes as Driver
-            kwargs = {"profiles": self.profiles} if key == "process" else {}
+            kwargs = {"profiles": self.profiles} if key in ("process", "stack") else {}
             self.drivers[key] = Driver(self.root, self.cfg, self.realm, **kwargs)
+        if key == "process":
+            self.drivers[key].profiles[app] = self.profiles[app]
         return self.drivers[key]
 
     def execute(self, app, request, expected):
@@ -167,6 +188,8 @@ class Recipes:
         driver = self.driver(app)
         if build:
             require(expected == request["source_digest"] == snapshot(folder), "changed_source")
+            for part in self.inputs.get(app, {}).values():
+                require(snapshot(Path(part["path"])) == part["digest"], "changed_source")
             result = driver.build(app, folder, unit)
             require(isinstance(result, str) and re.fullmatch("[0-9a-f]{64}", result), "build_unverified")
             receipt = dict(revision=expected, recipe=digest(row), digest=result)

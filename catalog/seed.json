@@ -2,8 +2,8 @@
   {
     "id": "registry",
     "repository": "https://github.com/wyw-ai/loom-oi",
-    "commit": "873a4e6e0d535a2a655d9d8d0e8328433f548170",
-    "tree": "fed6204d6a07805974d5f5bfc3396f3bc865e847",
+    "commit": "1559130218f83a20dd00a61f8c0447e224378728",
+    "tree": "900a1294b38f6acf801c0fc2874f0dfc0575e0a0",
     "manifest": "deploy/registry/deployment.yaml",
     "driver": "apps",
     "inputs": [

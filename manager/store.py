@@ -6,6 +6,11 @@ from manager import store_sources as repos
 ACTIONS = repos.SOURCE_ACTIONS + ("install",)
 TTL = 15 * 60 * 1000
 HINT = {
+    "invalid_recipe": "请核对软件源声明的 recipes.json 和固定提交。",
+    "native_operator_required": "请由本机管理台确认软件源中的本机构建配方。",
+    "recipe_source_mismatch": "配方与应用目录中的仓库或清单不匹配，请核对软件源。",
+    "recipe_driver_unavailable": "当前执行器不支持该配方，请核对构建方式和部署单元。",
+    "invalid_runtime": "请核对运行工具的发布版本、目标平台和文件摘要。",
     "catalog_identity_conflict": "名称空间与来源不匹配。请检查地址，第三方软件源不能声明官方身份。",
     "catalog_already_subscribed": "已订阅此仓库。请在软件源管理中同步或启用。",
     "catalog_file_required": "仓库根目录需要 catalog.json，文件最大 1 MiB。",
@@ -175,7 +180,7 @@ def search(db, actor, args):
                       can_manage=repos.administrative(grant), count=len(items),
                       **_recommend(db, grant, envs, entries=entries, target=env))
     result["nodes"] = store_install.targets(db, actor, env)
-    result["hint"] = ("优先使用用户指定的环境，否则参考 recommended_environment 和 environment_hints。"
+    result["hint"] = ("按用户指定环境或 recommended_environment 预览安装。已订阅的本机配方按需装配，直接预览套件即可，无需自行找主机或登记来源。"
                       "不同软件源的套件各自独立，按返回的完整 key 选择，同名时核对来源，不自动增加其他源的应用。"
                       "整套安装优先选 suite，节点工具选 toolkit。用 options(intent=install,item=条目 key,environment=目标环境)，"
                       "工具包可指定 node。preview 会列出缺失依赖的唯一已授权提供方，多个候选或无法交付时请核对缺项。"
@@ -290,6 +295,8 @@ def preview(db, actor, args):
         source = repos.modify(db, actor, choice["intent"], rows.get(sid), changes, rows)
         plan.update(source=source)
         result = dict(state="ready", source=repos.headers(source))
+        if source.get("local_recipes") and choice["intent"] in ("store_add", "store_sync"):
+            result["hint"] = "确认即信任所列固定源码在本机运行。仅在安装时按需构建，不会自动安装或改动现有部署。"
     else:
         fields(changes, "", "mode node allow_partial selections")
         env = choice["environment"]
@@ -306,7 +313,10 @@ def preview(db, actor, args):
         require(mode in ("install","update","repair") and type(partial) is bool
                 and (not partial or item["kind"]=="suite"), "invalid_install_mode")
         result = store_install.preview(db, actor, item, items, env, node, mode=mode, allow_partial=partial,
+                                       subscription=source,
                                        selections=changes.get("selections", {}))
+        if pending := result.pop("_native", {}):
+            plan["_native"] = pending
         steps = result.pop("steps")
         for step in steps:
             step["planned_action"] = mode if step["state"] in ("waiting", "install") else step["state"]
@@ -342,7 +352,7 @@ def _receipt(row):
     result["steps"] = _steps(row.get("steps", []))
     if row["status"] in ("queued","running"):
         result.update(next="get_operation", next_input={"operation_id": row["operation_id"]},
-                      hint="仅用 operation_id 继续查询。读取超时仍用同一操作号，不加其他参数，不重新提交。等本次完成再提交同一环境的下一项。")
+                      hint="先等待几秒，再用 operation_id 查询。Code Mode 可用 tools.sleep(3000)，避免空转和重复提交。读取超时仍用同一操作号，不加其他参数，不重新提交。等本次完成再提交同一环境的下一项。")
     elif row.get("partial"):
         result.update(hint="已按批准的范围处理可安装项。仍有跳过项，整套未完成。")
     return result
@@ -373,12 +383,16 @@ def apply(db, actor, args):
             require(plan["environment"] in envs, "denied")
             require(not any(op.get("environment")==plan["environment"] and op["status"] in ("queued","running")
                             for op in db.all("store_op").values()), "store_target_busy")
+            if plan.get("_native"):
+                from manager import store_native
+                store_native.accept(db, plan)
             status = "queued"
         else:
             source = plan["source"]
             db.put("store_source", source["id"], source)
             status = "succeeded"
         plan.update(operation_id=op_id)
+        plan.pop("_native", None)
         row = dict(plan, status=status, plan_ref=ref, created_at=now(), updated_at=now())
         db.put("store_plan", ref, plan)
         db.put("store_op", op_id, row)

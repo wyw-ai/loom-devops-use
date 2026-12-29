@@ -313,6 +313,9 @@ class Runtime:
 
     def execute(self, app, payload):
         action = payload["action"]
+        if app not in UNITS and app not in self.recipes.packages:
+            from manager import store_native
+            store_native.attach(self, app, self.store.get(store_native.KIND, app))
         if app in self.recipes.packages:
             return self.recipes.execute(app, payload, self.sources[app])
         package_id = digest(self.ids[app])
@@ -458,6 +461,11 @@ def serve(root, cfg, stopping):
                 # Never replace the active grant, pin a new release or silently
                 # reassign a running deployment during Compose startup.
                 runtime.issues["delivery"] = "standard_site_changed"
+            from manager import store_native
+            runtime.store = db
+            for app, record in db.all(store_native.KIND).items():
+                require(app not in runtime.sources, "store_binding_conflict")
+                store_native.attach(runtime, app, record)
             web = server.server_at(db, cfg["port"], bind=runtime.bind)
             target = os.getenv("LOOM_SEED_INSTALL", "").strip()
 

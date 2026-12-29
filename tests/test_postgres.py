@@ -130,7 +130,7 @@ class PostgresStore(unittest.TestCase):
 
         replies = self.race(probe)
         self.assertEqual(len(self.db.all("operation")), 1)
-        self.assertEqual(len(self.db.all("plan")), 1)
+        self.assertEqual(len(self.db.all("plan")), 1 if same_request else 2)
         return replies
 
     def test_duplicate_request_returns_one_operation(self):
@@ -138,6 +138,14 @@ class PostgresStore(unittest.TestCase):
         self.assertEqual(first["status"], "queued")
         self.assertEqual(first["operation_id"], second["operation_id"])
 
-    def test_competing_requests_only_one_claims_deployment(self):
+    def test_concurrent_probes_preserve_both_request_ids_with_one_operation(self):
         replies = self.submit(same_request=False)
-        self.assertCountEqual([r["status"] for r in replies], ["queued", "busy"])
+        self.assertEqual([r["status"] for r in replies], ["queued", "queued"])
+        self.assertEqual(replies[0]["operation_id"], replies[1]["operation_id"])
+        op = replies[0]
+        self.db.put("operation", op["operation_id"], dict(op, status="failed", code="probe_failed"))
+        for request in ("first", "second"):
+            result = call(self.peer, "@local", "healthcheck", {"deployment": "dep"}, request)
+            self.assertEqual(result["operation_id"], op["operation_id"])
+            self.assertEqual(result["code"], "probe_failed")
+        self.assertEqual(len(self.db.all("operation")), 1)
