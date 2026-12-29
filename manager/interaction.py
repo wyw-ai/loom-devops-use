@@ -24,7 +24,13 @@ APP_SETUP = ("请管理员在「设置 → GitHub App 绑定」核对所属账�
 PERSONAL_LOGIN = ("请本人在已绑定的 RA 或管理台连接个人 GitHub，无需自建 GitHub App。若无登录入口，"
                   "请站点管理员为当前身份启用个人授权。勿向 Agent 提供令牌或设备码。")
 APP_APPROVAL = "组织仓库可能需要组织所有者批准。勿向 Agent 提供令牌或设备码。"
+RUNTIME_HINTS = {
+    "runtime_download_failed": "请检查执行器能否下载指定版本的运行工具。Check the executor's access to the pinned release asset.",
+    "runtime_digest_mismatch": "运行工具校验失败，已停止构建。请核对可信版本的 SHA-256。Verify the SHA-256 against the trusted release before retrying.",
+    "runtime_platform_unavailable": "该运行工具不支持当前系统或架构。Choose an executor with a supported OS and CPU architecture.",
+}
 HINT = {
+    **RUNTIME_HINTS,
     "host_in_use": "主机扩缩容进行中，请先核实原操作。",
     "remote_replicas_active": "请先通过主机管理收回跨机副本，再变更原部署。",
     "group_frozen": "原组合已拆分，禁止整组写入。请在独立应用中核对版本。",
@@ -355,7 +361,10 @@ def interact(db, actor, action, args, request=None):
     if fleet.handles(action, args):
         return fleet.interact(db, actor, action, args)
     if store.handles(action, args):
-        return store.interact(db, actor, action, args)
+        result = store.interact(db, actor, action, args)
+        if result.get("status") == "failed" and result.get("code") in RUNTIME_HINTS:
+            result.setdefault("hint", RUNTIME_HINTS[result["code"]])
+        return result
     from manager import distribution, gateways, builds, lifecycle
     if action == "inspect" and args.get("view") in lifecycle.VIEWS:
         return lifecycle.inspect(db, actor, args)

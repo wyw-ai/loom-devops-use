@@ -269,6 +269,7 @@ def _provider_failure(reply):
     code = reply.get("code") if isinstance(reply, dict) else None
     if isinstance(code, str) and code in {
         "service_not_ready", "service_not_running", "process_exited", "runtime_missing",
+        "runtime_download_failed", "runtime_digest_mismatch", "runtime_platform_unavailable",
         "sandbox_unavailable", "sandbox_not_ready", "sandbox_registration_failed",
         "native_build_failed", "allocation_missing", "binding_changed", "changed_source",
         "model_connection_required", "oic_disconnected", "service_configuration_failed",

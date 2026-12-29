@@ -315,7 +315,10 @@ class Runtime:
         action = payload["action"]
         if app not in UNITS and app not in self.recipes.packages:
             from manager import store_native
-            store_native.attach(self, app, self.store.get(store_native.KIND, app))
+            # The HTTP server closes its startup connection. Read newly accepted
+            # profiles through an independent, short-lived site connection.
+            with closing(self.reopen()) as db:
+                store_native.attach(self, app, db.get(store_native.KIND, app))
         if app in self.recipes.packages:
             return self.recipes.execute(app, payload, self.sources[app])
         package_id = digest(self.ids[app])
@@ -462,7 +465,7 @@ def serve(root, cfg, stopping):
                 # reassign a running deployment during Compose startup.
                 runtime.issues["delivery"] = "standard_site_changed"
             from manager import store_native
-            runtime.store = db
+            runtime.reopen = db.reopen
             for app, record in db.all(store_native.KIND).items():
                 require(app not in runtime.sources, "store_binding_conflict")
                 store_native.attach(runtime, app, record)

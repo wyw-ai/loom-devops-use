@@ -87,6 +87,12 @@ def materialize(site, records):
                                         ("deployments", deployment_ref(zone, app))):
                     if not grant.has(category, value):
                         data.setdefault(category, []).append(value)
+    # Grants are sets. Catalog choices include the site digest, so a JSON
+    # round trip and the DB's newest-first scan must not reorder that digest.
+    for data in site["grants"].values():
+        for category in ("sources", "projects", "deployments"):
+            if category in data:
+                data[category].sort()
 
 
 def prepare(db, site, source, entries, environment, actor):

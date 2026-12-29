@@ -46,11 +46,22 @@ class NativeStackTests(unittest.TestCase):
     def test_provider_diagnostics_are_bounded(self):
         from providers import runtime
         for why, expected in [("service_not_ready", "service_not_ready"),
+                              ("runtime_download_failed", "runtime_download_failed"),
+                              ("runtime_digest_mismatch", "runtime_digest_mismatch"),
+                              ("runtime_platform_unavailable", "runtime_platform_unavailable"),
                               ("do not forward", "provider_rejected")]:
             with patch.object(runtime, "command", return_value=json.dumps(dict(ok=False, code=why))):
                 with self.assertRaises(Refusal) as e:
                     runtime.adapter(dict(argv=["test"]), "probe", {})
                 self.assertEqual(e.exception.code, expected)
+
+    def test_store_runtime_failure_guidance(self):
+        from manager import interaction, store
+        for code in ("runtime_download_failed", "runtime_digest_mismatch", "runtime_platform_unavailable",
+                     "provider_rejected"):
+            with patch.object(store, "interact", return_value=dict(status="failed", code=code)):
+                result = interaction.interact(None, "agent", "get_operation", dict(operation_id="store-op-example"))
+            self.assertEqual(result.get("hint"), interaction.RUNTIME_HINTS.get(code))
 
     def test_private_channel_is_stable_and_bound_to_realm(self):
         profile = seed_stack.oi_profile(self.root, "example")

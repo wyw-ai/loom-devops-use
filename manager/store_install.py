@@ -459,9 +459,25 @@ def preview(db, actor, item, items, environment, node=None, *, allow_partial=Fal
     if subscription and subscription.get("_profiles"):
         from manager import store_native
         bindings, issues = store_native.prepare(db, site, subscription, apps, environment, actor)
-        store_native.materialize(site, bindings)
-        grant = Grant(site, actor)
-    steps.extend(_apps(db, site, grant, environment, apps, mode, selections, items, issues))
+    while bindings:
+        # A skipped member must neither grant a new slot nor contribute to
+        # another member's pinned site hash. Re-plan without it before approval.
+        from copy import deepcopy
+        projected = deepcopy(site)
+        store_native.materialize(projected, bindings)
+        planned = _apps(db, projected, Grant(projected, actor), environment, apps, mode, selections, items, issues)
+        admitted = {s.get("application") for s in planned if s["state"] in ("install", "waiting")}
+        excluded = bindings.keys() - admitted
+        if not excluded or not allow_partial:
+            break
+        for app in excluded:
+            del bindings[app]
+            row = next(s for s in planned if s["id"] == app)
+            if row["state"] == "blocked":
+                issues[app] = row["code"]
+    else:
+        planned = _apps(db, site, grant, environment, apps, mode, selections, items, issues)
+    steps.extend(planned)
     require(steps, "invalid_store_item")
     blocked = [s for s in steps if s["state"] == "blocked"]
     pending = [s for s in steps if s["state"] in ("install", "waiting")]

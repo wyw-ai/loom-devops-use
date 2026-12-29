@@ -7,7 +7,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 from host import seed_sources, seed_tools, standard
-from manager import interaction, store_native
+from manager import interaction
 from manager.state import Store
 from sdk.contract import Refusal, compact
 from sdk.manifest import sha
@@ -91,10 +91,72 @@ class NativeSource(unittest.TestCase):
         self.assertIn("standard-notepad", self.db.site()["sources"])
         self.assertEqual(original, (self.db.path / "site.json").read_bytes())
         rt = SimpleNamespace(recipes=seed_sources.Recipes(self.db.path, {}, "sample"), sources={})
-        store_native.attach(rt, "notepad", rec)
+        # serve() already closed its bootstrap connection by the first installation.
+        db = self.db.reopen()
+        rt.reopen = db.reopen
+        db.close()
+        source = rec["source"]
+        expected = source["revisions"][source["current"]]["digest"]
+        result = standard.Runtime.execute(rt, "notepad", dict(action="build", artifact="web", source_digest=expected))
+        self.assertTrue(result["ok"])
         self.assertEqual(rt.recipes.profiles["notepad"], self.spec)
-        self.assertEqual(rt.recipes.execute("notepad", dict(action="build", artifact="web",
-                         source_digest=rt.sources["notepad"]), rt.sources["notepad"])["ok"], True)
+
+    def test_suite_choices_survive_database_roundtrip(self):
+        self.check_suite(False)
+
+    def test_partial_suite_keeps_only_approved_slots(self):
+        self.check_suite(True)
+
+    def check_suite(self, partial):
+        from manager import store_install
+        from manager.options import Catalog
+        from manager.state import Grant
+        from sdk.contract import loads
+        first = self.doc["items"][0]
+        other = self.top / "extras"
+        shutil.copytree(self.folder, other)
+        save(other / "deployment.yaml", dict(loads((other / "deployment.yaml").read_bytes()), project="calendar"))
+        second = dict(self.spec, repository="https://github.com/other/calendar",
+                      id="calendar", tree=seed_sources.git_tree(other))
+        self.doc["items"].extend([
+            dict(first, id="calendar", name="Calendar", source=dict(first["source"], repository=second["repository"])),
+            dict(id="pair", kind="suite", name="Pair", category="demo", description="test", version="1",
+                 platforms=["linux"], members=["calendar", "notepad"]),
+        ])
+        def fetch(url, out, **kwargs):
+            if url == second["repository"]:
+                shutil.copytree(other, out)
+                return second["commit"]
+            sha = original(url, out, **kwargs)
+            if (out / "catalog.json").exists():
+                save(out / "recipes.json", [self.spec, second])
+            return sha
+        original = seed_sources.github.fetch.side_effect
+        seed_sources.github.fetch.side_effect = fetch
+        self.submit(self.preview("store_add"))
+        choice, = interaction.interact(self.db, "agent", "options",
+            dict(intent="install", environment="local", item="extras/pair"))["items"]
+        pin = store_install._pin_change
+
+        def check(catalog, environment, step, choice, mode):
+            if partial and step["id"] == "calendar":
+                raise Refusal("deployment_review_required")
+            pin(catalog, environment, step, choice, mode)
+
+        with patch.object(store_install, "_pin_change", check):
+            plan = interaction.interact(self.db, "agent", "preview",
+                                        dict(ref=choice["ref"], changes=dict(allow_partial=partial)))
+        op = self.submit(plan, "agent")
+        self.assertEqual(set(self.db.all("store_native")), {"notepad"} if partial else {"calendar", "notepad"})
+        site = self.db.site()
+        catalog = Catalog(self.db, site, Grant(site, "agent"))
+        steps = self.db.get("store_op", op["operation_id"])["steps"]
+        self.assertEqual(len(steps), 2)
+        for step in steps:
+            if partial and step["id"] == "calendar":
+                self.assertEqual(step["state"], "skipped")
+                continue
+            self.assertEqual(catalog.select(step["_choice"])[0]["application"], step["id"])
 
     def test_tampered_tree_and_stale_subscription(self):
         self.submit(self.preview("store_add"))
