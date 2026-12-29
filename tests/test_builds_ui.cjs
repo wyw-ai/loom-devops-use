@@ -192,8 +192,12 @@ async function run(page){
   await click('切换导航');
   await click('构建中心');
   await $('list').getByText('station',{exact:true}).waitFor();
+  nodes.push({id:'executor-local',host:'runtime-local',kind:'executor',target:'deployment',environment:'prod',
+    platform:'linux/amd64',enabled:true,capacity:1,busy:0,recipes:['native'],tools:['python']});
   await click('构建节点');
-  await $('list').getByText('空闲',{exact:true}).waitFor();
+  await $('list').getByText('本机执行器 · prod',{exact:true}).waitFor();
+  await $('list').getByText('本机应用构建与部署',{exact:true}).waitFor();
+  assert.equal(await $('list').getByText('空闲',{exact:true}).count(),2);
   await $('list').getByText('繁忙',{exact:true}).waitFor();
   await $('list').getByText('已停用',{exact:true}).waitFor();
   await fits();await click('构建配方');

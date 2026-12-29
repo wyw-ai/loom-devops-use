@@ -268,7 +268,7 @@ def adapter(config, action, payload):
     require(config and config.get("argv"), "provider_not_configured")
     raw = command(
         config["argv"],
-        timeout=min(300, config.get("timeout", 60)),
+        timeout=min(720 if action == "build" else 300, config.get("timeout", 60)),
         stdin=compact(dict(action=action, **payload)),
     )
     try:

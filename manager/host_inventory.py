@@ -19,7 +19,7 @@ def _runtime(db, site, grant):
     nodes = machine.executors(db)
     standalone = not nodes
     if standalone:
-        nodes = {"local": machine.local()}
+        nodes = {"local": machine.local_worker(db, site) or machine.local()}
     groups = defaultdict(list)
     for node, info in sorted(nodes.items()):
         groups[info.get("machine") or "node:" + node].append(node)
@@ -45,6 +45,8 @@ def _runtime(db, site, grant):
         row = rows[group] = _base(key, name, nodes[first].get("platform", ""))
         row.update(executors=selected, executor=first, online=any(nodes[n]["online"] for n in selected),
                    last_seen=max(nodes[n]["last_seen"] for n in selected))
+        if standalone and nodes[first].get("capabilities"):
+            row.update(capabilities=nodes[first]["capabilities"], source="local_executor")
         if row["online"]:
             row["status"] = "online"
         elif row["last_seen"]:

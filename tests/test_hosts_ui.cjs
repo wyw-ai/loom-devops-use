@@ -343,6 +343,13 @@ async function mock(route){
     assert.equal(await adopt('new-1').count(),0);
     assert.equal(await connections.locator('thead th').count(),3);
     assert.ok(await el('#create').isHidden());
+    data.items=[{...native,host:'runtime-local',name:'本机',source:'local_executor',
+      capabilities:['native','deploy','build'],status:'online',online:true,executors:['local'],connections:[]}];
+    await btn('返回主机列表').click();
+    await list.getByText('本机运行、部署、构建',{exact:true}).waitFor();
+    await list.getByText('本机',{exact:true}).click();
+    await details.getByText('本机运行、部署、构建',{exact:true}).waitFor();
+    assert.ok(await el('#create').isHidden());
     assert.deepEqual(errors,[]);
   }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

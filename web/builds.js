@@ -79,7 +79,7 @@ const builds=(()=>{
     input.oninput=render;render();input.focus();
   }
   async function center(v,section){
-    heading('构建中心',({records:'跟踪构建进度，查看日志和生成的制品。',nodes:'通过 OIS 自动发现构建节点，按平台、配方、工具和剩余容量匹配。',
+    heading('构建中心',({records:'跟踪构建进度，查看日志和生成的制品。',nodes:'本机执行器负责部署构建。文件构建由 OIS 发现的节点按平台、配方和空闲容量匹配。',
       recipes:'应用清单中声明的文件构建目标、所需工具及预期制品。'})[section],tabs[section]);
     setSections(tabs,true);
     if(section==='records')return show(null,v);
@@ -102,11 +102,13 @@ const builds=(()=>{
         '没有发现可见节点。请核对 build-use 的运行状态与站点授权。'));
       for(const n of nodes){
         const occupancy=n.busy+' / '+n.capacity+' 已占用';
+        const local=n.kind==='executor'&&n.target==='deployment';
         list.append(node('section','builder',
-          stepsBar(svg('machines','directory-art'),node('div','grow',node('b','',n.host||n.id),
+          stepsBar(svg('machines','directory-art'),node('div','grow',node('b','',local?'本机执行器 · '+n.environment:n.host||n.id),
             node('small','',[n.host&&n.id!==n.host?n.id:'',n.platform].filter(Boolean).join(' · '))),
             badge(nodeState(n),free(n)?'ok':n.enabled?'warn':'')),
-          n.code?problem(explain(n.code)):pairs({'并行任务':occupancy,'构建配方':asList(n.recipes)||'未报告','可用工具':asList(n.tools)||'未报告'})));
+          n.code?problem(local?'本机执行器心跳已中断，请检查 DevOps 运行状态。':explain(n.code)):
+            pairs({'并行任务':occupancy,'构建配方':local?'本机应用构建与部署':asList(n.recipes)||'未报告','可用工具':asList(n.tools)||'未报告'})));
       }
       $('list').replaceChildren(list);
     }catch(e){if(e!==stale&&v===revision)empty(explain(e.message))}

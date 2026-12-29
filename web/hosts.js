@@ -23,10 +23,11 @@ const hostCenter=(()=>{
   const managed=h=>!h.discovered&&!grouped(h)&&h.managed!==false;
   const managedEnvs=h=>managed(h)?h.managed_environments||h.environments:[];
   const placements=h=>h.instances.filter(i=>!i.runtime);
-  const sourceText=h=>h.discovered?'已发现':grouped(h)?h.registrations.length+' 条接管记录':!managed(h)?'自动识别':
+  const sourceText=h=>h.discovered?'已发现':grouped(h)?h.registrations.length+' 条接管记录':h.source==='local_executor'?'内置执行器':!managed(h)?'自动识别':
     (sources[h.source]||h.source||'未报告')+(h.runtime?' · 含已有部署':'');
   const executors=h=>h.discovered?'未接管':h.executors?.length?h.executors.join('、'):h.executor||'尚未报到';
-  const roles=items=>items?.map(k=>capabilities[k]||k).join('、')||'尚未报告能力';
+  const roleNames={...capabilities,native:'本机运行',deploy:'部署'};
+  const roles=items=>items?.map(k=>roleNames[k]||k).join('、')||'尚未报告能力';
   const storage=value=>!Number.isFinite(value)?'—':value<1024?value+' MB':Number((value/1024).toFixed(1))+' GB';
   const capacity=(r={})=>[r.cpu&&r.cpu+' 核',r.memory_mb&&storage(r.memory_mb)+' 内存',
     r.disk_free_mb!=null&&storage(r.disk_free_mb)+' 磁盘可用'].filter(Boolean).join(' · ')||'资源未报告';
@@ -60,7 +61,7 @@ const hostCenter=(()=>{
       return [
         itemName(name(h),[h.platform,sourceText(h)].filter(Boolean).join(' · '),
           svg('machines','directory-art'),()=>toHost(h.host),'host-name'),
-        state(h),node('div','',executors(h),managed(h)?node('small','',roles(h.capabilities)):null,
+        state(h),node('div','',executors(h),managed(h)||h.capabilities?.length?node('small','',roles(h.capabilities)):null,
           managed(h)||Object.keys(h.resources||{}).length?node('small','',capacity(h.resources)):null),
         ...(env?[]:[h.environments.length?stepsBar(...h.environments.map(e=>button(e,()=>toEnvironment(e),'ref'))):'未关联']),
         h.in_use&&!h.instances.length?'—':count+' / '+instances.length,svg('right')
@@ -181,7 +182,7 @@ const hostCenter=(()=>{
     if(others.length)pageButton('关联环境',()=>linkEnvironment(h,others),'link');
     const box=node('div','inventory host-profile',state(h),pairs({
       [locationView.section?'接管记录标识':h.discovered&&!h.confirmed?'记录标识':'主机标识']:h.host,
-      '执行器':executors(h),'最近心跳':h.discovered?null:formatTime(h.last_seen),'可用能力':managed(h)?roles(h.capabilities):null
+      '执行器':executors(h),'最近心跳':h.discovered?null:formatTime(h.last_seen),'可用能力':managed(h)||h.capabilities?.length?roles(h.capabilities):null
     }));
     if(h.hint)box.append(node('p','guidance',h.hint));
     if(h.discovered){

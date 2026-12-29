@@ -76,7 +76,7 @@ def package(root, app, identity):
                 argv=[sys.executable, "-I", "-B", str(HERE), "adapter", str(root), app])
 
 
-def configure(root, cfg, realm, identities):
+def configure(root, cfg, realm, identities, recipes=None):
     import yaml
     from manager.catalog import SERVICES
     sources, slots, bindings = {}, {}, {}
@@ -85,6 +85,8 @@ def configure(root, cfg, realm, identities):
     for name, extra in cfg.get("packages", {}).items():
         require(label(name) not in UNITS, "reserved_package")
         packages[name] = extra
+    if recipes:
+        packages.update(recipes.packages)
     for app, item in packages.items():
         folder = Path(item["path"]).resolve(strict=True)
         manifest = item["manifest"]
@@ -107,9 +109,14 @@ def configure(root, cfg, realm, identities):
             local.append(dict(id=app, name=app, kind="app", version=rev, category="本机交付",
                               description="使用本机已核验的交付包和部署清单。", platforms=[sys.platform],
                               source=dict(manifest=manifest)))
+        version = dict(path=str(folder), digest=sha)
+        builder = dict(argv=argv)
+        if item.get("recipe"):
+            version["origin"] = dict(item["origin"], kind="github", label=item["origin"]["repository"])
+            builder.update(timeout=720)
         sources[key] = dict(
-            project=app, current=rev, manifest=manifest, **identity, builder=dict(argv=argv),
-            revisions={rev: dict(path=str(folder), digest=sha)},
+            project=app, current=rev, manifest=manifest, **identity, builder=builder,
+            revisions={rev: version},
             delivery=dict(artifacts={u: dict(kind="binary", source="project", build=".") for u in units},
                           units={u: dict(provider="native", artifact=u) for u in units}, inputs=item.get("inputs", [])))
         slot = dict(project=app, units={u: dict(provider="native", argv=argv) for u in units}, checks={}, wait=25)
@@ -132,6 +139,8 @@ def configure(root, cfg, realm, identities):
                  deployments=[deployment_ref(ENV, a) for a in slots], sources=list(sources),
                  intents=[], audit=["logs"], modes=env["modes"], resources=["*"], allocations=["*"])
     seed = dict(version=1, environment=ENV)
+    if recipes and recipes.missing:
+        seed["unavailable"] = recipes.missing
     if local:
         seed["delivery"] = sorted(local, key=lambda entry: entry["id"])
         grant["store_sources"] = ["delivery"]
@@ -191,9 +200,10 @@ def install(port, app):
 def adapter(root, app):
     key = secrets.token_hex(16)
     path = root / "queue" / key
-    save(path.with_suffix(".req"), dict(app=app, payload=json.load(sys.stdin)))
+    payload = json.load(sys.stdin)
+    save(path.with_suffix(".req"), dict(app=app, payload=payload))
     reply = path.with_suffix(".ack")
-    deadline = time.monotonic() + 48
+    deadline = time.monotonic() + (710 if payload["action"] == "build" else 48)
     while not reply.exists():
         require(time.monotonic() < deadline, "provider_timeout")
         time.sleep(.05)
@@ -230,6 +240,8 @@ class Runtime:
         self.sources = {}
         self.reused = set()
         self.issues = {}
+        from host.seed_sources import Recipes
+        self.recipes = Recipes(root, cfg, self.realm)
 
     def probe(self, app):
         cfg = self.cfg
@@ -299,6 +311,8 @@ class Runtime:
 
     def execute(self, app, payload):
         action = payload["action"]
+        if app in self.recipes.packages:
+            return self.recipes.execute(app, payload, self.sources[app])
         package_id = digest(self.ids[app])
         if action == "build":
             require(self.sources[app] == payload["source_digest"], "changed_source")
@@ -412,16 +426,32 @@ def serve(root, cfg, stopping):
                 old.unlink()
         save(root / "status.json", dict(state="starting"))
         runtime = Runtime(root, cfg)
-        site = configure(root, cfg, runtime.realm, runtime.ids)
-        runtime.sources = {s["project"]:s["revisions"][s["current"]]["digest"] for s in site["sources"].values()}
         errors = []
         with closing(Store(root)) as db:
+            runtime.recipes.configure(db, HERE, UNITS)
+            site = configure(root, cfg, runtime.realm, runtime.ids, runtime.recipes)
+            runtime.sources = {s["project"]:s["revisions"][s["current"]]["digest"] for s in site["sources"].values()}
             path = root / "site.json"
             if not path.exists():
                 save(path, site)
             saved = json.loads(read(path))
             pin(registered, json.dumps(dict(site_id=str(db.site_id), site=digest(saved),
                                            console=digest(os.environ["LOOM_DEVOPS_LOCAL_CONSOLE"]))))
+            if saved != site and runtime.recipes.packages:
+                # Materializing another pinned source after authorization may
+                # only extend the original profile. Compare a full projection of
+                # the old site before admitting even one additional slot.
+                from types import SimpleNamespace
+                pending = saved.get("standard_oi", {}).get("unavailable", {})
+                prior = {k:v for k,v in runtime.recipes.packages.items() if k not in pending}
+                if pending and not runtime.recipes.missing.keys() - pending.keys():
+                    previous = configure(root, cfg, runtime.realm, runtime.ids,
+                                         SimpleNamespace(packages=prior, missing=pending))
+                    if previous == saved:
+                        save(path, site)
+                        save(registered, dict(site_id=str(db.site_id), site=digest(site),
+                                              console=digest(os.environ["LOOM_DEVOPS_LOCAL_CONSOLE"])))
+                        saved = site
             if saved != site:
                 # Never replace the active grant, pin a new release or silently
                 # reassign a running deployment during Compose startup.
@@ -447,6 +477,8 @@ def serve(root, cfg, stopping):
             http = threading.Thread(target=run, daemon=True)
             try:
                 runtime.resume(db)
+                if not runtime.issues:
+                    runtime.recipes.resume(db, runtime.sources, runtime.issues)
                 http.start()
                 threading.Thread(target=bootstrap, daemon=True).start()
                 while not stopping.wait(.06):
@@ -461,6 +493,7 @@ def serve(root, cfg, stopping):
             finally:
                 stopping.set()
                 save(root / "status.json", dict(state="stopped"))
+                runtime.recipes.close()
                 runtime.stop_ra()
                 if http.is_alive():
                     http.join(timeout=10)
@@ -479,7 +512,11 @@ def main():
     args = parser.parse_args()
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
-    serve(args.root.absolute(), json.loads(read(args.config)), stop)
+    cfg = json.loads(read(args.config))
+    recipes = os.getenv("LOOM_LOCAL_RECIPES")
+    if recipes:
+        cfg["recipes"] = recipes
+    serve(args.root.absolute(), cfg, stop)
 
 
 if __name__ == "__main__":

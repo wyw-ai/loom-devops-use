@@ -10,7 +10,7 @@ from pathlib import Path
 import psycopg
 
 from executor.jobs import drain
-from manager import catalog, catalog_launch, edge_control, intake, routing, units
+from manager import catalog, catalog_launch, edge_control, intake, machine, routing, units
 from manager.api import call
 from manager.maintenance import tick
 from manager.state import Grant
@@ -248,9 +248,14 @@ def serve(db, port, *, server=None, stopping=None, active=lambda: True, coordina
     done = threading.Event()
 
     # Keep one session for the worker. Web requests use at most four others.
-    network_enabled = bool(db.base_site().get("network"))
+    site = db.base_site()
+    executor = None
+    if not coordinate and machine.local_environment(site):
+        from host.local_executor import LocalExecutor
+        executor = LocalExecutor(db, site)
+    network_enabled = bool(site.get("network"))
     connector = None
-    if db.base_site().get("edge_control"):
+    if site.get("edge_control"):
         connector = threading.Thread(target=edge_control.run, args=(server,done,active),
                                      daemon=True, name="return-gateway")
         connector.start()
@@ -261,6 +266,8 @@ def serve(db, port, *, server=None, stopping=None, active=lambda: True, coordina
             try:
                 with closing(server.reopen()) as worker:
                     worker.listen()
+                    if executor:
+                        executor.connected.set()
                     while not done.is_set():
                         try:
                             if coordinate:
@@ -281,6 +288,8 @@ def serve(db, port, *, server=None, stopping=None, active=lambda: True, coordina
                             worker.wait_for_work()
                         server.signal.clear()
             except psycopg.Error:
+                if executor:
+                    executor.connected.clear()
                 # A lost connection also lost its execution lock. Resume only
                 # from the committed journal on a fresh, verified connection.
                 print("DevOps database unavailable, reconnecting", flush=True)
@@ -289,6 +298,10 @@ def serve(db, port, *, server=None, stopping=None, active=lambda: True, coordina
 
     server.worker = threading.Thread(target=background, daemon=True, name="executor")
     server.worker.start()
+    if executor:
+        monitor = threading.Thread(target=executor.monitor, args=(server.worker, done, active),
+                                   daemon=True, name="executor-heartbeat")
+        monitor.start()
     print("DevOps listening on 127.0.0.1", server.server_port, flush=True)
 
     def store_jobs():
@@ -340,6 +353,8 @@ def serve(db, port, *, server=None, stopping=None, active=lambda: True, coordina
         server.signal.set()
         server.server_close()
         server.worker.join()
+        if executor:
+            monitor.join(timeout=3)
         shop.join()
         if connector:
             connector.join()
