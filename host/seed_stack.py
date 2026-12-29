@@ -4,7 +4,8 @@ The executor owns the releases and the long-lived processes. Only content
 verified by the local source registry can supply a service implementation.
 All process environment variables are drawn from an explicit allowlist.
 """
-from contextlib import ExitStack
+from contextlib import closing, ExitStack
+from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
@@ -116,7 +117,8 @@ def _stage_renderer(release):
 
 def _one_urls(root, payload):
     path = Path(payload.get("binding_files", {}).get("chat_storage", ""))
-    require(path.parent == root / "allocations" and re.fullmatch(r"alloc-[a-f0-9]{24}\.url", path.name),
+    allocation = payload.get("bindings", {}).get("db", {}).get("allocation", "")
+    require(re.fullmatch(r"alloc-[a-f0-9]{24}", allocation) and path == root / "allocations" / (allocation + ".url"),
             "allocation_missing")
     db = _private(path)
     redis = os.environ.get("LOOM_REDIS_URL", "")
@@ -187,7 +189,12 @@ class Stack:
     def _magpie(self, stack, home, release, **_):
         require(json.loads((release / "runtime.json").read_text())["executable"] == sha(MAGPIE),
                 "artifact_changed")
-        key = _credential(home / "web.token", existing=(home / "cache").exists())
+        token = home / "web.token"
+        if not token.exists():
+            require(not (home / "cache").exists(), "credential_missing")
+            save(token, secrets.token_hex(16))
+        key = _private(token)
+        require(re.fullmatch("[a-f0-9]{32}", key), "credential_missing")
         base = "127.0.0.1:3430"
         env = _env(HOME=str(home), XDG_CONFIG_HOME=str(home), XDG_CACHE_HOME=str(home / "cache"),
                    XDG_STATE_HOME=str(home / "state"), XDG_DATA_HOME=str(home / "data"),
@@ -198,10 +205,12 @@ class Stack:
             deadline = time.monotonic() + 12
             while proc.poll() is None:
                 try:
-                    with build_opener(ProxyHandler({})).open("http://" + base + "/", timeout=2) as response:
-                        if response.status == 200 and proc.poll() is None:
+                    # Probe the local web service with its own configured page credential.
+                    with closing(HTTPConnection(base, timeout=2)) as conn:
+                        conn.request("GET", "/", headers={"Cookie": "magpie_web_3430=" + key})
+                        if conn.getresponse().status == 200 and proc.poll() is None:
                             return
-                except OSError:
+                except (OSError, HTTPException):
                     pass
                 require(time.monotonic() < deadline, "service_not_ready")
                 time.sleep(.2)
@@ -279,8 +288,11 @@ class Stack:
         ra_token = _credential(data / "ra.token", existing=(data / "ra").exists())
         model = "deepseek-flash"
         require(os.getenv("DEEPSEEK_API_KEY"), "model_connection_required")
-        identity = oi_profile(self.root, self.realm)["env"]["ONE_LAB_ACCESS"]
-        stream = f"loom:{self.realm}:events"
+        profile = oi_profile(self.root, self.realm)
+        identity = profile["env"]["ONE_LAB_ACCESS"]
+        tools = [f"{row['app']}.{action}" for row in profile["grants"] if row["channel"] == PERSONAL
+                 for action in row["actions"]]
+        stream = f"loom:{self.realm}:one:events"
         one = _env(HOME=str(data), ONE_DB=str(data / "one.sqlite"), ONE_LISTEN="127.0.0.1:17840",
                    ONE_TOKEN=token, ONE_ISSUER=self.realm, ONE_CREATOR="local",
                    ONE_RA_OWNER="one", ONE_RA_TOKEN=ra_token, ONE_RA_URL="http://127.0.0.1:17843",
@@ -297,7 +309,7 @@ class Stack:
                     LOOM_REDIS_URL=redis, LOOM_REDIS_STREAM=stream)
         helper = Path(__file__).with_name("seed_one_config.py")
         prepared = subprocess.run([sys.executable, "-I", "-B", helper, source, data], cwd=data, env=_env(),
-                                  input=json.dumps([one, ra["LOOM_AUTH_JSON"], chat]).encode(),
+                                  input=json.dumps([one, ra["LOOM_AUTH_JSON"], chat, tools]).encode(),
                                   capture_output=True, timeout=20)
         require(not prepared.returncode, "service_configuration_failed")
         one, settings, services = json.loads(prepared.stdout)

@@ -1,5 +1,6 @@
 """Contract tests for native processes and isolated runtime adapters."""
 from contextlib import ExitStack
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -25,6 +26,31 @@ class NativeStackTests(unittest.TestCase):
         self.source.mkdir()
         self.stack = seed_stack.Stack(self.root, {}, "example")
         self.addCleanup(self.stack.close)
+
+    def test_gateway_probe_uses_managed_page_credential(self):
+        release = self.base / "gateway"
+        release.mkdir()
+        binary = self.base / "magpie"
+        binary.write_bytes(b"gateway")
+        save(release / "runtime.json", dict(executable=seed_stack.sha(binary)))
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(seed_stack, "MAGPIE", binary))
+            http = stack.enter_context(patch.object(seed_stack, "HTTPConnection")).return_value
+            http.getresponse.return_value.status = 200
+            start = stack.enter_context(patch.object(self.stack, "_start"))
+            start.return_value.poll.return_value = None
+            self.stack._magpie(stack, self.root, release)()
+            expected = start.call_args.args[-1]["MAGPIE_WEB_KEY"]
+            http.request.assert_called_once_with("GET", "/", headers={"Cookie": "magpie_web_3430=" + expected})
+
+    def test_provider_diagnostics_are_bounded(self):
+        from providers import runtime
+        for why, expected in [("service_not_ready", "service_not_ready"),
+                              ("do not forward", "provider_rejected")]:
+            with patch.object(runtime, "command", return_value=json.dumps(dict(ok=False, code=why))):
+                with self.assertRaises(Refusal) as e:
+                    runtime.adapter(dict(argv=["test"]), "probe", {})
+                self.assertEqual(e.exception.code, expected)
 
     def test_private_channel_is_stable_and_bound_to_realm(self):
         profile = seed_stack.oi_profile(self.root, "example")
@@ -75,10 +101,11 @@ class NativeStackTests(unittest.TestCase):
         folder.mkdir()
         allocation = folder / ("alloc-" + "f" * 24 + ".url")
         save(allocation, "postgres://postgres/chat")
-        args = dict(binding_files=dict(chat_storage=str(allocation)))
+        args = dict(binding_files=dict(chat_storage=str(allocation)),
+                    bindings=dict(db=dict(allocation=allocation.stem)))
         self.assertEqual(seed_stack._one_urls(self.root, args), ("postgres://postgres/chat", "redis://redis"))
         with self.assertRaises(Refusal):
-            seed_stack._one_urls(self.root, dict(binding_files=dict(chat_storage=str(self.base / "url"))))
+            seed_stack._one_urls(self.root, {**args, "bindings": {"db": {"allocation": "alloc-" + "a" * 24}}})
 
     def test_renderer_uses_only_isolated_toolchain_and_scratch(self):
         revision = "c" * 64
