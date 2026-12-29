@@ -122,10 +122,15 @@ def headers(source):
     return {k: v for k, v in source.items() if k != "items"}
 
 
-def sources(db):
+def sources(db, site):
     result = db.all("store_source")
     if "loom" not in result:
         result["loom"] = default()
+    local = (site.get("standard_oi") or {}).get("delivery")
+    if local:
+        require("delivery" not in result, "catalog_identity_conflict")
+        data = dict(id="delivery", name="本机交付包", items=local)
+        result["delivery"] = dict(snapshot(data, "", "", private=True), synced_at=0, local_delivery=True)
     return result
 
 
@@ -155,6 +160,7 @@ def modify(db, actor, intent, current, changes, rows):
             require(previous.get("removed") and previous["url"].lower() == url.lower(), "catalog_identity_conflict")
         return updated
     require(current and not current.get("removed"), "unknown_catalog")
+    require(not current.get("local_delivery"), "catalog_identity_conflict")
     if intent == "store_sync":
         fields(changes, "", "revision")
         updated = fetch(db, actor, current["url"], changes.get("revision", current["revision"]))

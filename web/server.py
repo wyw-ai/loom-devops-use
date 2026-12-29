@@ -232,8 +232,8 @@ class ManagementServer(ThreadingHTTPServer):
         super().server_bind()
 
 
-def server_at(db, port):
-    server = ManagementServer(("127.0.0.1", port), Handler)
+def server_at(db, port, *, bind="127.0.0.1"):
+    server = ManagementServer((bind, port), Handler)
     server.reopen = db.reopen
     # The manager runs from <release>/manager; the release label is the parent.
     server.release = Path.cwd().resolve().parent.name

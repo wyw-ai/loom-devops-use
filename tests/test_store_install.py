@@ -45,6 +45,45 @@ class TestInstall(unittest.TestCase):
     def advance(self, steps, op="parent"):
         return install.advance(self.db, "operator", "team", None, steps, op)
 
+    def test_standard_oi_guide_is_scoped_and_does_not_claim_readiness(self):
+        from manager import store, store_sources
+
+        def inspect(**fields):
+            return store.search(self.db, "operator", dict(view="store", **fields)).get("standard_oi")
+
+        def state(item):
+            return next(c["state"] for c in inspect()["components"] if c["item"] == item)
+
+        self.assertIsNone(inspect())
+        self.grant.update(environments=["team", "other"], catalog_links=["team"])
+        self.t.site["standard_oi"] = dict(version=1, environment="team", private="never-return")
+        self.env["catalog_links"] = dict(server=dict(name="Server", official="ois", container="lab-server"))
+        self.env["store_bindings"]["loom/ra"] = "source"
+        self.t.write()
+        self.assertIsNone(inspect(environment="other"))
+        guide = inspect()
+        self.assertEqual(guide["environment"], "team")
+        self.assertEqual(guide["agent_item"], "loom/ra")
+        self.assertEqual(guide["suite_item"], "loom/loom-full")
+        self.assertNotIn("never-return", compact(guide))
+        self.assertEqual(state("loom/ra"), "unknown")
+        self.assertEqual(state("loom/ois"), "linked")
+        self.assertEqual(state("loom/devops"), "unknown")
+        self.advance(self.preview()["steps"])
+        drain(self.db)
+        self.assertEqual(state("loom/ra"), "running")
+        self.grant["sources"] = []
+        self.t.write()
+        self.assertEqual(state("loom/ra"), "unknown")
+        self.grant["environments"] = ["other"]
+        self.t.write()
+        self.assertIsNone(inspect())
+        self.grant["environments"] = ["team"]
+        self.t.write()
+        with self.db.atomic():
+            self.db.put("store_source", "loom", dict(store_sources.default(), enabled=False))
+        self.assertIsNone(inspect())
+
     def test_choose_visible_runtime_not_first_name(self):
         from manager import store
         self.grant.update(environments=["a", "team", "disabled"], catalog_links=["team"])
@@ -191,6 +230,133 @@ class TestInstall(unittest.TestCase):
         self.assertFalse(self.flag.exists())
         self.assertEqual(self.preview("node")["code"], "store_installer_required")
 
+
+    def package(self, name, *capabilities, **dependencies):
+        self.items[name] = app(name)
+        folder = self.t.root / name
+        folder.mkdir()
+        doc = copy.deepcopy(self.t.doc)
+        doc.update(project=name, dependencies=dependencies)
+        doc["units"]["server"]["bindings"] = {key: key for key in dependencies}
+        (folder / "app.json").write_text(compact(doc))
+        source = "source-" + name
+        self.t.site["sources"][source] = dict(
+            project=name, manifest="app.json", current="v1",
+            revisions=dict(v1=dict(path=str(folder), digest=snapshot(folder))),
+            builder=self.t.site["sources"]["source"]["builder"])
+        self.env["store_bindings"]["private/" + name] = source
+        self.grant["projects"].append(name)
+        self.grant["sources"].append(source)
+        self.env["slots"][name] = dict(self.t.slot, project=name, data={}, capabilities=list(capabilities))
+
+    def pipeline(self):
+        from tests.test_resource_assembly import ADAPTER
+        self.grant.update(resources=["*"], allocations=["*"], modes=["shared"])
+        self.env["modes"] = ["shared"]
+        self.package("editor", api=dict(kind="deployment", project="indexer", capabilities=["lookup"]))
+        self.package("indexer", "lookup", storage=dict(kind="resource", capabilities=["db"], allocate=True))
+        self.package("unrelated", "other")
+        self.t.slot.update(provides=dict(database=dict(
+            capabilities=["db"], capacity=2, driver="adapter",
+            argv=[sys.executable, "-c", ADAPTER])))
+        self.t.write()
+
+    def test_single_app_installs_only_transitive_providers_and_reuses(self):
+        self.pipeline()
+        p = self.preview("editor")
+        self.assertEqual(p["state"], "ready", p)
+        self.assertEqual([(s["id"], s.get("requires")) for s in p["steps"]],
+                         [("sample", None), ("indexer", ["sample"]), ("editor", ["indexer"])])
+        self.assertFalse(self.db.all("deployment"))
+        self.assertFalse(self.db.all("allocation"))
+        for _ in range(8):
+            result = self.advance(p["steps"])
+            if result["status"] != "running":
+                break
+            drain(self.db)
+        self.assertEqual(result["status"], "succeeded", result)
+        self.assertEqual(self.preview("editor")["state"], "no_change")
+        self.assertEqual(len(self.db.all("allocation")), 1)
+        self.assertEqual(len(self.db.all("deployment")), 3)
+        self.package("reader", search=dict(kind="deployment", project="indexer", capabilities=["lookup"]))
+        self.t.write()
+        preview = self.preview("reader")
+        self.assertEqual([s["id"] for s in preview["steps"]], ["reader"])
+        self.assertEqual(preview["state"], "ready", preview)
+
+    def test_ambiguous_missing_and_invisible_providers_block_before_apply(self):
+        self.pipeline()
+        self.package("another")
+        self.env["slots"]["another"]["provides"] = self.t.slot["provides"]
+        self.t.write()
+        plan = self.preview("editor")
+        self.assertEqual(plan["code"], "ambiguous_provider", plan)
+        self.assertEqual(plan["state"], "blocked")
+        self.grant["allocations"] = []
+        self.t.write()
+        plan = self.preview("editor")
+        self.assertEqual(plan["code"], "missing_resource", plan)
+        self.assertNotIn("another", compact(plan))
+        self.assertFalse(self.db.all("deployment"))
+
+    def test_cycle_in_implicit_providers_is_blocked(self):
+        self.env["modes"] = self.grant["modes"] = ["shared"]
+        for name, other in (("front", "back"), ("back", "front")):
+            self.package(name, name, peer=dict(kind="deployment", project=other, capabilities=[other]))
+        self.t.write()
+        plan = self.preview("front")
+        self.assertEqual(plan["code"], "dependency_cycle", plan)
+        self.assertFalse(self.db.all("deployment"))
+
+    def test_local_delivery_supports_business_packages_outside_official_source(self):
+        from host import standard
+        from manager import store
+        root = self.t.root
+        identities = {k: dict(app=k, realm="trial") for k in standard.UNITS}
+        cfg = dict(packages={})
+        for name in ("reader", "indexer", "unrelated"):
+            folder = root / name
+            folder.mkdir()
+            unit = dict(native=dict(file="artifact.json"))
+            doc = dict(version=2, project=name, units=dict(server=unit))
+            if name == "indexer":
+                doc["provides"] = dict(index=dict(unit="server", capabilities=["index"]))
+            if name == "reader":
+                unit["bindings"] = dict(search="lookup")
+                doc["dependencies"] = dict(lookup=dict(kind="deployment", project="indexer",
+                                                       capabilities=["index"]))
+            (folder / "deployment.yaml").write_text(compact(doc))
+            (folder / "artifact.json").write_text(compact(dict(name=name)))
+            cfg["packages"][name] = dict(path=str(folder), manifest="deployment.yaml",
+                                          argv=self.t.slot["units"]["server"]["argv"])
+        self.t.site = standard.configure(root, cfg, "trial", identities)
+        self.t.write()
+        self.assertNotIn("official", self.t.site["sources"]["standard-reader"])
+        result = store.search(self.db, "agent", dict(view="store", query="reader"))
+        self.assertEqual([row["key"] for row in result["items"]], ["delivery/reader"])
+        self.assertNotIn(str(root), compact(result))
+        self.assertFalse(store.options(self.db, "console", dict(
+            intent="store_sync", source_id="delivery"))["items"])
+        select = dict(intent="install", item="delivery/reader", environment="local")
+        for actor in ("agent", "console"):
+            ref = store.options(self.db, actor, select)["items"][0]["ref"]
+            plan = store.preview(self.db, actor, dict(ref=ref))
+            self.assertEqual(plan["state"], "ready", plan)
+            self.assertEqual([s["id"] for s in plan["steps"]], ["indexer", "reader"])
+        self.assertFalse(self.db.all("deployment"))
+        receipt = store.apply(self.db, "console", dict(plan_ref=plan["plan_ref"], confirm=True))
+        for _ in range(8):
+            store.tick(self.db)
+            drain(self.db)
+            result = store.interact(self.db, "console", "get_operation", dict(operation_id=receipt["operation_id"]))
+            if result["status"] != "running":
+                break
+        self.assertEqual(result["status"], "succeeded", result)
+        self.assertEqual(result["completion"]["installed"], ["indexer", "reader"])
+        self.assertEqual({r["key"] for r in self.db.all("store_installation").values()},
+                         {"delivery/reader", "delivery/indexer"})
+        ref = store.options(self.db, "agent", select)["items"][0]["ref"]
+        self.assertEqual(store.preview(self.db, "agent", dict(ref=ref))["state"], "no_change")
 
     def test_nested_suite_assembles_and_reuses_shared_provider(self):
         from tests.test_resource_assembly import ADAPTER

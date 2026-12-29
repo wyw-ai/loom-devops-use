@@ -964,6 +964,16 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
 .store-env-hint:empty{display:none}
 .store-filters select{width:auto;font-size:12px;padding:5px 10px}
 .store-groups h2{margin-bottom:13px}
+.store-bootstrap{display:flex;align-items:center;flex-wrap:wrap;gap:16px;padding:18px 20px;margin-bottom:22px;background:linear-gradient(110deg,color-mix(in srgb,var(--accent) 6%,var(--paper)),var(--paper))}
+.store-bootstrap .grow{flex:1 1 300px;min-width:0;overflow-wrap:anywhere}
+.store-bootstrap h2{margin-bottom:5px}
+.store-bootstrap small,.store-bootstrap p{display:block;color:var(--muted);font-size:13px;line-height:1.6;margin:0}
+.store-bootstrap .actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.store-included{margin-top:7px;font-size:13px;line-height:1.6}
+.store-included summary{cursor:pointer;color:var(--purple);width:fit-content}
+.store-included dl{display:grid;grid-template-columns:auto 1fr;gap:5px 12px;margin:10px 0 6px}
+.store-included dt{font-weight:600}
+.store-included dd{margin:0;color:var(--second)}
 .store-groups .service-grid+h2{margin-top:28px}
 .store .service-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--gap)}
 .store-card{min-width:0;overflow-wrap:anywhere;background:var(--paper);padding:20px}

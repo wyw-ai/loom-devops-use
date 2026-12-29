@@ -22,7 +22,8 @@ def command(argv, timeout=120, stdin=None):
             argv,
             input=stdin,
             env={k: v for k, v in os.environ.items() if k.upper() not in (
-                "LOOM_DEVOPS_DATABASE_URL", "LOOM_DEVOPS_LOCAL_CONSOLE", "LOOM_DEVOPS_LOCAL_AGENT")},
+                "LOOM_DEVOPS_DATABASE_URL", "LOOM_DEVOPS_LOCAL_CONSOLE", "LOOM_DEVOPS_LOCAL_AGENT",
+                "LOOM_SEED_PG_ADMIN_URL", "LOOM_REDIS_URL", "DEEPSEEK_API_KEY")},
             stdin=None if stdin is not None else subprocess.DEVNULL,
             capture_output=True,
             timeout=timeout,

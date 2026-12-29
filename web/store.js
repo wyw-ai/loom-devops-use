@@ -195,6 +195,10 @@ const appCenter=(()=>{
           filtered?button('查看全部',clear,'text'):button(data.can_manage?'软件源管理':'查看软件源',settings,'text')));
       }
       const grouped=kind==='all'&&!query.trim();
+      if(grouped&&data.standard_oi?.environment===targetEnv){
+        const guide=standardGuide(data,matches);
+        if(guide)groups.append(guide);
+      }
       const lists=grouped?[['快速开始',matches.filter(e=>e.item.kind!=='app')],['应用',matches.filter(e=>e.item.kind==='app')]]:[['',matches]];
       for(const [title,list] of lists){
         if(!list.length)continue;
@@ -210,6 +214,49 @@ const appCenter=(()=>{
     target.onchange=()=>{scope=query=search.value='';replacePath();rebuild()};
     search.oninput=()=>{query=search.value;render()};
     rebuild();
+  }
+
+  function installContext(data,entry,env,device=''){
+    const {item,origin}=entry;
+    return {title:item.name,scope:[env,device,origin.name].filter(Boolean).join(' / '),
+      args:{intent:'install',item:item.key,environment:env,...(device?{node:device}:{})},
+      origin,version:item.version,partial:item.kind==='suite',back:()=>detail(data,entry,env,device)};
+  }
+  function standardGuide(data,entries){
+    const seed=data.standard_oi,components=seed.components||[];
+    if(!entries.some(e=>e.origin.official))return;
+    const find=key=>entries.find(e=>e.origin.official&&e.item.key===key);
+    const agent=find(seed.agent_item),suite=find(seed.suite_item);
+    const groups={running:'运行记录',linked:'已关联',review:'待核对',unknown:'暂无记录'};
+    const counts=new Map();
+    for(const c of components)counts.set(c.name,(counts.get(c.name)||0)+1);
+    const notes=[];
+    for(const [state,title] of Object.entries(groups)){
+      const names=components.filter(c=>c.state===state).map(c=>
+        counts.get(c.name)>1?c.name+' ('+c.item+')':c.name);
+      if(names.length)notes.push(title+' · '+names.join('、'));
+    }
+    const text=node('div','grow',node('h2','','标准 OI · '+seed.environment),
+      ...notes.map(n=>node('small','',n)),
+      node('p','','预览会核对已有服务。缺少依赖时，唯一获准的提供方会一并列入计划。需要选择或无法交付时会提示。'));
+    if(seed.included?.length){
+      text.append(node('details','store-included',
+        node('summary','','内置能力 · '+seed.included.map(c=>c.name).join('、')),
+        node('dl','',...seed.included.flatMap(c=>[node('dt','',c.name),node('dd','',c.description)])),
+        node('small','','以上是标准发行说明。实际可用范围以当前授权和调用结果为准。')));
+    }
+    const actions=node('div','actions');
+    const hasAgent=components.some(c=>c.item===seed.agent_item&&c.state!=='unknown');
+    function offer(entry,label,primary){
+      if(!entry)return;
+      const ctx=installContext(data,entry,seed.environment);
+      const busy=entry.installed.some(row=>pending(row.status));
+      actions.append(button(busy?entry.item.name+' 进度':label,
+        busy?ctx.back:()=>preview({...ctx,label:'安装'}),primary?'primary':'normal',busy?'clock':'arrow'));
+    }
+    offer(agent,hasAgent?'核对 RA 复用':'预览安装 RA',!hasAgent);
+    offer(suite,'预览全家桶',!agent||hasAgent);
+    return node('section','surface store-bootstrap',text,actions.childElementCount?actions:null);
   }
 
   function detail(data,entry,environment,selected=''){
@@ -238,7 +285,7 @@ const appCenter=(()=>{
       pairs({'运行平台':platforms(item),'包含成员':members.join('、'),'所需能力':(item.requires||[]).join('、')}),
       ...(item.requirements?[node('p','dist-notice',item.requirements)]:[]),
       details('来源与版本',pairs({'软件源':repositoryLink(origin.url,origin.commit)||origin.name,
-        '软件源提交':origin.commit||'随管理台发布','条目':item.key,'条目版本':item.version,
+        '软件源提交':origin.local_delivery?'本机交付快照':origin.commit||'随管理台发布','条目':item.key,'条目版本':item.version,
         '应用仓库':repositoryLink(source?.repository),'部署清单':source?.manifest,'镜像':source?.image})),receipts,footer);
     function selectNode(){
       envHint.textContent=data.environment_hints?.[envSelect.value]||'';
@@ -258,9 +305,7 @@ const appCenter=(()=>{
       }
       const env=envSelect.value,device=nodeSelect.value;
       const matching=(item.installed||[]).filter(x=>x.environment===env&&(!device||x.node===device));
-      const ctx={title:item.name,scope:[env,device,origin.name].filter(Boolean).join(' / '),
-        args:{intent:'install',item:item.key,environment:env,...(device?{node:device}:{})},
-        origin,version:item.version,partial:item.kind==='suite',back:()=>detail(data,entry,env,device)};
+      const ctx=installContext(data,entry,env,device);
       let busy=false;
       for(const row of matching){
         busy||=pending(row.status);
@@ -469,9 +514,9 @@ const appCenter=(()=>{
     return node('section','dist-unit store-origin',
       stepsBar(s.official?svg('shield'):svg('branch'),node('b','grow',s.name),
         s.private?badge('私有'):null,badge(status,s.enabled&&!s.error?'ok':'')),
-      node('div','dist-source',repositoryLink(s.url,s.commit)||s.url,
+      node('div','dist-source',s.local_delivery?'由标准安装提供，只读':repositoryLink(s.url,s.commit)||s.url,
         s.commit?node('code','',shortVersion(s.commit)):null),
-      node('small','',[s.count+' 项',s.revision?shortVersion(s.revision):'默认分支',s.bundled?'随管理台提供':time?'同步于 '+formatTime(time):''].filter(Boolean).join(' · ')),
+      node('small','',[s.count+' 项',s.local_delivery?'按交付版本固定':s.revision?shortVersion(s.revision):'默认分支',s.bundled?'随管理台提供':time?'同步于 '+formatTime(time):''].filter(Boolean).join(' · ')),
       s.error?problem(explain(s.error)):null);
   }
   function change(intent,s,changes,back=settings){
@@ -512,7 +557,7 @@ const appCenter=(()=>{
         node('p','',data.can_manage?'逐个添加 GitHub 仓库。同步只更新商店目录，已安装的内容保持不变。':'当前账号仅可查看已获授权的软件源。'));
       for(const s of data.sources){
         const row=sourceInfo(s),toggle=s.enabled?'store_disable':'store_enable';
-        if(data.can_manage)row.append(stepsBar(button('同步',()=>change('store_sync',s),'text','refresh'),
+        if(data.can_manage&&!s.local_delivery)row.append(stepsBar(button('同步',()=>change('store_sync',s),'text','refresh'),
           button('跟踪版本',()=>editor(s),'text'),button(sourceActions[toggle],()=>change(toggle,s),'text'),
           button('移除',()=>change('store_remove',s),'text danger')));
         panel.append(row);

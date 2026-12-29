@@ -30,22 +30,83 @@ def inspect(db, site, grant, args):
                       if ready else "没有可继续发布的应用。请汇总实际运行项，分别说明待处理项和缺少的输入。"))
 
 
-def _suite(catalog, environment, env, key, title, apps, *, selected=None):
+def _waiting(catalog, env, environment, choices, requested, inputs, spec, failure):
+    """Resolve only missing requirements against potential slots, never the live journal."""
+    from manager import resources
+    db, grant = catalog.db, catalog.grant
+    consumer = dict(project=inputs["project"], environment=environment, name=inputs["name"],
+                    deployment=deployment_ref(environment, inputs["name"]), bindings={})
+    members = dict(catalog.deps)
+    pending = set()
+    while failure.code == "missing_resource":
+        key = failure.details["dependency"]
+        need = spec["document"]["dependencies"][key]
+        caps = set(spec.get("templates", {}).get(key, {}).get("capabilities", need.get("capabilities", [])))
+        if not caps and not need.get("project"):
+            break
+        candidates = []
+        for app, options in choices.items():
+            if need.get("project", app) != app or app in pending:
+                continue
+            for item, action, *_ in options:
+                name = item["name"]
+                ref = deployment_ref(environment, name)
+                if action != "publish" or ref in members:
+                    continue
+                slot = env["slots"][name]
+                peer = dict(project=app, environment=environment, deployment=ref, name=name,
+                            capabilities=slot.get("capabilities", []), state="running", health="healthy")
+                if need["kind"] == "deployment":
+                    matches = caps.issubset(peer["capabilities"])
+                elif need.get("allocate"):
+                    matches = any(caps.issubset(p["capabilities"]) and
+                                  resources._authorized(grant, resources.resource_ref(db, environment, ref, k), peer)
+                                  for k, p in slot.get("provides", {}).items())
+                else:
+                    matches = any(r.get("deployment") == ref and grant.has("resources", k)
+                                  and caps.issubset(r.get("capabilities", []))
+                                  for k, r in env.get("resources", {}).items())
+                if matches:
+                    candidates.append(peer)
+        # An explicit suite member takes precedence over an unrequested package.
+        candidates = [p for p in candidates if p["project"] in requested] or candidates
+        if not candidates:
+            break
+        require(len(candidates) == 1, "ambiguous_provider", dependency=key, missing=sorted(caps))
+        peer = candidates[0]
+        pending.add(peer["project"])
+        members[peer["deployment"]] = peer
+        try:
+            # Slot metadata is a projection for ordering only. Each actual publish
+            # repeats full resolution after the provider has passed its probes.
+            selected, _ = resources.resolve(db, env, members, grant, consumer, spec, inputs.get("bindings", {}))
+            require(all(grant.has("modes", item["mode"]) for item in selected.values()), "binding_denied")
+            return pending
+        except Refusal as exc:
+            failure = exc
+    raise failure
+
+
+def _suite(catalog, environment, env, key, title, apps, *, selected=None, available=None):
     db, grant, site = catalog.db, catalog.grant, catalog.site
     choices, running = defaultdict(list), defaultdict(list)
     for d in catalog.deps.values():
         if d["environment"] == environment and d["project"] in apps:
             running[d["project"]].append(d)
+    others = []
     for option in catalog.proposals(dict(intent="launch", environment=environment)):
         item = option[0]
-        if selected and selected.get(item["application"]) != item["ref"]:
+        app = item["application"]
+        if item.get("readonly"):
             continue
-        if item["application"] in apps and not item.get("readonly"):
-            choices[item["application"]].append(option)
-    rows, edges, specs = {}, {}, {}
-    providers = defaultdict(set)
-    by_ref = {}
-    for app in apps:
+        if app in apps:
+            if not selected or selected.get(app) == item["ref"]:
+                choices[app].append(option)
+        elif available:
+            others.append(option)
+    rows, edges = {}, {}
+    queue = list(apps)
+    for app in queue:
         row = rows[app] = dict(application=app)
         edges[app] = set()
         if running[app]:
@@ -60,14 +121,6 @@ def _suite(catalog, environment, env, key, title, apps, *, selected=None):
         if action != "publish":
             row.update(state="review", code="individual_preview_required")
             continue
-        slot = env["slots"][item["name"]]
-        ref = deployment_ref(environment, item["name"])
-        by_ref[ref] = app
-        for cap in slot.get("capabilities", []):
-            providers[("deployment", cap)].add(app)
-        for offer in slot.get("provides", {}).values():
-            for cap in offer["capabilities"]:
-                providers[("resource", cap)].add(app)
         try:
             project = create or catalog.apps[app]
             release = resolve(site, project, inputs["revision"])
@@ -77,7 +130,6 @@ def _suite(catalog, environment, env, key, title, apps, *, selected=None):
                            missing=spec["missing"][:12],
                            missing_count=len(spec["missing"]))
                 continue
-            specs[app] = spec["document"].get("dependencies", {})
             # Proposal uses the real grants, available capacity, pins, binding
             # choices and runtime checks. Do not persist a preview on inspect.
             grant.check("preflight", inputs)
@@ -85,36 +137,27 @@ def _suite(catalog, environment, env, key, title, apps, *, selected=None):
             if create:
                 project = proposal(db, site, grant, "save_project", create,
                                    inspection_cache=cache)["bound"]["record"]
-            plan = proposal(db, site, grant, "publish", inputs, project_record=project,
-                            inspection_cache=cache)
+            try:
+                plan = proposal(db, site, grant, "publish", inputs, project_record=project,
+                                inspection_cache=cache)
+            except Refusal as exc:
+                if exc.code != "missing_resource":
+                    raise
+                if others:
+                    # A satisfactory ordinary preview needs no dependency search.
+                    for extra in available(others):
+                        choices[extra[0]["application"]].append(extra)
+                    others.clear()
+                edges[app] = _waiting(catalog, env, environment, choices, apps, inputs, spec, exc)
+                row.update(state="waiting", requires=sorted(edges[app]))
+                queue.extend(k for k in row["requires"] if k not in queue)
+                continue
             row.update(state="ready", ref=item["ref"], assembly=[
                 {k: v for k, v in r.items() if k in ("dependency", "action", "share", "provider_name")}
                 for r in plan["effect"]["assembly"]])
         except Refusal as exc:
             row.update(state="blocked", code=exc.code, **{k: v for k, v in exc.details.items()
                        if k in ("dependency", "missing", "share")})
-    for name, resource in env.get("resources", {}).items():
-        owner = by_ref.get(resource.get("deployment"))
-        if owner and grant.has("resources", name):
-            for cap in resource.get("capabilities", []):
-                providers[("resource", cap)].add(owner)
-    for app, deps in specs.items():
-        row = rows[app]
-        if row.get("code") != "missing_resource":
-            continue
-        for need in deps.values():
-            if need.get("project"):
-                candidates = {need["project"]} & set(apps)
-            elif need.get("capabilities"):
-                candidates = set.intersection(*(providers[need["kind"], cap] for cap in need["capabilities"]))
-            else:
-                continue
-            if len(candidates) == 1:
-                provider = next(iter(candidates))
-                if rows[provider]["state"] != "running":
-                    edges[app].add(provider)
-        if edges[app]:
-            row.update(state="waiting", requires=sorted(edges[app]))
     # Same-level items retain the order chosen by the operator.
     ordered = []
     while edges:

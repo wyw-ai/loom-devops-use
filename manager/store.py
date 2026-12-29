@@ -43,20 +43,77 @@ def _rows(db, actor):
     grant = Grant(site, actor)
     grant.check("discover", {})
     # Include tombstones in an administrator's identity check, never in the displayed catalog.
-    sources = {sid: src for sid, src in repos.sources(db).items()
+    sources = {sid: src for sid, src in repos.sources(db, site).items()
                if repos.visible(src, grant) or src.get("removed") and repos.administrative(grant)}
     return grant, sources, sorted(e for e, env in site["environments"].items()
                                   if grant.has("environments", e) and not env.get("offline")
                                   and not env.get("taken_over"))
 
 
-def _recommend(db, grant, environments):
+def _standard_oi(db, site, grant, environment, entries, deployments, links):
+    """Show registration evidence only. Preview owns readiness and service selection."""
+    from manager.store_reuse import matches
+    overview = dict(environment=environment, components=[], included=[
+        dict(id="workspace", name="工作区", description="在本机专用目录使用文件、Shell 和技能。"),
+        dict(id="code-mode", name="Code Mode", description="用程序组合调用已授权的操作。"),
+        dict(id="executor", name="DevOps 执行器", description="执行管理器分配的构建和部署任务。"),
+        dict(id="loom-devops", name="DevOps OIApp", description="供 Agent 查询、预览、提交和跟踪任务。"),
+    ])
+    for role, item, kind in (("agent_item", "loom/ra", "app"), ("suite_item", "loom/loom-full", "suite")):
+        if entries.get(item, {}).get("kind") == kind:
+            overview[role] = item
+    bindings = site["environments"][environment].get("store_bindings", {})
+    linked = {row["official"] for row in links if row["environment"] == environment}
+    projects = db.all("project")
+    records = {}
+    for dep in deployments:
+        if dep["environment"] != environment:
+            continue
+        project = projects.get(dep["project"], {})
+        key = project.get("source")
+        src = site.get("sources", {}).get(key)
+        if (src and not project.get("removed") and src.get("project") == dep["project"]
+                and grant.has("sources", key)):
+            running = (dep["state"] == "running" and dep.get("health") in (None, "healthy")
+                       and not dep.get("handed_off") and not dep.get("taken_over"))
+            records[key] = records.get(key, True) and running
+
+    # Bound sources take priority. Avoid inferring a third-party source just
+    # because it happens to describe the same image as an installed service.
+    apps = {key: e for key, e in entries.items() if e["kind"] == "app"}
+    official = [e for e in apps.values() if e["official"]]
+    observed = {}
+    for key, running in records.items():
+        src = site["sources"][key]
+        manifest = projects[src["project"]].get("manifest")
+        pinned = src.get("store_key")
+        candidates = [apps[pinned]] if pinned in apps else official
+        for entry in candidates:
+            item = entry["key"]
+            if item not in bindings and matches(src, entry, manifest):
+                observed[item] = observed.get(item, True) and running
+    for item, entry in apps.items():
+        binding = bindings.get(item)
+        running = records.get(binding) if binding else observed.get(item)
+        if running is not None:
+            state = "running" if running else "review"
+        elif not binding and entry["official"] and entry["id"] in linked:
+            state = "linked"
+        elif item in ("loom/devops", overview.get("agent_item")) or binding and grant.has("sources", binding):
+            state = "unknown"
+        else:
+            continue
+        overview["components"].append(dict(item=item, name=entry["name"], state=state))
+    return overview
+
+
+def _recommend(db, grant, environments, *, entries=None, target=None):
     """Rank visible runtime evidence, never infer a host from an environment's spelling."""
     from manager.catalog import link_choices
     site = db.site()
     links = link_choices(site, grant)
-    running = [d for d in db.all("deployment").values()
-               if d["state"] == "running" and grant.sees(d)
+    visible = [d for d in db.all("deployment").values() if d["state"] != "removed" and grant.sees(d)]
+    running = [d for d in visible if d["state"] == "running"
                and d.get("deployment") != site.get("self_deployment_ref")]
     scores, hints = {}, {}
     pools = (db.get("catalog", "github", False) or {}).get("environments", {})
@@ -78,7 +135,13 @@ def _recommend(db, grant, environments):
         scores[name] = (bool(count or observed), count + observed, bool(pool or env.get("store_runtime")),
                         nodes, destinations)
     recommended = max(scores, key=scores.get) if scores else None
-    return dict(recommended_environment=recommended, environment_hints=hints)
+    result = dict(recommended_environment=recommended, environment_hints=hints)
+    seed = site.get("standard_oi")
+    if (entries and any(e["official"] for e in entries.values())
+            and isinstance(seed, dict) and seed.get("version") == 1
+            and seed.get("environment") in environments and (not target or seed["environment"] == target)):
+        result["standard_oi"] = _standard_oi(db, site, grant, seed["environment"], entries, visible, links)
+    return result
 
 
 def search(db, actor, args):
@@ -94,23 +157,30 @@ def search(db, actor, args):
         for r in db.all("store_installation").values():
             if r["environment"] in envs and (not env or r["environment"] == env):
                 installed.setdefault(r["key"], []).append(r)
-        items = []
+        items, entries = [], {}
         q = args.get("query", "")
         require(isinstance(q, str), "invalid_query")
         for src in sorted(sources.values(), key=lambda s: (not s["official"], s["id"])):
-            if not src["enabled"]:
+            if not src["enabled"] or src.get("removed"):
                 continue
             for item in _items(src).values():
+                entries[item["key"]] = item
                 if _matches(item, q):
                     items.append(dict(item, installed=installed.get(item["key"], [])))
         items.sort(key=_install_order)
         result = _page(items, actor, args)
         result.update(sources=[repos.headers(s) for s in sources.values() if not s.get("removed")], environments=envs,
-                      can_manage=repos.administrative(grant), count=len(items), **_recommend(db, grant, envs))
+                      can_manage=repos.administrative(grant), count=len(items),
+                      **_recommend(db, grant, envs, entries=entries, target=env))
     result["nodes"] = store_install.targets(db, actor, env)
     result["hint"] = ("优先使用用户指定的环境，否则参考 recommended_environment 和 environment_hints。"
                       "整套安装优先选 suite，节点工具选 toolkit。用 options(intent=install,item=条目 key,environment=目标环境)，"
-                      "工具包可指定 node。同一环境的安装须逐项执行，等上一个操作结束再提交下一个。")
+                      "工具包可指定 node。preview 会列出缺失依赖的唯一已授权提供方，多个候选或无法交付时请核对缺项。"
+                      "同一环境的安装须逐项执行，等上一个操作结束再提交下一个。")
+    if "standard_oi" in result:
+        result["hint"] += ("标准 OI 在 standard_oi.environment，可直接选择目标应用，RA 和全家桶另有 agent_item、suite_item 快捷入口。"
+                           "included 是发行说明，components 是登记记录，均不代表实时可用。用 preview(ref) 核对复用，no_change 无需提交。"
+                           "确认后 apply 原计划，用 get_operation 跟进至终态。")
     return result
 
 
@@ -145,7 +215,8 @@ def options(db, actor, args):
         if intent in repos.SOURCE_ACTIONS:
             require(repos.administrative(grant), "denied")
             for sid in ([""] if intent == "store_add" else rows):
-                if sid and (rows[sid].get("removed") or args.get("source_id", sid) != sid):
+                if sid and (rows[sid].get("removed") or rows[sid].get("local_delivery")
+                            or args.get("source_id", sid) != sid):
                     continue
                 choices.append(dict(intent=intent, source_id=sid, title=rows[sid]["name"] if sid else "添加软件源",
                                     parameter="changes", required=["url"] if not sid else [],
@@ -253,6 +324,16 @@ def preview(db, actor, args):
 def _receipt(row):
     result = {key:row[key] for key in ("operation_id","plan_ref","status","intent","item","version","environment",
                                        "node","code","commit","mode","partial","created_at","updated_at") if key in row}
+    if row.get("intent") == "install" and row["status"] == "succeeded" and not row.get("partial"):
+        # advance() verifies a complete plan before committing the success receipt.
+        # Keep the evidence before verbose steps for clients with a limited preview.
+        steps = row.get("steps", [])
+        result["completion"] = dict(
+            reused=[s["id"] for s in steps if s["state"] == "reuse"],
+            installed=[s["id"] for s in steps if s["state"] == "succeeded"],
+            checked_at=row.get("updated_at"),
+            scope="安装结束时已核验计划内成员。需要实时状态时用 healthcheck 检查目标部署。"
+                  "安装回执不代表已对外开放。管理网关为空时仍可有本机入口。")
     if row.get("source"):
         result["source"] = repos.headers(row["source"])
     result["steps"] = _steps(row.get("steps", []))

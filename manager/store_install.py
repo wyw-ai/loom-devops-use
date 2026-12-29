@@ -46,6 +46,7 @@ HINTS = {
     "denied": "当前身份缺少此操作的授权，请核对应用和目标环境的管理范围。",
     "select_source_or_slot": "存在多个来源或部署位置，请先明确目标。",
     "deployment_review_required": "已有部署无法直接复用，请先检查其归属和健康状态。",
+    "ambiguous_provider": "有多个可提供此依赖的应用，请明确选择提供方或在环境中绑定后再安装。",
     "dependency_blocked": "请先处理所依赖组件的阻塞项，再重新预览。",
 }
 
@@ -278,7 +279,40 @@ def _pin_change(catalog, environment, step, choice, mode):
         step.update(state="install", assembly=_public_assembly(plan["effect"]["assembly"]))
 
 
-def _apps(db, site, grant, environment, entries, mode, selections):
+def _providers(catalog, environment, entries, items, options):
+    """Index pinned launch choices in this catalog. Never auto-import another repository."""
+    requested = {entry["id"] for entry in entries}
+    active = {d["project"] for d in catalog.deps.values() if d["environment"] == environment}
+    sources = {}
+    for entry in items.values():
+        if entry["kind"] != "app" or entry["id"] in requested:
+            continue
+        try:
+            source = _source(catalog, environment, entry, {}, None)
+        except Refusal:
+            continue
+        if source:
+            sources.setdefault(source, []).append(entry)
+    candidates = {}
+    for choice in options:
+        row = choice[0]
+        app, source = row["application"], row.get("source")
+        if app in active or source not in sources or len(sources[source]) != 1:
+            continue
+        entry = sources[source][0]
+        step = dict(id=entry["id"], name=entry["name"], kind="app", state="blocked",
+                    application=app, source=source)
+        try:
+            _pin_change(catalog, environment, step, choice, "install")
+        except Refusal:
+            continue
+        candidates.setdefault(app, []).append((choice, step))
+    for app, matches in candidates.items():
+        if len(matches) == 1:
+            yield matches[0]
+
+
+def _apps(db, site, grant, environment, entries, mode, selections, items):
     if not entries:
         return []
     env = site["environments"][environment]
@@ -354,8 +388,20 @@ def _apps(db, site, grant, environment, entries, mode, selections):
     # Reuse ordinary suite planning: resources, contract roles, migrations and
     # release compatibility must not acquire a parallel set of store rules.
     if apps:
+        providers = {}
+
+        def available(options):
+            for choice, step in _providers(catalog, environment, entries, items, options):
+                providers[step["application"]] = step
+                yield choice
+
         ordered = assembly._suite(catalog, environment, env, "store", "store", list(apps),
-                                  selected={k: v["_choice"] for k, v in apps.items()})["items"]
+                                  selected={k: v["_choice"] for k, v in apps.items()},
+                                  available=available if mode == "install" else None)["items"]
+        for result in ordered:
+            app = result["application"]
+            if app not in apps:
+                apps[app] = providers[app]
         output = [row for row in output if row is not apps.get(row.get("application"))]
         prepared = []
         for result in ordered:
@@ -394,7 +440,7 @@ def preview(db, actor, item, items, environment, node=None, *, allow_partial=Fal
         selections = {}
     require(isinstance(selections, dict) and selections.keys() <= {e["id"] for e in apps}
             and all(isinstance(v, str) and 0 < len(v) <= 127 for v in selections.values()), "invalid_input")
-    steps.extend(_apps(db, site, grant, environment, apps, mode, selections))
+    steps.extend(_apps(db, site, grant, environment, apps, mode, selections, items))
     require(steps, "invalid_store_item")
     blocked = [s for s in steps if s["state"] == "blocked"]
     pending = [s for s in steps if s["state"] in ("install", "waiting")]

@@ -13,6 +13,13 @@ const primary={id:catalog.id,url:'https://github.com/wyw-ai/loom-app-center',nam
   official:true,enabled:true,bundled:true,count:catalog.items.length};
 const second={id:'other',url:'https://github.com/example/second',name:'社区软件源',enabled:true,count:1};
 const state={sources:[primary,second],can_manage:true,environments:['spare',environment],nodes:[linux,windows],
+  standard_oi:{environment,agent_item:'loom/ra',suite_item:'loom/loom-full',
+    included:[{name:'工作区',description:'在本机专用目录使用文件、Shell 和技能。'},
+      {name:'Code Mode',description:'用程序组合调用已授权的操作。'},
+      {name:'DevOps 执行器',description:'执行管理器分配的构建和部署任务。'},
+      {name:'DevOps OIApp',description:'供 Agent 查询、预览、提交和跟踪任务。'}],
+    components:[{name:'OI Server',item:'loom/ois',state:'running'},{name:'Remote Agent',item:'loom/ra',state:'unknown'},
+      {name:'Chat',item:'loom/chat',state:'review'},{name:'Memory',item:'loom/memory',state:'linked'}]},
   recommended_environment:environment,environment_hints:{'spare':'只有管理服务', [environment]:'已有可复用的服务'}};
 const rows=catalog.items.map(item=>({...item,key:'loom/'+item.id,source_id:'loom',installed:[]}));
 const duplicate={...rows.find(x=>x.id==='ra'),key:'other/ra',source_id:'other',name:'<test> 同名软件',source:{repository:second.url}};
@@ -134,17 +141,47 @@ async function mock(route){
     const target=page.getByLabel('选择运行环境');
     assert.equal(await target.inputValue(),environment);
     await el('.store-filters').getByText(/已有可复用的服务/).waitFor();
+    await el('.store-bootstrap').getByText('运行记录 · OI Server').waitFor();
+    await el('.store-bootstrap').getByText('待核对 · Chat').waitFor();
+    await el('.store-bootstrap').getByText('已关联 · Memory').waitFor();
+    await el('.store-bootstrap').getByText(/唯一获准的提供方/).waitFor();
+    const summary=el('.store-included summary');
+    assert.match(await summary.innerText(),/工作区、Code Mode、DevOps 执行器、DevOps OIApp/);
+    await summary.click();
+    await el('.store-included').getByText(/文件、Shell 和技能/).waitFor();
+    await el('.store-included').getByText(/以当前授权和调用结果为准/).waitFor();
+    await page.setViewportSize({width:375,height:720});
+    await fits();await snapshot('included');
+    await page.setViewportSize({width:1440,height:960});
+    await summary.click();
+    assert.equal(options.length,0);
+    assert.equal(previews.length,0);
+    await btn('预览安装 RA').click();
+    await btn('确认安装',dialog).waitFor();
+    assert.deepEqual(options.at(-1),{intent:'install',item:'loom/ra',environment});
+    assert.equal(previews.at(-1).changes,undefined);
+    await close();
+    state.standard_oi.components[1].state='running';
     await target.selectOption('spare');
     await page.reload();
     await el('.store-filters').getByText(/只有管理服务/).waitFor();
     assert.equal(await target.inputValue(),'spare');
+    assert.equal(await el('.store-bootstrap').count(),0);
     await target.selectOption(environment);
+    await btn('核对 RA 复用').waitFor();
+    await btn('预览全家桶').click();
+    await dialog.getByText(/资源/).first().waitFor();
+    assert.deepEqual(options.at(-1),{intent:'install',item:'loom/loom-full',environment});
+    assert.equal(previews.at(-1).changes,undefined);
+    assert.equal(updates.length,0);
+    await close();
     assert.equal(await item('loom/ra').getByText('待接入').count(),0);
     await btn('查看详情',item('loom/ra')).waitFor();
     assert.equal(await el('[data-service]').count(),18);
     assert.equal(await item('other/ra').getAttribute('data-service'),null);
     await fits();await snapshot('store');
     await btn('社区软件源').click();
+    assert.equal(await el('.store-bootstrap').count(),0);
     assert.equal(await el('[data-item]').count(),1);
     assert.match(await item('other/ra').innerText(),/<test> 同名软件/);
     await btn('全部软件源').click();
@@ -235,8 +272,29 @@ async function mock(route){
     assert.deepEqual(previews.at(-1).changes,{allow_partial:true});
     await click('确认部分安装');await dialog.getByText('receipt-3').waitFor();
     await dialog.getByText('部分安装',{exact:true}).waitFor();await close();
+    // A standard installation may also mount an operator-supplied delivery.
+    const delivery={id:'delivery',name:'本机交付包',url:'',commit:'',revision:'',synced_at:0,
+      local_delivery:true,private:true,official:false,enabled:true,count:1};
+    state.sources.push(delivery);
+    rows.push({id:'sample',key:'delivery/sample',source_id:delivery.id,kind:'app',name:'Sample',version:'r001',
+      category:'本机交付',description:'本机软件',platforms:['linux'],source:{manifest:'deployment.yaml'},installed:[]});
+    await page.reload();
+    await el('.store-tabs [data-kind=app]').click();
+    await item('delivery/sample').locator('.store-title').click();
+    await dialog.getByText('来源与版本',{exact:true}).click();
+    await dialog.getByText('本机交付快照',{exact:true}).waitFor();
+    await dialog.getByText('deployment.yaml',{exact:true}).waitFor();
+    await close();
+    await el('.store-tabs [data-kind=suite]').click();
     await btn('软件源管理').click();
     await btn('添加软件源',dialog).waitFor();
+    const local=dialog.locator('.store-origin').filter({hasText:delivery.name});
+    for(const label of ['私有','已启用','由标准安装提供，只读','1 项 · 按交付版本固定'])
+      await local.getByText(label,{exact:true}).waitFor();
+    assert.equal(await local.locator('button,a').count(),0);
+    assert.doesNotMatch(await local.innerText(),/默认分支|同步于|GitHub/);
+    const upstream=dialog.locator('.store-origin').filter({hasText:second.name});
+    for(const label of ['同步','跟踪版本','停用','移除'])await btn(label,upstream).waitFor();
     await fits();await snapshot('settings');await click('添加软件源');
     await page.getByLabel('GitHub 仓库地址').fill('https://example.org/other/repo');
     await click('预览添加');await dialog.getByText(/请填写 GitHub/).waitFor();
@@ -266,6 +324,8 @@ async function mock(route){
     assert.equal(await btn('添加软件源',dialog).count(),0);
     assert.equal(await btn('移除',dialog).count(),0);
     await close();
+    state.sources=state.sources.filter(s=>s.id!==delivery.id);
+    rows.pop();
     state.environments=[];
     await page.reload();
     await item('loom/loom-minimal').locator('.store-title').click();
