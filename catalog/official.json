@@ -42,25 +42,6 @@
       }
     },
     {
-      "id": "one",
-      "kind": "app",
-      "name": "Loom One",
-      "description": "运行 One 的个人空间、持续思考与协作。",
-      "version": "1.0.0",
-      "category": "个人空间与协作",
-      "requirements": "准备 One 发行包，连接 RA、OI、Chat、记忆和场景服务。",
-      "platforms": [
-        "linux"
-      ],
-      "icon": "spark",
-      "group": "loom",
-      "source": {
-        "official": "one",
-        "repository": "https://github.com/wyw-ai/loom-one",
-        "manifest": "deploy/deployment.yaml"
-      }
-    },
-    {
       "id": "devops",
       "kind": "app",
       "name": "Loom DevOps",
@@ -119,63 +100,6 @@
       "launch": "同时启动仅监听回环地址的 Chat 服务和同机 OI 适配器。会话持久保存，按绑定身份访问。"
     },
     {
-      "id": "memory",
-      "kind": "app",
-      "name": "Memory Use",
-      "description": "为 Agent 保存和检索经历、实体与关系。",
-      "version": "1.0.0",
-      "category": "个人空间与协作",
-      "requirements": "准备已核准的 OIC 应用包和记忆存储。",
-      "platforms": [
-        "linux"
-      ],
-      "icon": "database",
-      "group": "loom",
-      "source": {
-        "official": "memory",
-        "repository": "https://github.com/wyw-ai/memory-use",
-        "manifest": "deploy/deployment.yaml"
-      }
-    },
-    {
-      "id": "scene",
-      "kind": "app",
-      "name": "3D Scene",
-      "description": "托管三维场景，支持多人访问和回看。",
-      "version": "1.0.0",
-      "category": "个人空间与协作",
-      "requirements": "准备场景服务端、存储目录和访问配置。",
-      "platforms": [
-        "linux"
-      ],
-      "icon": "cube",
-      "group": "loom",
-      "source": {
-        "official": "scene",
-        "repository": "https://github.com/wyw-ai/3d-scene-use",
-        "manifest": "deploy/scene/deployment.yaml"
-      }
-    },
-    {
-      "id": "magpie",
-      "kind": "app",
-      "name": "Magpie",
-      "description": "统一连接模型供应商，管理模型和调用路由。",
-      "version": "1.0.0",
-      "category": "扩展服务",
-      "requirements": "准备固定版本的网关镜像和模型供应商配置。",
-      "platforms": [
-        "linux"
-      ],
-      "icon": "branch",
-      "group": "loom",
-      "source": {
-        "official": "magpie",
-        "repository": "https://github.com/wyw-ai/loom-magpie-use",
-        "manifest": "deploy/magpie/deployment.yaml"
-      }
-    },
-    {
       "id": "registry",
       "kind": "app",
       "name": "OI Registry",
@@ -194,25 +118,6 @@
         "manifest": "deploy/registry/deployment.yaml"
       },
       "launch": "由现有 OIC 托管应用包索引，查询与发布分别授权。"
-    },
-    {
-      "id": "diagram",
-      "kind": "app",
-      "name": "Diagram Use",
-      "description": "把图表描述渲染成可分享的文件。",
-      "version": "1.0.0",
-      "category": "扩展服务",
-      "requirements": "准备渲染镜像和应用运行环境。",
-      "platforms": [
-        "linux"
-      ],
-      "icon": "grid",
-      "group": "loom",
-      "source": {
-        "official": "diagram",
-        "repository": "https://github.com/wyw-ai/loom-diagram-use",
-        "manifest": "deploy/deployment.yaml"
-      }
     },
     {
       "id": "postgres",
@@ -419,10 +324,10 @@
       "id": "loom-full",
       "kind": "suite",
       "name": "Loom 全家桶",
-      "description": "在同一环境中装配 Loom 平台、数据服务、协作及扩展应用。",
-      "version": "1.0.0",
+      "description": "在同一环境中装配 RA、OI、Chat、DevOps 和共享数据服务。",
+      "version": "2.0.0",
       "category": "Loom 平台",
-      "requirements": "检查 13 个成员的可用来源、共享依赖、持久化位置、模型连接与设备授权。已运行的管理器优先复用。",
+      "requirements": "检查应用来源、共享依赖、持久化位置、模型连接与设备授权。优先复用已运行的健康服务。",
       "platforms": [
         "linux"
       ],
@@ -435,11 +340,6 @@
         "registry",
         "ra",
         "chat",
-        "memory",
-        "scene",
-        "magpie",
-        "diagram",
-        "one",
         "devops"
       ]
     }

@@ -11,7 +11,9 @@ const appCenter=(()=>{
   const pending=status=>['queued','pending','running'].includes(status);
   const details=(title,...parts)=>node('details','dist-proof',node('summary','',title),...parts);
   const problem=text=>node('p','guidance danger',text);
+  const githubScope='请核对仓库地址，再到「设置 → GitHub App 绑定」检查读取权限。私有软件源和其中的私有应用仓库都需要在授权范围内。';
   const explain=code=>({
+    github_app_required:githubScope,github_app_scope:githubScope,
     stale_option:'候选已变化，请重新选择。',stale_plan:'预览已过期，请重新核对。',not_accepted:'尚未找到操作回执，请稍后重查。',
     catalog_already_subscribed:'这个软件源已添加，请直接同步。',unknown_catalog:'软件源已变更，请刷新重新核对。',
     catalog_disabled:'软件源已停用，请刷新应用商店。',store_result_unconfirmed:'安装结果尚未核实，请查询原操作。',
@@ -67,12 +69,16 @@ const appCenter=(()=>{
       if(cursor&&seen.has(cursor))throw Error('软件源已变化，请刷新列表。');
       seen.add(cursor);
     }while(cursor);
-    return {...data,items};
+    // Different publishers may use the same source name or item name.
+    // Keep the original keys for every request, including after filtering.
+    const sources=data.sources.map(s=>({...s,label:data.sources.some(t=>t.id!==s.id&&t.name===s.name)?
+      s.name+' ('+s.id+')':s.name}));
+    return {...data,sources,items};
   }
   function card(entry,open,featured=false){
     const {item,origin,state,installed}=entry;
     const title=button(node('span','grow',node('b','',item.name),
-      node('small','',origin.name+' · '+(item.category||kinds[item.kind]))),open,'store-title');
+      node('small','',origin.label+' · '+(entry.duplicate?item.key:item.category||kinds[item.kind]))),open,'store-title');
     title.prepend(icon(item));title.append(svg('right'));
     const root=node('article','service-card store-card',title,node('p','',state?.launchNote||item.description));
     root.dataset.item=item.key;
@@ -133,12 +139,13 @@ const appCenter=(()=>{
     count.setAttribute('role','status');
     const groups=node('div','store-groups');
     const enabled=data.sources.filter(s=>s.enabled);
-    for(const s of [{id:'',name:'全部软件源'},...enabled]){
-      const pick=button(s.name,()=>{source=s.id;render()},'store-source');
+    for(const s of [{id:'',label:'全部软件源'},...enabled]){
+      const pick=button(s.label,()=>{source=s.id;render()},'store-source');
       if(s.id)pick.prepend(svg(s.official?'shield':'repository',s.official?'ico':'directory-art'));
       pick.dataset.source=s.id;
+      if(s.private&&!s.local_delivery)pick.append(badge('私有'));
       if(s.error)pick.append(badge('同步失败','warn'));
-      pick.title=s.url||s.name;
+      pick.title=s.url||s.label;
       sources.append(pick);
     }
     const appScope=select('筛选应用',[['','全部应用'],['connected','已接入'],['ready','可拉起']]);
@@ -153,6 +160,7 @@ const appCenter=(()=>{
     function rebuild(){
       targetEnv=templateEnv=target.value;
       entries=[];
+      const names=new Map();
       for(const item of data.items){
         const origin=origins.get(item.source_id);
         if(!origin?.enabled)continue;
@@ -165,7 +173,11 @@ const appCenter=(()=>{
         const terms=[item.key,item.name,item.category,item.description,origin.name,platforms(item),...(item.requires||[]),
           ...(item.members||[]),state?.launchNote,...(state?.sources||[]).map(s=>s.project),
           ...(state?.installed||[]).map(nameOf),...(state?.links||[]).map(l=>l.name)];
-        entries.push({item,origin,state,installed,terms:terms.join(' ').toLowerCase()});
+        const entry={item,origin,state,installed,terms:terms.join(' ').toLowerCase()};
+        const other=names.get(item.name);
+        if(other)entry.duplicate=other.duplicate=true;
+        names.set(item.name,entry);
+        entries.push(entry);
       }
       render();
       const links=entries.flatMap(e=>e.state?.links||[]);
@@ -218,7 +230,7 @@ const appCenter=(()=>{
 
   function installContext(data,entry,env,device=''){
     const {item,origin}=entry;
-    return {title:item.name,scope:[env,device,origin.name].filter(Boolean).join(' / '),
+    return {title:item.name,scope:[env,device,origin.label,entry.duplicate&&item.key].filter(Boolean).join(' / '),
       args:{intent:'install',item:item.key,environment:env,...(device?{node:device}:{})},
       origin,version:item.version,partial:item.kind==='suite',back:()=>detail(data,entry,env,device)};
   }
@@ -261,7 +273,7 @@ const appCenter=(()=>{
 
   function detail(data,entry,environment,selected=''){
     const {item,origin}=entry;
-    const panel=modal(item.name,origin.name+' · '+kinds[item.kind]);
+    const panel=modal(item.name,[origin.label,kinds[item.kind],entry.duplicate&&item.key].filter(Boolean).join(' · '));
     const source=item.source;
     const byId=new Map(data.items.filter(i=>i.source_id===item.source_id).map(i=>[i.id,i]));
     const visited=new Set(),tools=[];
@@ -325,6 +337,7 @@ const appCenter=(()=>{
 
   function stepHint(row){
     // API hints can include instructions for the agent's next tool call.
+    if(['github_app_required','github_app_scope'].includes(row.code))return explain(row.code);
     const hint=row.hint;
     if(hint&&hint!==row.code&&!/\b(?:changes|operation_id|plan_ref|allow_partial|inspect\(|preview\(|options\()/.test(hint))
       return hint;
@@ -404,7 +417,7 @@ const appCenter=(()=>{
         badge(ready?'可执行':noChange?'无需变更':unresolved?'请选择目标':'暂不能执行',ready||noChange?'ok':'warn'));
       panel.replaceChildren(summary);
       if(p.source)panel.append(steps.length?details('软件源与版本',sourceInfo(p.source)):sourceInfo(p.source));
-      if(ctx.source)panel.append(node('p','dist-notice',ctx.args.intent==='store_remove'?'移除后无法继续从这个软件源获取新版本。已安装内容保持不变。':
+      if(ctx.source&&ready)panel.append(node('p','dist-notice',ctx.args.intent==='store_remove'?'移除后无法继续从这个软件源获取新版本。已安装内容保持不变。':
         '仅更新软件源目录，不会安装或升级任何应用。'));
       const hint=!steps.length&&stepHint(p);
       const shared=blocked.length>1&&blocked.every(s=>stepHint(s)===stepHint(blocked[0]))?stepHint(blocked[0]):null;
@@ -512,7 +525,7 @@ const appCenter=(()=>{
     const time=typeof s.synced_at==='number'&&s.synced_at<1e12?s.synced_at*1000:s.synced_at;
     const status=s.removed?'将移除':!s.enabled?'已停用':s.error?'同步失败':'已启用';
     return node('section','dist-unit store-origin',
-      stepsBar(s.official?svg('shield'):svg('branch'),node('b','grow',s.name),
+      stepsBar(s.official?svg('shield'):svg('branch'),node('b','grow',s.label||s.name),
         s.private?badge('私有'):null,badge(status,s.enabled&&!s.error?'ok':'')),
       node('div','dist-source',s.local_delivery?'由标准安装提供，只读':repositoryLink(s.url,s.commit)||s.url,
         s.commit?node('code','',shortVersion(s.commit)):null),
@@ -521,7 +534,7 @@ const appCenter=(()=>{
   }
   function change(intent,s,changes,back=settings){
     const name=sourceActions[intent];
-    return preview({title:s?.name||'软件源',scope:s?.url||changes.url,source:true,label:name,
+    return preview({title:s?.label||'软件源',scope:s?.url||changes.url,source:true,label:name,
       args:{intent,...(s?{source_id:s.id}:{})},changes,back});
   }
   function editor(s,draft){
@@ -541,8 +554,8 @@ const appCenter=(()=>{
       const changes={revision:rev.value.trim(),...(!s?{url:address}:{})};
       return change(s?'store_sync':'store_add',s,changes,()=>editor(s,changes));
     },'primary','arrow');
-    panel.append(node('label','','GitHub 仓库地址',url),node('p','','仓库根目录需要包含 catalog.json。私有仓库会自动匹配已绑定的 GitHub App。'),
-      node('label','','分支或完整提交号（可选）',rev),node('p','','填写 40 位提交号可固定版本。同步软件源只更新商店目录。'),error,
+    panel.append(node('label','','GitHub 仓库地址',url),node('p','','仓库根目录需要包含 catalog.json。私有仓库会自动匹配已有授权。若无法读取，请到「设置 → GitHub App 绑定」核对仓库范围。'),
+      node('label','','分支或完整提交号（可选）',rev),node('p','','填写 40 位提交号可固定版本。订阅或同步只更新目录，不会自动安装应用。'),error,
       node('div','dist-bottom',button('返回',settings),submit));
     (s?rev:url).focus();
   }
@@ -554,7 +567,7 @@ const appCenter=(()=>{
       const data=await read(()=>active(panel));
       panel.replaceChildren(stepsBar(node('strong','grow','已订阅 '+data.sources.length+' 个软件源'),
         data.can_manage?button('添加软件源',()=>editor(),'primary','plus'):null),
-        node('p','',data.can_manage?'逐个添加 GitHub 仓库。同步只更新商店目录，已安装的内容保持不变。':'当前账号仅可查看已获授权的软件源。'));
+        node('p','',data.can_manage?'可订阅多个 GitHub 软件源。各源的套件独立，订阅和同步不会自动安装或升级应用。':'当前账号仅可查看已获授权的软件源。'));
       for(const s of data.sources){
         const row=sourceInfo(s),toggle=s.enabled?'store_disable':'store_enable';
         if(data.can_manage&&!s.local_delivery)row.append(stepsBar(button('同步',()=>change('store_sync',s),'text','refresh'),

@@ -110,11 +110,11 @@ python -B tests/ra_site.py stop --root SITE
 
 [原生验收站点](../tests/ra_family.py)使用独立的管理库、授权和回环端口。控制用 RA、OIS、OIC 按上文启动，控制端只能访问这个临时站点。部署目标从零个应用、零个运行实例开始，站点已批准源码快照、程序、运行位置和[组合约定](../catalog/loom.yaml)。控制端可用的模型凭据不交给目标进程。
 
-在可信的开发机器上准备干净的同级仓库和单独的临时目录。安装本仓库、Chat 和 Scene 的 Python 依赖。沿用本页开头的二进制变量，补充以下设置。
+在可信的开发机器上准备干净的同级仓库和单独的临时目录。安装本仓库和 Chat 的 Python 依赖。沿用本页开头的二进制变量，补充以下设置。
 
 | 变量 | 设置 |
 | --- | --- |
-| LOOM_FAMILY_SOURCE | 包含 loom-remote-agent、loom-oi、loom-chat、loom-memory、3d-scene-use、loom-one、loom-magpie-use、loom-diagram-use 的工作树父目录。DevOps 使用运行脚本所属的仓库 |
+| LOOM_FAMILY_SOURCE | 包含 loom-remote-agent、loom-oi、loom-chat 的工作树父目录。DevOps 使用运行脚本所属的仓库 |
 | LOOM_REDIS_SERVER | 本机 Redis 7 的 redis-server 程序路径。目标事件流使用独立的真实 Redis 进程 |
 | LOOM_REGISTRY_APP | 完整的 Registry 本机包内的 app.yaml。按该清单准备 runtime/oiapp-registry，在 Windows 上使用 .exe 后缀。Go 构建入口为 loom-oi 的 ./apps/registry/cmd/worker |
 
@@ -136,9 +136,11 @@ python -B tests/ra_family.py stop --root SITE
 
 核对 SITE/receipts.json 中的实际进程健康、OIS 目录、各应用绑定、数据库名、合成消息回读和事件流。管理台或 inspect 还须确认每个 Release 都已成功，缺少输入的应用维持受阻。若重试，使用新目录，保留原轮结果。
 
-原生目标覆盖 PostgreSQL、Redis、OIS、OIC、RA、Chat、Registry、Memory、Scene 和独立 DevOps。数据库通过站点分配器创建。RA、OIS、Chat 复用事件基础设施，独立 DevOps 另分专库。验收器只做首次启动，不证明生产更新、目标 RA 模型推理、整套业务功能或镜像构建可用。One 及其隔离环境、Magpie 网关、Diagram 渲染器需要额外容器制品与配置，原生站点保留这些真实来源并报告缺项。verify 成功仅覆盖上述原生目标。
+原生目标覆盖 PostgreSQL、Redis、OIS、OIC、RA、Chat、Registry 和独立 DevOps。数据库通过站点分配器创建。RA、OIS、Chat 复用事件基础设施，独立 DevOps 另分专库。验收器只做首次启动，不证明生产更新、目标 RA 模型推理、整套业务功能或镜像构建可用。
 
-### 首次跨仓库实测记录
+### 拆分软件源前的首次跨仓库实测记录
+
+以下数据对应当时的 13 项套件，当前官方全家桶按 8 个成员验收。
 
 本机开发 RA 新建空白 Agent 与 Session，使用 `deepseek-flash`，只接入隔离站点的 DevOps 操作。测试方给出以下一条消息，没有再提示安装顺序或补充工具用法。
 
@@ -162,5 +164,5 @@ python -B tests/ra_family.py stop --root SITE
 1. 在 OI 仓库执行 `docker compose up -d`，等管理台就绪。检查商店的标准 OI 区域和五个已运行成员。单仓验证可直接从 RA 根目录执行相同命令，此时目标由该入口声明为 RA。
 2. 在 OI 入口的管理台预览并安装 Remote Agent，或让同一项目的 RA 入口请求安装。核对只有一个管理器和一条 RA 发布记录。重启后核对 OIS 身份、原工作区和 RA 的数据库分配不变。仅用应用日志或端口连通不能认定初始化已完成。
 3. 通过运行时配置提供开发用 DeepSeek 凭据。新建标准 Agent 时只传名称和标识，不设置额外系统提示或会话历史。核对其工具来源是绑定的 DevOps OIApp，写操作仅指向测试环境。向新会话发送“帮我把 Loom 全家桶装好，已经有的就接着用，完了看看都能不能用了”。不替 Agent 选择条目、提交计划或补充操作提示。
-4. 记录模型、调用次数、错误、套件操作号和步骤。独立核对部署、共享绑定与业务探针。全量验证需先向该隔离环境交付 Registry、Chat、Memory、Scene、Magpie、Diagram 和 One 的制品、适配器和各自依赖。只有基础镜像时应核对具体缺项，不能把预览或部分成功按整套通过统计。
+4. 记录模型、调用次数、错误、套件操作号和步骤。独立核对部署、共享绑定与业务探针。核对官方套件复用基础组件并补齐 Registry 和 Chat。默认不订阅额外软件源，不能把预览或部分成功按整套通过统计。
 5. 再次预览套件应返回 `no_change`。在单独的故障用例中使测试 RA 的数据库分配文件暂时不可用，管理台仍应能返回健康结果，状态文件应提示 `allocation_missing`。恢复同一文件后重启并核对原部署可以继续使用。

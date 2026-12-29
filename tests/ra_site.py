@@ -137,11 +137,12 @@ def port():
         return sock.getsockname()[1]
 
 
-def postgres(root, stack):
+def postgres(root, stack, *, number=None, password=None):
     pg = Path(os.environ["LOOM_PG_BIN"]).resolve()
     suffix = ".exe" if os.name == "nt" else ""
-    password = secrets.token_hex(24)
-    data, pw, number = root / "pg", root / "init-password", port()
+    password = password or secrets.token_hex(24)
+    number = number or port()
+    data, pw = root / "pg", root / "init-password"
     env = {k: v for k, v in os.environ.items()
            if k.upper() in ("WINDIR", "SYSTEMROOT", "PATH", "TMP", "TEMP", "USERPROFILE", "HOME")}
     options = dict(cwd=root, env=env, check=True, stdout=subprocess.DEVNULL, timeout=45)

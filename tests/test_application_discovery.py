@@ -29,6 +29,21 @@ class ApplicationDiscovery(unittest.TestCase):
         self.write("README.md", "Build via a separate repository")
         self.assertEqual(discover(self.root), [])
 
+    def test_bootstrap_compose_does_not_add_a_second_copy_of_declared_applications(self):
+        self.write("compose.yaml", "x-loom-discovery: {infer: false}\nservices:\n"
+                   "  api: {image: example:1}\n  cache: {image: redis:7}\n")
+        with self.assertRaisesRegex(ValueError, "explicit_manifest_required"):
+            discover(self.root)
+        self.declare("api")
+        self.write("deploy/runtime.yaml", "services:\n  cache: {image: redis:7}\n")
+        self.declare("cache", units={"cache": dict(compose=dict(file="deploy/runtime.yaml", service="cache"))})
+        rows = discover(self.root)
+        self.assertEqual([r["project"] for r in rows], ["api", "cache"])
+        self.assertTrue(all(not r["inferred"] for r in rows))
+        self.write("compose.yaml", "x-loom-discovery: {infer: no}\nservices:\n  api: {image: example:1}\n")
+        with self.assertRaisesRegex(ValueError, "invalid_discovery_mode"):
+            discover(self.root)
+
     def test_unclaimed_services_and_shared_dependencies(self):
         self.write("compose.yaml", """
 x-base: &base

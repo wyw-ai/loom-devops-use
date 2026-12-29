@@ -28,13 +28,7 @@ EXPECTED = {
     "loom-remote-agent": "ra ois oic postgres redis",
     "loom-oi": "ois oic redis registry code-mode file-store filesystem shell skills workspace",
     "loom-chat": "chat chat-gateway",
-    "loom-one": "one",
-    "loom-memory": "memory",
-    "3d-scene-use": "scene scene-use",
-    "loom-magpie-use": "magpie magpie-console magpie-entry magpie-use",
-    "loom-diagram-use": "diagram",
     "loom-oi-apps": "edge-use github-broker github-use",
-    "loom-oi-server-kit": "computer-use file-kit",
 }
 # Independent server receipts. Registry package delivery has its own contract.
 ARTIFACTS = {
@@ -108,7 +102,7 @@ def check_bindings(doc, contracts, signatures):
     if project in {"ra", "chat", "ois", "one"}:
         required = {"loom.events/" + key for key in contracts["loom.events"]["required"]}
         check(required <= roles, f"{project}: incomplete event binding")
-    if project in {"ra", "oic", "one"} or any("oiapp" in unit for unit in doc["units"].values()):
+    if project in {"ra", "oic"} or any("oiapp" in unit for unit in doc["units"].values()):
         check("loom.oi/server" in roles, f"{project}: missing OIS binding")
 
 

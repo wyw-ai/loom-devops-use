@@ -169,11 +169,14 @@ def search(db, actor, args):
                     items.append(dict(item, installed=installed.get(item["key"], [])))
         items.sort(key=_install_order)
         result = _page(items, actor, args)
-        result.update(sources=[repos.headers(s) for s in sources.values() if not s.get("removed")], environments=envs,
+        result.update(sources=[repos.headers(s) for s in sources.values()
+                               if not s.get("removed") and (s["enabled"] or repos.administrative(grant))],
+                      environments=envs,
                       can_manage=repos.administrative(grant), count=len(items),
                       **_recommend(db, grant, envs, entries=entries, target=env))
     result["nodes"] = store_install.targets(db, actor, env)
     result["hint"] = ("优先使用用户指定的环境，否则参考 recommended_environment 和 environment_hints。"
+                      "不同软件源的套件各自独立，按返回的完整 key 选择，同名时核对来源，不自动增加其他源的应用。"
                       "整套安装优先选 suite，节点工具选 toolkit。用 options(intent=install,item=条目 key,environment=目标环境)，"
                       "工具包可指定 node。preview 会列出缺失依赖的唯一已授权提供方，多个候选或无法交付时请核对缺项。"
                       "同一环境的安装须逐项执行，等上一个操作结束再提交下一个。")

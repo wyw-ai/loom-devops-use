@@ -2,13 +2,15 @@
 
 **每个能独立发布、回滚和停机的应用有一份有效的部署清单。** 多个应用可以共用仓库、Compose、Dockerfile 和镜像。每个运行单元只有一个负责启停它的应用，其他应用通过依赖使用它。
 
-本文定义[官方目录](../manager/catalog.py)中的 11 个 Loom 产品和 7 个配套产品的管理边界。[默认组合](../catalog/loom.yaml)包括 11 个 Loom 产品、PostgreSQL 和 Redis，共 13 项。其余 5 个可选基础设施条目不随默认组合部署。产品标识、仓库名和可独立交付的目标并非一一对应。
+本文定义[官方目录](../manager/catalog.py)中的 6 个 Loom 产品和 7 个配套产品的管理边界。[默认组合](../catalog/loom.yaml)包括 6 个 Loom 产品、PostgreSQL 和 Redis，共 8 项。其余 5 个可选基础设施条目不随默认组合部署。产品标识、仓库名和可独立交付的目标并非一一对应。
 
 ## 当前可执行范围
 
 [发现器](../sdk/discovery.py)从固定快照解析 v2 清单和可推断的候选，[编译器](../sdk/applications.py)只生成所选应用的执行计划。GitHub 路径能直接发布站点允许的静态网页和简单容器。需要挂载、复杂 Compose 配置、初始化或多单元协作的应用必须有获准的运行位置与交付适配器，预览会说明未满足的输入。仓库不能下发宿主命令，管理器不对共享 Compose 执行整套启停。
 
 组合维护者把 `catalog/loom.yaml` 的 `contracts` 和 `suites` 放入目标环境。环境所有者提供获准来源、运行位置、资源输出、分配方式与身份。参见[运行配置](spec/reference/runtime.md)和[隔离验收示例](../tests/ra_family.py)。控制台与 Agent 读取同一份组合预览，按应用分别确认。空环境指没有已部署的目标应用。只拿到仓库地址不能替代准备运行设施、批准权限或配置密钥。
+
+仓库同时提供整套自举入口和单独的应用清单时，可以在自举 Compose 顶层声明 `x-loom-discovery: {infer: false}`。仓库须有显式清单。发现器仍校验被引用的服务，跳过该文件中未被认领的服务，避免把整套自举环境再导入一次。
 
 在本仓执行 `python catalog/check_family.py --root <关联仓库父目录> --devops .` 验证跨仓清单、组合与 CI 目标。检查清单通过只证明结构和引用有效。下文的验收场景还需要实际环境、交付适配器和运行回执。
 
@@ -179,7 +181,7 @@ contracts:
 ## 发现和发布
 
 1. GitHub 仓库接入首轮省略 `application` 与 `port`。固定提交后读取显式清单。多个候选按 `project` 选择应用再预览。发现或登记阶段不启动容器、执行仓库脚本或分配数据库。
-2. 自动推断会检查已引用的 Compose 和仓库根的 `compose.yaml`、`compose.yml`、`docker-compose.yaml`、`docker-compose.yml`。没有显式清单时也检查上述部署目录。未认领的服务分别产生候选。由 `service_completed_successfully` 引用的初始化服务不单独推断为应用。其他迁移任务、后台作业和副本要人工核对归属。只有缺少清单和 Compose 时才按常规位置的 Dockerfile 推断。
+2. 自动推断会检查已引用的 Compose 和仓库根的 `compose.yaml`、`compose.yml`、`docker-compose.yaml`、`docker-compose.yml`。没有显式清单时也检查上述部署目录。除显式关闭推断的文件外，未认领的服务分别产生候选。由 `service_completed_successfully` 引用的初始化服务不单独推断为应用。其他迁移任务、后台作业和副本要人工核对归属。只有缺少清单和 Compose 时才按常规位置的 Dockerfile 推断。
 3. `ports` 和 `expose` 采用容器目标端口，优先于末级镜像的 `EXPOSE`。宿主机映射不写入 `endpoints.port`。可识别的本地 HTTP 健康检查能提供候选路径。后台任务可以没有入口，不能从容器存活推断出 HTTP 路径。
 4. 同应用 `depends_on` 转为单元顺序，跨应用依赖须核对目标服务和能力。仅靠镜像、服务名或端口无法判定跨仓共享、账号或分库规则。预览显示缺项时，在原环境补齐获准配置后重新检查。发布只操作所选应用，禁止对共享 Compose 整体执行 up 或 down。
 
@@ -198,22 +200,17 @@ contracts:
 | `shared_role_required`、`share_outputs_required` | 补齐组合中的其他角色，或由受信提供方发布 `same` 所需的稳定输出 |
 | `shared_binding_conflict` | 比对组、现有绑定、目标和约定版本。先确认迁移影响，勿直接换绑 |
 
-## Loom 全家桶应用边界
+## 官方目录的应用边界
 
 表中是统一后的管理归属。实际可部署性由制品、适配器、资源和验收共同决定。官方身份来自站点核准的目录，不能由任意仓库自报。
 
 | 官方标识 | 管理边界与仓库入口 | 不随普通应用发布而改变的对象 |
 | --- | --- | --- |
-| ra | loom-remote-agent 的 compose.yaml 中 ra 服务。已有 OI 时可选 compose.reuse.yaml 的 ra | OIS、OIC、数据库、Redis、工作区 |
+| ra | loom-remote-agent 的 compose.workspace.yaml 中 ra 服务。已有 OI 时可选 compose.reuse.yaml 的 ra | OIS、OIC、数据库、Redis、工作区 |
 | ois | loom-oi 的 scripts/standalone/compose.yaml 中 ois，先由发行流程准备所需二进制。也可由组合仓提供对应服务 | OIC 设备身份和共享数据 |
 | oic | 同一 Compose 的 oic 或独立宿主程序。设备安装由 OIC 生命周期管理 | OIS 和其他设备 |
 | registry | loom-oi 的 apps/registry/app.yaml，按 OIC 实例管理索引与分发 | 已安装设备及设备上的应用 |
 | chat | loom-chat 的服务端和配套 OI 适配器可共同验收发布，单独托管的网关另定归属 | 聊天记录、共享事件服务 |
-| one | loom-one 的 deploy/compose.yaml 中 one 和配套隔离环境 lab，联动版本一起验证。整包内部启动的进程随整包管理 | 独立提供的协作服务、生活数据与工作区 |
-| memory | loom-memory 的 app.yaml，按 OIC 包和实例管理 | 记忆存储 |
-| scene | 3d-scene-use 的 server.py 提供常驻服务，oiapp/app.yaml 是可独立安装的适配器 | 作品与持久数据 |
-| magpie | loom-magpie-use 的 deploy/magpie/deployment.yaml 管理网关。magpie-entry 管理代理，magpie-console 使用 native 启动管理台，magpie-use 只管理 OIApp，均在各自的 deploy/<标识>/ 目录 | 共享模型网关、供应商凭据 |
-| diagram | loom-diagram-use 的 app.yaml 和 Dockerfile，渲染镜像作为运行制品 | 已产出的文件及外部存储 |
 | devops | loom-devops-use 的 compose.yaml 或 compose.cluster.yaml 负责自举。Manager 与 Executor 按同一发布版本协调滚动 | 固定宿主、入口、管理库、共享事件通道 |
 | postgres | 独立数据应用，使用环境批准的镜像、存储和分配器，提供 PostgreSQL 能力 | 各消费方已分配的库 |
 | redis | 独立数据应用，提供缓存或事件能力，按用途明确隔离或共享 | 已有事件流、持久数据及其他消费者 |

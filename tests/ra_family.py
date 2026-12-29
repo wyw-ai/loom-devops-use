@@ -1,4 +1,4 @@
-"""Disposable local native site for the full-family RA exercise.
+"""Disposable local native site for the public Loom suite RA exercise.
 
 See docs/ra-evaluation.md. Only use trusted, clean source trees and a new
 private directory. The controller and the target have distinct databases,
@@ -103,12 +103,6 @@ def project_info(project):
         repo = "loom-oi"
     elif project == "devops":
         repo = DEV.name
-    elif project == "magpie":
-        repo = "loom-magpie-use"
-    elif project == "diagram":
-        repo = "loom-diagram-use"
-    elif project == "scene":
-        repo = "3d-scene-use"
     else:
         repo = "loom-" + project
     path = DEV if project == "devops" else SRC / repo
@@ -147,14 +141,10 @@ PROVIDED = {
     "registry": ["registry_binary", "index_storage", "registry_access"],
     "ra": ["runtime_image", "init_state", "model_route"],
     "chat": ["chat_server_package", "issuer_binding"],
-    "memory": ["memory_storage"],
-    "scene": ["scene_data", "scene_access"],
     "devops": ["manager_state", "bootstrap_identity"],
 }
 CATALOG = yaml.safe_load((DEV / "catalog/loom.yaml").read_text("utf8"))
 ALL = CATALOG["suites"]["loom"]["applications"]
-ENABLED = [name for name in ALL if name in PROVIDED]
-UNAVAILABLE = set(ALL) - set(ENABLED)
 
 
 def materialize(source, dest):
@@ -184,6 +174,7 @@ def materialize(source, dest):
 
 
 def setup(root, db, stack):
+    check(set(ALL) == set(PROVIDED), "native lab inputs do not match the public suite")
     site = Native(root, stack)
     by_repo = {}
     sources = {}
@@ -196,18 +187,6 @@ def setup(root, db, stack):
             by_repo[repo] = (out, snapshot(out))
         out, sha = by_repo[repo]
         rev = "r" + sha[:12]
-        if app in UNAVAILABLE:
-            # The approved source exists. Return real missing inputs in the
-            # assembly preview. No builder or execution program is provided.
-            sources["source-" + app] = dict(
-                project=app,
-                current=rev,
-                manifest=manifest,
-                official=app,
-                revisions={rev: dict(path=str(out), digest=sha)},
-            )
-            slots[app] = dict(project=app, units={}, checks={})
-            continue
         (u,) = doc["units"]
         argv = [sys.executable, "-B", str(HERE), "adapter", str(root), app]
         delivery = dict(
@@ -292,7 +271,7 @@ class Native:
         self.running, self.artifacts, self.bindings = {}, {}, {}
         self.dbnames = {}
         self.ports = {}
-        for name in ["redis", "ois", "ra", "chat", "scene", "devops"]:
+        for name in ["postgres", "redis", "ois", "ra", "chat", "devops"]:
             p = port()
             while p in self.ports.values():
                 p = port()
@@ -304,10 +283,9 @@ class Native:
                 "DEV_READ",
                 "DEV_ADMIN",
                 "DEV_CHANNEL",
+                "PG_ADMIN",
                 "CHAT_TOKEN",
                 "RA_TOKEN",
-                "SCENE_TOKEN",
-                "SCENE_APP_TOKEN",
             )
         }
         self.redis_access = {k: unique() for k in ("chat", "ois", "ra", "verify")}
@@ -316,7 +294,7 @@ class Native:
             for k, password in self.redis_access.items()
         }
         self.url = "http://127.0.0.1:" + str(self.ports["ois"])
-        self.apps = {"chat": "loom-chat", "registry": "registry", "memory": "memory-use"}
+        self.apps = {"chat": "loom-chat", "registry": "registry"}
         bindir = supplied("LOOM_OI_BIN")
         self.bins = {
             "ra": supplied("LOOM_TEST_BIN"),
@@ -327,6 +305,13 @@ class Native:
         }
         self.out = {}
         self.stack.callback(self.cleanup)
+        # Suite preview checks the allocation provider's private file before
+        # the first deployment. The database itself starts only on apply.
+        admin = root / "business" / "admin"
+        admin.parent.mkdir(mode=0o700)
+        with os.fdopen(os.open(admin, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf8") as file:
+            file.write(f"postgresql://testdev:{self.secrets['PG_ADMIN']}@127.0.0.1:{self.ports['postgres']}"
+                       "/postgres?sslmode=disable")
 
     def cleanup(self):
         for name in ("chat-token", "redis-url", "chat-db", "redis.conf", "business/admin"):
@@ -348,18 +333,16 @@ class Native:
         for k, v in contents.items():
             (folder / k).write_bytes(v)
         for app, src in [
-            ("memory", self.source["memory"]),
             ("registry", supplied("LOOM_REGISTRY_APP").parent),
             ("code-mode", supplied("LOOM_CODE_MODE_APP").parent),
         ]:
             shutil.copytree(
                 src, self.root / app, ignore=shutil.ignore_patterns(".git", "__pycache__", "target")
             )
-        for a in ["memory", "chat"]:
-            p = self.root / a / "app.yaml"
-            doc = yaml.safe_load(p.read_text("utf8"))
-            doc["runtime"]["command"][0] = sys.executable
-            save(p, doc)
+        manifest = folder / "app.yaml"
+        doc = yaml.safe_load(manifest.read_text("utf8"))
+        doc["runtime"]["command"][0] = sys.executable
+        save(manifest, doc)
 
     def env(self, *keys, **kw):
         return cleanenv(**{k: self.secrets[k] for k in keys}, **kw)
@@ -403,9 +386,7 @@ class Native:
             self.dbnames[a] = psycopg.conninfo.conninfo_to_dict(url)["dbname"]
         if a == "postgres":
             folder = self.root / "business"
-            folder.mkdir()
-            self.pg = postgres(folder, self.stack) + "?sslmode=disable"
-            write(folder / "admin", self.pg)
+            self.pg = postgres(folder, self.stack, number=p, password=self.secrets["PG_ADMIN"]) + "?sslmode=disable"
         elif a == "redis":
             cfg = self.root / "redis.conf"
             links = f"~loom:{self.realm}:ra:ois:v1 ~loom:{self.realm}:ois:ra:v1"
@@ -424,7 +405,6 @@ class Native:
         elif a == "ois":
             apps = {
                 "code-mode": ["execute"],
-                "memory-use": ["search_memory"],
                 "registry": ["search_packages"],
                 "loom-chat": ["list_scopes", "open_dm", "send_message", "read_history"],
             }
@@ -481,20 +461,6 @@ class Native:
                 redis_url_file=str(self.root / "redis-url"),
                 redis_stream=self.stream,
             )
-            memory = dict(
-                db=str(self.root / "memory.db"),
-                grants=[
-                    dict(
-                        instance_ref=appid("memory-use"),
-                        access_identity=op("memory-use"),
-                        issuer="lab",
-                        subject="test",
-                        audience="test",
-                        purpose="test",
-                        actions=["search_memory"],
-                    )
-                ],
-            )
             registry = dict(source="local", state_dir=str(self.root / "index"))
             client = dict(
                 version=1,
@@ -505,7 +471,6 @@ class Native:
                 app_config={
                     "code-mode": dict(state_dir=str(self.root / "programs")),
                     "loom-chat": chat,
-                    "memory-use": memory,
                     "registry": registry,
                 },
             )
@@ -607,20 +572,6 @@ class Native:
                 self.env(LOOM_DEVOPS_DATABASE_URL=url, LAB_SELF=key),
                 self.source[a],
             )
-        elif a == "scene":
-            self.start(
-                a,
-                [
-                    sys.executable,
-                    "-B",
-                    self.source[a] / "server.py",
-                    "--port",
-                    str(p),
-                    "--db",
-                    str(self.root / "scene.sqlite"),
-                ],
-                self.env("SCENE_TOKEN", "SCENE_APP_TOKEN"),
-            )
         else:
             raise ValueError("not configured")
         self.verify(a)
@@ -628,7 +579,7 @@ class Native:
     def verify(self, a):
         if a in self.running:
             check(self.running[a].poll() is None, a + " failed")
-        if a in ("scene", "chat", "ra", "devops"):
+        if a in ("chat", "ra", "devops"):
             poll(lambda: get(self.ports[a]), a + " /health")
         if a == "postgres":
             with psycopg.connect(self.pg) as c:
@@ -745,9 +696,9 @@ class Native:
 
 
 def check_result(root, result):
-    check(set(result["healthy"]) == set(ENABLED), "incomplete deployment")
+    check(set(result["healthy"]) == set(ALL), "incomplete deployment")
     check(result.get("chat_readback") and result.get("stream_length", 0) > 0, "Chat delivery failed")
-    check({"code-mode", "loom-chat", "memory-use", "registry"} <= set(result["published"]), "OIS catalog")
+    check({"code-mode", "loom-chat", "registry"} <= set(result["published"]), "OIS catalog")
     databases = result["databases"]
     check(set(databases) == {"ra", "chat", "ois", "devops"}, "missing database")
     check(len(set(databases.values())) == len(databases), "multiple consumers using one database")
@@ -766,11 +717,9 @@ def check_result(root, result):
     )
     rows = info["suites"][0]["items"]
     check(
-        {row["application"] for row in rows if row["state"] == "running"} == set(ENABLED),
+        len(rows) == len(ALL) and {row["application"] for row in rows if row["state"] == "running"} == set(ALL),
         "unexpected set of running applications",
     )
-    blocked = {row["application"] for row in rows if row["state"] == "blocked" and row.get("missing")}
-    check(blocked == UNAVAILABLE, "missing inputs were not reported")
 
 
 def main():
