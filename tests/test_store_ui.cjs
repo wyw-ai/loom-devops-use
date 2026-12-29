@@ -11,7 +11,7 @@ const linux={node:'node-1',name:'Linux 构建机',platform:'linux',environment};
 const windows={node:'node-2',name:'Windows 工作站',platform:'windows',environment};
 const primary={id:catalog.id,url:'https://github.com/wyw-ai/loom-app-center',name:catalog.name,
   official:true,enabled:true,bundled:true,count:catalog.items.length};
-const second={id:'other',url:'https://github.com/example/second',name:'社区软件源',enabled:true,count:1};
+const second={id:'other',url:'https://github.com/example/second',name:primary.name,private:true,enabled:true,count:1};
 const state={sources:[primary,second],can_manage:true,environments:['spare',environment],nodes:[linux,windows],
   standard_oi:{environment,agent_item:'loom/ra',suite_item:'loom/loom-full',
     included:[{name:'工作区',description:'在本机专用目录使用文件、Shell 和技能。'},
@@ -19,10 +19,12 @@ const state={sources:[primary,second],can_manage:true,environments:['spare',envi
       {name:'DevOps 执行器',description:'执行管理器分配的构建和部署任务。'},
       {name:'DevOps OIApp',description:'供 Agent 查询、预览、提交和跟踪任务。'}],
     components:[{name:'OI Server',item:'loom/ois',state:'running'},{name:'Remote Agent',item:'loom/ra',state:'unknown'},
-      {name:'Chat',item:'loom/chat',state:'review'},{name:'Memory',item:'loom/memory',state:'linked'}]},
+      {name:'Chat',item:'loom/chat',state:'review'},{name:'PostgreSQL',item:'loom/postgres',state:'linked'}]},
   recommended_environment:environment,environment_hints:{'spare':'只有管理服务', [environment]:'已有可复用的服务'}};
 const rows=catalog.items.map(item=>({...item,key:'loom/'+item.id,source_id:'loom',installed:[]}));
-const duplicate={...rows.find(x=>x.id==='ra'),key:'other/ra',source_id:'other',name:'<test> 同名软件',source:{repository:second.url}};
+const duplicate={...rows.find(x=>x.id==='ra'),key:'other/ra',source_id:'other',description:'<test> 同名软件',
+  source:{repository:'https://github.com/example/agent'}};
+const lookup=key=>key===duplicate.key?duplicate:rows.find(x=>x.key===key);
 const updates=[],options=[],previews=[],errors=[],operationLog=[];
 let selection,offer,op,denyPreview=false;
 async function mock(route){
@@ -40,7 +42,7 @@ async function mock(route){
   if(action==='interaction.options'){
     selection=input;
     options.push(input);
-    const version=rows.find(x=>x.key===input.item)?.version;
+    const version=lookup(input.item)?.version;
     return reply({items:[{...input,version,ref:'candidate'}]});
   }
   if(action==='interaction.preview'){
@@ -49,7 +51,13 @@ async function mock(route){
     if(denyPreview)return reply({state:'blocked',code:'read_only',hint:'请核对 changes.selections。'});
     const changes=input.changes||{};
     const ready={state:'ready',approval:'approved',plan_ref:'store-plan-ref'};
+    if(changes.url==='https://github.com/example/locked')
+      return reply({state:'blocked',code:'github_app_required',hint:'请先核对来源。'});
     if(selection.intent==='install'){
+      if(selection.item===duplicate.key){
+        return reply({...selection,state:'blocked',source:second,steps:[{id:duplicate.id,name:duplicate.name,
+          state:'blocked',code:'github_app_scope',hint:'请先核对来源。',repository:duplicate.source.repository}]});
+      }
       if(selection.item==='loom/loom-minimal'){
         const targets=[
           {id:'database',name:'数据库',candidates:[{ref:'db1',name:'业务库'},{ref:'db2',name:'测试库'}]},
@@ -95,7 +103,7 @@ async function mock(route){
     if(selection.intent==='install'){
       op={...selection,...success,operation_id:'receipt-'+updates.length,steps:offer.steps,partial:offer.partial};
       operationLog.push(op);
-      const x=rows.find(i=>i.key===selection.item);
+      const x=lookup(selection.item);
       x.installed=[{environment,node:selection.node,version:x.version,status:offer.partial?'partial':'succeeded',operation_id:op.operation_id}];
       return reply({operation_id:op.operation_id,status:'queued'});
     }
@@ -143,7 +151,7 @@ async function mock(route){
     await el('.store-filters').getByText(/已有可复用的服务/).waitFor();
     await el('.store-bootstrap').getByText('运行记录 · OI Server').waitFor();
     await el('.store-bootstrap').getByText('待核对 · Chat').waitFor();
-    await el('.store-bootstrap').getByText('已关联 · Memory').waitFor();
+    await el('.store-bootstrap').getByText('已关联 · PostgreSQL').waitFor();
     await el('.store-bootstrap').getByText(/唯一获准的提供方/).waitFor();
     const summary=el('.store-included summary');
     assert.match(await summary.innerText(),/工作区、Code Mode、DevOps 执行器、DevOps OIApp/);
@@ -177,13 +185,35 @@ async function mock(route){
     await close();
     assert.equal(await item('loom/ra').getByText('待接入').count(),0);
     await btn('查看详情',item('loom/ra')).waitFor();
-    assert.equal(await el('[data-service]').count(),18);
+    assert.equal(await el('[data-service]').count(),catalog.items.filter(i=>i.kind==='app').length);
     assert.equal(await item('other/ra').getAttribute('data-service'),null);
+    for(const key of ['loom/ra','other/ra']){
+      assert.equal(await item(key).locator('.store-title b').innerText(),duplicate.name);
+      assert.ok((await item(key).locator('.store-title small').innerText()).includes(key));
+    }
     await fits();await snapshot('store');
-    await btn('社区软件源').click();
+    const team=el('.store-source[data-source=other]');
+    assert.ok((await team.innerText()).includes(primary.name+' (other)'));
+    await team.getByText('私有').waitFor();
+    await team.click();
     assert.equal(await el('.store-bootstrap').count(),0);
     assert.equal(await el('[data-item]').count(),1);
     assert.match(await item('other/ra').innerText(),/<test> 同名软件/);
+    await item('other/ra').locator('.store-title').click();
+    assert.match(await el('#taskScope').innerText(),/other\/ra/);
+    await click('预览安装');
+    await dialog.getByText(/设置 → GitHub App 绑定/).waitFor();
+    await dialog.getByText('仓库 '+duplicate.source.repository).waitFor();
+    assert.deepEqual(options.at(-1),{intent:'install',item:'other/ra',environment});
+    assert.equal(await btn('确认安装',dialog).count(),0);
+    await close();
+    await el('.store-source[data-source=loom]').click();
+    assert.equal(await item('other/ra').count(),0);
+    await item('loom/ra').locator('.store-title').click();
+    await click('预览安装');await btn('确认安装',dialog).waitFor();
+    assert.deepEqual(options.at(-1),{intent:'install',item:'loom/ra',environment});
+    assert.equal(updates.length,0);
+    await close();
     await btn('全部软件源').click();
     await el('.store-tabs [data-kind=toolkit]').click();
     await page.getByLabel('搜索商店').fill('Docker');
@@ -293,15 +323,22 @@ async function mock(route){
       await local.getByText(label,{exact:true}).waitFor();
     assert.equal(await local.locator('button,a').count(),0);
     assert.doesNotMatch(await local.innerText(),/默认分支|同步于|GitHub/);
-    const upstream=dialog.locator('.store-origin').filter({hasText:second.name});
+    const upstream=dialog.locator('.store-origin').filter({hasText:second.name+' (other)'});
     for(const label of ['同步','跟踪版本','停用','移除'])await btn(label,upstream).waitFor();
     await fits();await snapshot('settings');await click('添加软件源');
+    await dialog.getByText(/订阅或同步只更新目录，不会自动安装/).waitFor();
     await page.getByLabel('GitHub 仓库地址').fill('https://example.org/other/repo');
     await click('预览添加');await dialog.getByText(/请填写 GitHub/).waitFor();
+    await page.getByLabel('GitHub 仓库地址').fill('https://github.com/example/locked');
+    await click('预览添加');
+    await dialog.getByText(/设置 → GitHub App 绑定/).waitFor();
+    assert.equal(await btn('确认添加',dialog).count(),0);
+    await click('返回修改');
     const url='https://github.com/other/repo',pin='a'.repeat(40);
     await page.getByLabel('GitHub 仓库地址').fill(url);
     await page.getByLabel(/分支或完整提交号/).fill(pin);
     await click('预览添加');await btn('确认添加',dialog).waitFor();
+    await dialog.getByText(/不会安装或升级任何应用/).waitFor();
     assert.deepEqual(previews.at(-1).changes,{url,revision:pin});
     await click('确认添加');await click('返回软件源');
     const added=el('.store-origin').filter({hasText:'其他'});

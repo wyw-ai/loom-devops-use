@@ -11,4 +11,4 @@ contracts:
 suites:
   loom:
     title: Loom 全家桶
-    applications: [postgres, redis, ois, oic, registry, ra, chat, memory, scene, magpie, diagram, one, devops]
+    applications: [postgres, redis, ois, oic, registry, ra, chat, devops]

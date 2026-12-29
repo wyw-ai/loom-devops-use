@@ -147,9 +147,11 @@ def configure(root, cfg, realm, identities, recipes=None):
     operator = dict(grant, token_env="LOOM_DEVOPS_LOCAL_CONSOLE",
                     actions=actions + ["manage_hosts", "manage_store"],
                     approvals=actions + ["manage_hosts", "manage_store"])
-    return dict(version=1, standard_oi=seed,
-                sources=sources, environments={ENV: env},
-                grants=dict(console=operator, agent=dict(grant, token_env="LOOM_DEVOPS_LOCAL_AGENT")))
+    # Catalog visibility follows the operator's subscriptions. This doesn't
+    # grant source management, repository access or additional deployment slots.
+    agent = dict(grant, token_env="LOOM_DEVOPS_LOCAL_AGENT", store_sources=["*"])
+    return dict(version=1, standard_oi=seed, sources=sources, environments={ENV: env},
+                grants=dict(console=operator, agent=agent))
 
 
 def stream(realm):

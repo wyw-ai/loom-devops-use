@@ -40,6 +40,21 @@ class TestStandardOI(unittest.TestCase):
         self.assertTrue(doc["dependencies"]["db"]["allocate"])
         self.assertEqual(doc["dependencies"]["bus"]["share"], "loom.events/bus")
 
+    def test_seed_recipes_only_prepare_public_sources(self):
+        from manager.store_sources import default
+        recipes = json.loads((standard.DEV / "catalog/seed.json").read_bytes())
+        apps = {row["id"]: row for row in default()["items"]}
+        declared = {r["id"] for r in recipes if r.get("driver")}
+        self.assertEqual(declared | set(standard.UNITS), set(apps["loom-full"]["members"]))
+        for recipe in recipes:
+            self.assertFalse(recipe.get("requires_login"))
+            if recipe.get("driver"):
+                source = apps[recipe["id"]]["source"]
+                self.assertEqual(recipe["repository"], source["repository"])
+                self.assertEqual(recipe["manifest"], source["manifest"])
+            else:
+                self.assertTrue(recipe.get("included"))
+
     def test_never_adopt_a_foreign_directory(self):
         original = self.home / "site.json"
         original.write_text("{}", encoding="utf8")

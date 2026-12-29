@@ -259,6 +259,15 @@ def discover(root, *, project=None):
             if current not in docs:
                 docs[current] = compose(entry(root, current))
         for current, doc in docs.items():
+            # A repository may ship a complete bootstrap stack alongside its
+            # deployable units. Explicit owners are still validated and resolved.
+            if "x-loom-discovery" in doc:
+                config = doc["x-loom-discovery"]
+                fields(config, "infer")
+                require(config["infer"] in ("true", "false"), "invalid_discovery_mode")
+                if config["infer"] == "false":
+                    require(any(not r["inferred"] for r in rows.values()), "explicit_manifest_required")
+                    continue
             init = init_services(doc)
             for service in doc["services"]:
                 if (current, service) in owners or service in init:

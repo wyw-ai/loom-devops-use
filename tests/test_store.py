@@ -103,7 +103,9 @@ class TestStore(unittest.TestCase):
             entries.extend(page["items"])
         self.assertEqual(len({i["key"] for i in entries}), page["count"])
         self.assertEqual(entries, self.inspect(limit=50)["items"])
-        self.assertEqual(sum(i["kind"] == "app" for i in entries), 18)
+        self.assertEqual(sum(i["kind"] == "app" for i in entries), 13)
+        full = next(i for i in entries if i["key"] == "loom/loom-full")
+        self.assertEqual(full["members"], ["postgres", "redis", "ois", "oic", "registry", "ra", "chat", "devops"])
         self.assertEqual({i["kind"] for i in entries}, {"app", "toolkit", "suite"})
         self.assertEqual(self.inspect(query="LOOM/WINDOWS-BUILDER")["items"][0]["kind"], "toolkit")
         for args in (dict(actor="readonly"), dict(query="windows")):
@@ -168,6 +170,35 @@ class TestStore(unittest.TestCase):
         self.assertEqual(components()["private/sample"], "review")
         self.change("store_disable", "private")
         self.assertNotIn("private/sample", components())
+
+    def test_standard_agent_sees_enabled_subscriptions_without_composing_suites(self):
+        from host import standard
+        with tempfile.TemporaryDirectory() as home:
+            site = standard.configure(Path(home), {}, "trial", {})
+        agent = dict(site["grants"]["agent"], environments=["team"])
+        self.t.site["grants"]["agent"] = agent
+        self.t.write()
+        def listing():
+            return {row["key"]: row for row in self.inspect(actor="agent", limit=50)["items"]}
+        initial = listing()
+        self.assertFalse(any(i["source_id"] != "loom" for i in initial.values()))
+        self.remote[URL]["items"].append(dict(id="loom-full", name="Another suite", kind="suite", category="Test",
+                                               platforms=["linux"], description="Separate", version="1", members=["sample"]))
+        self.change("store_add", url=URL)
+        latest = listing()
+        self.assertEqual(set(latest) - initial.keys(), {"private/sample", "private/loom-full"})
+        self.assertEqual(latest["loom/loom-full"], initial["loom/loom-full"])
+        self.assertEqual(latest["private/loom-full"]["members"], ["sample"])
+        self.assertFalse(self.inspect(actor="agent")["can_manage"])
+        self.assertEqual(len(self.ask("options", "agent", intent="install", item="loom-full")["items"]), 2)
+        self.change("store_disable", "private")
+        self.assertEqual(listing(), initial)
+        self.assertEqual([s["id"] for s in self.inspect(actor="agent")["sources"]], ["loom"])
+        self.change("store_enable", "private")
+        self.assertEqual(listing(), latest)
+        self.change("store_remove", "private")
+        self.assertEqual(listing(), initial)
+        self.assertFalse(self.db.all("deployment"))
 
     def test_private_visibility_and_same_name_choices(self):
         self.change("store_add", url=URL)

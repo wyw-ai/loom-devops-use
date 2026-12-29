@@ -1,16 +1,23 @@
 # 官方服务目录
 
-[应用商店](console.md#应用商店)默认订阅 [wyw-ai/loom-app-center](https://github.com/wyw-ai/loom-app-center)。官方源维护下列 18 个应用模板，以及 Docker 运行节点、Windows 构建机等工具包和 Loom 套件。管理器附带[官方目录快照](../catalog/official.json)，便于首次启动和离线浏览。更新目录从「设置 → 软件源管理」预览并确认同步。
+[应用商店](console.md#应用商店)默认订阅 [wyw-ai/loom-app-center](https://github.com/wyw-ai/loom-app-center)。官方源维护下列 13 个应用模板，以及 Docker 运行节点、Windows 构建机等工具包和 Loom 套件。管理器附带[官方目录快照](../catalog/official.json)，便于首次启动和离线浏览。更新目录从「设置 → 软件源管理」预览并确认同步。
 
 软件源中的条目说明应用用途、适用平台和来源。站点管理员提供可用版本、运行位置、依赖与权限。下列标识用于核对已登记来源的 `official` 字段。只有官方软件源可声明对应的官方身份，其他软件源即使使用同名条目也不能获得这些快捷操作。
 
 | 分类 | 服务与标识 |
 | --- | --- |
 | Loom 平台 | Remote Agent `ra`、OI Server `ois`、OI Client `oic`、Loom DevOps `devops`、OI Registry `registry` |
-| 个人空间与协作 | Loom One `one`、Loom Chat `chat`、Memory Use `memory`、3D Scene `scene` |
-| 扩展服务 | Magpie `magpie`、Diagram Use `diagram` |
+| 个人空间与协作 | Loom Chat `chat` |
 | 数据与文件 | PostgreSQL `postgres`、Redis `redis`、AList `alist` |
 | 网络入口 | Nginx `nginx`、Caddy `caddy`、FRP 服务端 `frps`、FRP 客户端 `frpc` |
+
+「Loom 全家桶」包含上述六个 Loom 应用及 PostgreSQL 和 Redis。首次安装和预览都无需访问私有仓库。已同步过旧版官方目录的站点，请在软件源管理中检查版本，再同步到带有 2.0.0 套件的版本。固定提交的站点需显式更新提交。已有安装保留在原环境。
+
+## 其他软件源
+
+在「设置 → 软件源管理」添加仓库地址，预览目录并确认。私有源需要在「GitHub App 绑定」授权读取目录仓库，部署应用还需有权读取对应应用源码，并为环境准备获准的部署位置。新装的标准 OI 默认允许 Agent 查询已启用的源。单独配置的调用身份按 `store_sources` 范围查看私有源。
+
+各源独立维护自己的套件。添加、停用或移除来源只改变目录，不改变其他套件的成员，也不触发安装或卸载。需要共用数据库等服务时，在部署预览中检查现有环境提供的依赖。
 
 ## 已有环境与空白环境
 
