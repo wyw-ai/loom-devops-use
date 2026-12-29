@@ -1,5 +1,9 @@
 # Loom DevOps
 
+## 从 OI 或 RA 开始
+
+空机器上可以只克隆 [OI](https://github.com/wyw-ai/loom-oi) 或 [Remote Agent](https://github.com/wyw-ai/loom-remote-agent)，在仓库根目录运行 `docker compose up`。两者共用同一个标准安装。OI 入口默认提供 DevOps，RA 入口还会让 DevOps 安装 RA。已有标准 OI 时，优先在原管理台的应用商店安装所需应用。详见[标准 OI 的启动与复用](docs/spec/architecture/deployment.md#standard-seed)。
+
 ## 应用商店
 
 从「应用商店」查看应用、工具包和套件。从「设置 → 软件源管理」订阅更多来源。官方目录来自 [wyw-ai/loom-app-center](https://github.com/wyw-ai/loom-app-center)。选定环境或节点后先预览，确认会复用和安装哪些内容。详见[管理台与 Agent 操作](docs/spec/reference/app-center.md)和[节点接入](docs/spec/reference/store-nodes.md)。

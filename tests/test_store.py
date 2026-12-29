@@ -136,6 +136,39 @@ class TestStore(unittest.TestCase):
         self.assertEqual([r["item"] for r in results], [r["key"] for r in page["items"] + tail["items"]])
         self.assertEqual(len({c["ref"] for c in results}), 57)
 
+    def test_standard_oi_keeps_runtime_records_separate_from_included_features(self):
+        self.t.site["standard_oi"] = dict(version=1, environment="team")
+        self.t.write()
+        self.change("store_add", url=URL)
+        self.change("store_add", url=OTHER)
+
+        def components(actor="operator"):
+            data = self.inspect(actor=actor, limit=1)
+            self.assertIn("唯一已授权提供方", data["hint"])
+            seed = data["standard_oi"]
+            self.assertEqual({c["id"] for c in seed["included"]},
+                             {"workspace", "code-mode", "executor", "loom-devops"})
+            self.assertTrue(all("state" not in c for c in seed["included"]))
+            return {c["item"]: c["state"] for c in seed["components"]}
+
+        self.assertEqual(components()["private/sample"], "unknown")
+        self.assertNotIn("private/sample", components("readonly"))
+        self.assertNotIn("loom/redis", components())
+        self.assertFalse(self.db.all("deployment"))
+        choice = self.choice("install", environment="team", item="private/sample")
+        plan = self.ask("preview", ref=choice)["plan_ref"]
+        self.apply(plan)
+        self.assertEqual(self.finish(plan)["status"], "succeeded")
+        self.assertEqual(components()["private/sample"], "running")
+        self.assertNotIn("private/sample", components("readonly"))
+        self.assertNotIn("other/sample", components())
+        with self.db.atomic():
+            key, deployment = next(iter(self.db.all("deployment").items()))
+            self.db.put("deployment", key, dict(deployment, health="unhealthy"))
+        self.assertEqual(components()["private/sample"], "review")
+        self.change("store_disable", "private")
+        self.assertNotIn("private/sample", components())
+
     def test_private_visibility_and_same_name_choices(self):
         self.change("store_add", url=URL)
         self.change("store_add", url=OTHER)
