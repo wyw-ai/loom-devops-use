@@ -69,6 +69,21 @@ class Distribution(unittest.TestCase):
         with self.assertRaises(Refusal):
             self.call("inspect", application="fs")
 
+    def test_recommended_device_selectors_distinguish_package_kinds(self):
+        app, bundle = self.items
+        app = dict(app, application="kit")
+        site = self.t.site
+        site["distributions"]["b"]["packages"].append("app/kit")
+        self.grant["packages"].append("app/kit")
+        del self.grant["distribution_only"]
+        self.t.write()
+        self.requests.side_effect = None
+        self.requests.return_value = dict(items=[app, bundle, dict(application="fs", kind="app",
+                                          candidate=self.pin)], choices=[], withdrawals=[])
+        rows = self.call("inspect", view="distribution")["items"]
+        self.assertEqual({r.get("device_selector") for r in rows}, {"kit", "bundle:kit", None})
+        self.assertTrue(all(c.args[1] == "inventory" for c in self.requests.call_args_list))
+
     def test_receipts_and_replay(self):
         before = self.t.db.all("deployment")
         self.assertEqual(self.call("inspect", view="distribution")["items"][0]["application"], "fs")

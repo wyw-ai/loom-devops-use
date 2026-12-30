@@ -250,6 +250,13 @@ const distribution=(()=>{
     const reversible=canPublish&&first.release_id&&group.every(a=>a.can_withdraw&&a.release_id===first.release_id);
     function details(){
       const panel=modal(first.application,first.registry+' · '+kindLabel(first.kind));
+      const selector=group.find(r=>r.device_selector)?.device_selector;
+      if(selector){
+        panel.append(node('div','dist-notice',
+          stepsBar(node('b','','设备更新'),node('code','',selector),copy(selector)),
+          node('p','','在 RA 的设备页检查更新，或请受托 Agent 检查指定设备。'+
+            (first.kind==='bundle'?'整套升级或回滚，保留已有实例。':'若随 Bundle 安装，请更新所属 Bundle。'))));
+      }
       for(const r of group)panel.append(packageRow(r));
       if(reversible||available&&canPublish)panel.append(node('div','dist-bottom',
         reversible?button('撤回推荐',()=>start(group,true),'text danger'):null,available&&canPublish?action():null));

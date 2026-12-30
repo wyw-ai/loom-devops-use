@@ -181,6 +181,7 @@ def directory(db, site, grant, args, action, *, lookup=None):
             row = dict(row, registry=rid)
             if "version" in row:
                 row["release_id"] = package_versions.release_id(rid, row)
+                row["device_selector"] = ("bundle:" if row["kind"] == "bundle" else "") + row["application"]
                 row["can_withdraw"] = row["release_id"] in withdrawals and allowed(grant)
             if "candidate" in row:
                 row["candidate"] = dict(
@@ -236,7 +237,8 @@ def directory(db, site, grant, args, action, *, lookup=None):
         )
     return page(rows, args, registries=registries, can_publish=allowed(grant),
                 hint="源码构建选 build，候选上架选 distribute。回退推荐选 withdraw，均用 target=registry。"
-                     "先查 inspect(view=releases, application=包名) 的 recommended 和 release_id。")
+                     "先查 inspect(view=releases, application=包名) 的 recommended 和 release_id。"
+                     "设备更新请在 RA 对目标设备用 device_apps 检查 device_selector，套件内组件随 Bundle 更新。")
 
 
 def proposal(db, site, grant, args):
