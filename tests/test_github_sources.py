@@ -105,6 +105,46 @@ class HostSource(unittest.TestCase):
                     source.released(object(), slug, COMMIT, app)
                 self.assertEqual(requested, [metadata, app, metadata])
 
+    def test_site_installation_matches_repository_and_keeps_actor_private(self):
+        from manager import sources
+        cfg = dict(CFG, github_service="site-installation", site_actor="release-reader",
+                   build_provider="github_actions")
+        db, bound = Mock(), object()
+        body = b"official"
+        item = dict(schema=1, commit=COMMIT, artifact=cfg["artifact"], size=len(body),
+                    platform="linux/amd64", sha256=source._checksum(body), dependencies={})
+        with patch("providers.github_managed.read_scope", return_value=self.root) as scope, \
+                patch("providers.github_app.reader", return_value=bound) as reader, \
+                patch.object(github_access, "metadata", side_effect=[
+                    dict(mode="installation"), dict(commit=COMMIT)]), \
+                patch.object(source, "released", return_value=(item, body)) as download:
+            version, proof, received, _ = feeds.artifact(cfg, db=db)
+        scope.assert_called_once_with(db, db.site.return_value, "release-reader")
+        reader.assert_called_once_with("release-reader", source.DEVOPS, scope=self.root)
+        download.assert_called_once_with(bound, source.DEVOPS, COMMIT, "manager.zip")
+        self.assertEqual(received, body)
+        self.assertTrue(version.startswith("actions-"))
+        for public in (proof, sources.describe({"upstream": cfg})):
+            self.assertNotIn("site_actor", public)
+            self.assertNotIn("github_service", public)
+
+    def test_site_release_does_not_fall_back_to_another_identity(self):
+        cfg = dict(CFG, github_service="site-installation", site_actor="release-reader",
+                   build_provider="github_actions")
+        with patch.object(github_access, "binding", side_effect=AssertionError), \
+                patch("providers.github_managed.read_scope", return_value=None) as scope, \
+                patch("providers.github_app.reader", return_value=None) as reader:
+            with self.assertRaisesRegex(Refusal, "github_configuration"):
+                feeds.artifact(cfg)
+            with self.assertRaisesRegex(Refusal, "github_configuration"):
+                feeds.artifact(dict(cfg, build_provider="devops"), db=Mock())
+            with self.assertRaisesRegex(Refusal, "github_access_denied"):
+                feeds.artifact(cfg, db=Mock())
+            reader.assert_not_called()
+            scope.return_value = self.root
+            with self.assertRaisesRegex(Refusal, "github_service_authorization_required"):
+                feeds.artifact(cfg, db=Mock())
+
     def test_source_and_release_same_revision_do_not_share_origin(self):
         reference = source.manager_zip(release.ROOT)
         proof = dict(schema=1, commit=COMMIT, platform="linux/amd64", repository=CFG["repository"],
