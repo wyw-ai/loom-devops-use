@@ -40,7 +40,7 @@ python -m manager.adoption --site "$STATE" --deployment "$DEPLOYMENT" --review-c
 
 **只需一次性准备安装包**时，在受信的工作站上设置上述文件路径，再执行 `python -B -m host.github_kit --actor 操作者标识 --out 新目录`。可用 `--commit` 指定期望的 main 提交。命令仅取回并核对清单、宿主包和设备 Bundle，返回两份摘要。独立安装身份可改用 `--service site-release`。只交付已确认的包和摘要，保留 [宿主预检和接管](host-management.md) 的明确授权、恢复演练与健康门槛。安装包不会带走工作站授权。
 
-**需要在个人退出后维护私有部署**时，由仓库管理员在受信主机使用 [github-use 授权向导](https://github.com/wyw-ai/loom-oi-apps/blob/main/apps/github-use/REGISTER.md)。仅更新 DevOps 时选择 `loom-devops-use` 一个仓库即可。若由宿主编译 RA 或 OIS，再为相应仓库和 `loom-core` 授予内容读取权限。需要读取原生 Actions 工作流产物时才开启 Actions 读取。已有受信 CI 签收通道可继续使用。
+**需要在个人退出后维护私有部署**时，由仓库管理员在受信主机使用 [github-use 授权向导](https://github.com/wyw-ai/loom-oi-apps/blob/main/apps/github-use/REGISTER.md)。仅更新 DevOps 时选择 `loom-devops-use` 一个仓库即可。若由宿主编译 RA、OIS 或 OIC，再为相应仓库和 `loom-core` 授予内容读取权限。需要读取原生 Actions 工作流产物时才开启 Actions 读取。已有受信 CI 签收通道可继续使用。
 
 在独立宿主运行受信的 github-use 服务，将导入进程的 `LOOM_GITHUB_BINDINGS_FILE` 指向向导保存的 `bindings.json`。安装使用组织认可的私有目录，管理器、模型、工作区和构建容器均不持有 App 私钥。下例是管理员配置的 `upstream`，不能由 Agent 提交。
 
@@ -53,7 +53,7 @@ python -m manager.adoption --site "$STATE" --deployment "$DEPLOYMENT" --review-c
 }
 ```
 
-独立宿主先解析提交，再从同一提交取件。设置 `github_service` 时默认由 DevOps 构建。管理器按受限文件清单生成确定性包，宿主不执行仓库里的脚本。RA 和 OIS 使用固定的 Core 提交、已有发布模板与离线工具链，管理员应提供预装依赖缓存且锁定镜像摘要的 `LOOM_RA_BUILDER_IMAGE` 或 `LOOM_OIS_BUILDER_IMAGE`。受信隔离环境下 OIS 还可以使用绝对路径 `LOOM_TRUSTED_OIS_GO` 和 `LOOM_GO_MODULE_CACHE`。其他官方目标继续走各自已配置的制品来源。
+独立宿主先解析提交，再从同一提交取件。设置 `github_service` 时默认由 DevOps 构建。管理器按受限文件清单生成确定性包，宿主不执行仓库里的脚本。RA、OIS 和 OIC 使用固定的 Core 提交、已有发布模板与离线工具链，管理员应提供预装依赖缓存且锁定镜像摘要的 `LOOM_RA_BUILDER_IMAGE` 或 `LOOM_OIS_BUILDER_IMAGE`。受信隔离环境下 OIS 和 OIC 还可以使用绝对路径 `LOOM_TRUSTED_OIS_GO` 和 `LOOM_GO_MODULE_CACHE`。其他官方目标继续走各自已配置的制品来源。
 
 选择 `github_actions` 时，官方宿主取同提交的 Release 和来源证明。普通应用用[指定工作流与工件](spec/reference/projects.md#github)。后台任务返回 `github_build_pending` 时稍后再检查，使用同一来源键，重复检查复用在途工作。构建完成仅登记候选。缺失授权、配方、依赖、证明或上游版本变化时不能切换到个人账号或旧版本。执行升级仍需预览、确认与健康复核。
 
@@ -69,10 +69,13 @@ python -m manager.adoption --site "$STATE" --deployment "$DEPLOYMENT" --review-c
 | `wyw-ai/loom-devops-use` | 管理台入口 `entry-server.zip`、公网探针 `probe-server.zip` | 分别导入镜像构建目录 |
 | `wyw-ai/loom-remote-agent` | RA `loom-harness` | 替换模板内二进制 |
 | `wyw-ai/loom-oi` | OIS `ois` | 替换模板内二进制 |
+| `wyw-ai/loom-oi` | OIC `oic` | 仓库直编或从同一 GitHub Release 单独取客户端，替换模板内二进制 |
 | `wyw-ai/loom-oi` | Registry 服务 `registry-server.zip` | OIApp 服务整包 |
 | `wyw-ai/loom-chat` | Chat 主服务 `chat-server.zip` | OIApp 服务整包 |
 
 本仓的[构建工作流](../.github/workflows/server-build.yml)在同一次运行中依次交付三个制品，另将管理器发布为 GitHub Release。可见性取决于仓库权限。构建成功、站点签收、Release 可读和部署上线分别核实。服务端制品与[供设备安装的 OIApp 和 Bundle](registry.md#setup)分开管理。
+
+同一提交提供多个二进制时，按已登记的仓库和制品名选择来源记录。`wyw-ai/loom-oi` 的 `ois` 对应 `source.json` 和 `SHA256SUMS`，`oic` 对应 `oic-source.json` 和 `oic-SHA256SUMS`。公开取件和安装授权取件均验证对应记录中的提交、制品名、大小及摘要，缺件时停止。OIC 按设备保留通道、配置、工作区和包状态。更新单写设备前先排空任务并确认回退条件。
 
 ### 配置站点签收
 
@@ -127,7 +130,7 @@ python -m manager.adoption --site "$STATE" --deployment "$DEPLOYMENT" --review-c
 | 方式 | 适用范围 |
 | --- | --- |
 | `manager=true` | 限 `devops` 或 `devops-manager` 项目的 `manager.zip`。由宿主专用暂存，另受 32 MiB 和依赖兼容检查约束 |
-| 单文件 | RA 和 OIS 省略 `manager`，用 `template` 指定核准的模板修订，`replace` 指定模板内已有文件的相对路径，文件名必须与 `artifact` 一致 |
+| 单文件 | RA、OIS 和 OIC 省略 `manager`，用 `template` 指定核准的模板修订，`replace` 指定模板内已有文件的相对路径，文件名必须与 `artifact` 一致 |
 | `layout="tree"` | 将 ZIP 内的文件装配到站点模板。入口包提供 [`image/`](../services/entry/image/)，探针包提供 [`site/`](../services/probe/site/)。入口镜像使用容器内固定的 `/run/loom/manager.sock`、`/run/loom/registry.sock`，由站点挂载并配置域名和路由 |
 | `layout="oiapp"` | 导入站点运行的 OIApp 服务整包。Chat 主服务包括 HTTP 服务和适配器，Registry 服务需保留已批准的发布操作。运行配置、索引和数据库归站点，沿用[首发时的实例与授权](official-services.md#一键部署-oi-registry-和-loom-chat) |
 

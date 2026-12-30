@@ -83,6 +83,28 @@ class HostSource(unittest.TestCase):
                     github.fetch(CFG["repository"],self.root/"target",actor="alice",**kwargs)
             self.assertFalse((self.root/"target").exists())
 
+    def test_service_fetches_only_the_requested_oi_binary_and_proof(self):
+        slug = "wyw-ai/loom-oi"
+        for app, metadata in (("oic", "oic-source.json"), ("ois", "source.json")):
+            requested = []
+            data = app.encode()
+            proof = dict(schema=1, commit=COMMIT, platform="linux/amd64", repository="https://github.com/" + slug,
+                         dependencies={"loom-core": "b" * 40}, size=len(data), artifact=app,
+                         sha256=source._checksum(data))
+
+            def invoke(bound, action, args, **kw):
+                self.assertEqual(action, "release_asset")
+                requested.append(args["artifact"])
+                return {metadata: json.dumps(proof).encode(), app: data}[args["artifact"]], None
+
+            with patch.object(github_access, "invoke", side_effect=invoke):
+                self.assertEqual(source.released(object(), slug, COMMIT, app), (proof, data))
+                self.assertEqual(requested, [metadata, app])
+                proof["artifact"] = "other"
+                with self.assertRaisesRegex(Refusal, "wrong_artifact"):
+                    source.released(object(), slug, COMMIT, app)
+                self.assertEqual(requested, [metadata, app, metadata])
+
     def test_source_and_release_same_revision_do_not_share_origin(self):
         reference = source.manager_zip(release.ROOT)
         proof = dict(schema=1, commit=COMMIT, platform="linux/amd64", repository=CFG["repository"],
