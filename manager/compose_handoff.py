@@ -18,7 +18,27 @@ from providers.github import canonical
 from sdk.contract import compact, digest, fields, label, new, require
 
 
+def _static_ref(environment, slot_name, slot):
+    return "slot-" + digest([environment, slot_name, slot])
+
+
 def materialize(site, changes, identities=None):
+    # Standalone observations have no parent transfer. Only apply an identity
+    # when its original site slot is intact. A changed slot needs fresh review.
+    for key, approval in (identities or {}).items():
+        if not approval["handoff"].startswith("slot-"):
+            continue
+        environment, target = approval["environment"], approval["slot"]
+        env = site.get("environments", {}).get(environment, {})
+        slot = env.get("slots", {}).get(target)
+        if not slot or _static_ref(environment, target, slot) != approval["handoff"]:
+            continue
+        unit = approval["unit"]
+        require(key == deployment_ref(environment, target) and slot.get("adopt_only")
+                and list(slot["units"]) == [unit], "handoff_conflict")
+        obs = slot["units"][unit]["observation"]
+        require(obs["identity"] == approval["original"], "handoff_conflict")
+        obs["identity"] = approval["identity"]
     for handoff, transfer in changes.items():
         env = site["environments"][transfer["environment"]]
         old = env["slots"][transfer["parent_name"]]
@@ -63,10 +83,18 @@ def review_container(db, key, *, apply=None):
         obs = conf["observation"]
         owners = [(k, t) for k, t in db.all("compose_handoff").items()
                   if t["environment"] == dep["environment"] and dep["name"] in t["slots"]]
-        require(len(owners) == 1, "handoff_conflict")
-        handoff, transfer = owners[0]
-        original = transfer["slots"][dep["name"]]["units"][name]["observation"]
-        require(obs["project"] == transfer["compose"], "handoff_conflict")
+        extra = {}
+        if owners:
+            require(len(owners) == 1, "handoff_conflict")
+            handoff, transfer = owners[0]
+            original = transfer["slots"][dep["name"]]["units"][name]["observation"]
+            require(obs["project"] == transfer["compose"], "handoff_conflict")
+        else:
+            base = slot_for(db.base_site(), dep)
+            original = base["units"][name]["observation"]
+            require(base.get("adopt_only") and original["project"] == obs["project"], "handoff_conflict")
+            handoff = _static_ref(dep["environment"], dep["name"], base)
+            extra = dict(environment=dep["environment"], slot=dep["name"])
     details = {}
     fact = live_inventory.capture_container(obs["project"], name, peer=obs.get("peer"),
                 source_files=obs.get("source_files"), local=obs.get("local"), details=details)
@@ -74,7 +102,7 @@ def review_container(db, key, *, apply=None):
     require(fact["files"] == obs["files"], "source_changed")
     require(fact["state"] == "match" and fact["ready"] is True, "health_failed")
     facts = {name: fact}
-    proposal = dict(handoff=handoff, unit=name, original=original["identity"],
+    proposal = dict(handoff=handoff, unit=name, original=original["identity"], **extra,
                     previous_identity=obs["identity"], identity=fact["identity"])
     fingerprint = digest([stamp, proposal, facts])
     result = dict(deployment=key, release_id=dep["release_id"], compose=obs["project"],
@@ -91,7 +119,8 @@ def review_container(db, key, *, apply=None):
         require(slot_for(current, dep)["units"][name]["observation"]["identity"] == fact["identity"],
                 "handoff_conflict")
         receipt = dict(at=at, scope=adoption.scope(current, dep, release), fingerprint=fingerprint,
-                       units=adoption._units(release, facts), facts=digest(facts))
+                       units=adoption._units(release, facts), facts=digest(facts),
+                       **adoption.container_proof(facts))
         db.put("adoption", key, receipt)
         db.put("adoption_history", new("review"), dict(receipt, deployment=key, container_review=proposal,
                previous=dep["release_id"], target=dep["release_id"]))
@@ -254,7 +283,8 @@ def transfer(db, key, request, *, apply=None):
                     current = {value["project"]:facts[value["project"]]}
                     value["observed_at"] = at
                     db.put("adoption", ref, dict(at=at, scope=adoption.scope(site,value,child),
-                           fingerprint=fingerprint, facts=digest(current), units=adoption._units(child,current)))
+                           fingerprint=fingerprint, facts=digest(current), units=adoption._units(child,current),
+                           **adoption.container_proof(current)))
                 elif kind == "release":
                     value["created"] = at
                 db.put(kind, ref, value)

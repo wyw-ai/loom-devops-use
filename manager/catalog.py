@@ -3,7 +3,7 @@
 import re
 import subprocess
 
-from sdk.contract import Refusal, fields, label, require
+from sdk.contract import Refusal, digest, fields, label, require
 
 from manager.store_sources import default
 
@@ -100,18 +100,23 @@ def _read_states(command):
         return ""
 
 
-def _containers(names):
+def _containers(names, instances=None):
     states = {}
     if names:
         output = _read_states([
             "docker", "inspect", "--type", "container", "--format",
             '{{.Name}} {{if and (eq .State.Status "running") .State.Health}}'
-            '{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}', "--", *names,
+            '{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}'
+            + (' {{.Id}}' if instances is not None else ''), "--", *names,
         ])
         for line in output.splitlines():
             name, _, status = line.partition(" ")
             name = name.removeprefix("/")
             if name in names:
+                if instances is not None:
+                    status, _, cid = status.partition(" ")
+                    if re.fullmatch("[a-f0-9]{64}", cid):
+                        instances[digest(name)] = digest(cid)
                 states[name] = {"running": "running", "healthy": "running", "unhealthy": "failed", "exited": "stopped",
                                 "created": "stopped", "dead": "failed"}.get(status, "unknown")
     return states
@@ -133,14 +138,15 @@ def _units(names):
     return states
 
 
-def official_status(site, grant, args):
+def official_status(site, grant, args, *, instances=None):
     """Read only the explicitly linked names in one authorized environment."""
     fields(args, "environment")
     environment = label(args["environment"])
     require(_can_view(grant, environment), "denied")
     require(environment in site["environments"], "not_found")
     links = dict(_links(site["environments"][environment]))
-    containers = _containers(sorted({v["container"] for v in links.values() if "container" in v}))
+    containers = _containers(sorted({v["container"] for v in links.values() if "container" in v}),
+                             instances=instances)
     units = _units(sorted({v["unit"] for v in links.values() if "unit" in v}))
     return dict(states={
         key: (containers.get(v["container"], "unknown") if "container" in v

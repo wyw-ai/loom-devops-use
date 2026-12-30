@@ -312,7 +312,10 @@ class Store:
             from manager.adoption import materialize as attach
             attach(site, handoffs)
         containers = self.all("compose_handoff")
-        if containers:
+        if containers or any("observation" in unit
+                             for env in site.get("environments", {}).values()
+                             for slot in env.get("slots", {}).values()
+                             for unit in slot.get("units", {}).values()):
             from manager.compose_handoff import materialize
             materialize(site, containers, self.all("compose_identity"))
         return site

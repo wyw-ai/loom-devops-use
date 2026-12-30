@@ -301,7 +301,11 @@ def capture_container(project, service, *, peer=None, source_files=None, local=N
             # Only the explicit host CLI receives this review summary, never the API or journal.
             details.update(id=row["id"], config_hash=row["hash"], networks=sorted(networks),
                            ports=sorted((row["ports"] or {}).keys()), mounts=sorted(mounts), peer=peer)
-        return _result("match", "verified", ready=True, digest=row["image"], identity=identity, files=files)
+        # The name alone can be re-used by a different container. Only the private
+        # receipt keeps this pair; neither identifier belongs in an API result.
+        container = dict(target=digest(row["name"].removeprefix("/")), instance=digest(row["id"]))
+        return _result("match", "verified", ready=True, digest=row["image"], identity=identity,
+                       files=files, container=container)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         raise Refusal("provider_unavailable") from None
 

@@ -274,6 +274,77 @@ class ComposeHandoff(TestCase):
         self.assertEqual(receipt, self.db.get("adoption", key))
         self.assertFalse(self.db.all("compose_identity"))
 
+    def test_standalone_observation_review_is_bound_to_the_original_static_slot(self):
+        key = self.transfer(self.transfer()["fingerprint"])["deployments"]["gateway"]
+        # Simulate an independently registered slot, with no group transfer.
+        parent = self.db
+        db = self.db = Store(parent.path.parent / "standalone")
+        self.addCleanup(db.close)
+        site = parent.site()
+        original = compact(site)
+        (db.path / "site.json").write_text(original)
+        dep = parent.get("deployment", key)
+        for kind, ref in (("deployment", key), ("project", dep["project"]), ("adoption", key),
+                          ("release", dep["release_id"])):
+            db.put(kind, ref, parent.get(kind, ref))
+        self.assertFalse(db.all("compose_handoff"))
+        self.facts["gateway"].update(identity=digest("replacement"),
+                container=dict(target=digest("db"), instance=digest("new")))
+        self.assertEqual(self.probe(key)["code"], "observation_drift")
+        before = db.get("deployment", key)
+        preview = compose_handoff.review_container(db, key)
+        with patch.dict(self.facts["gateway"], digest="sha256:" + digest("rebuild")), \
+             self.assertRaisesRegex(Refusal, "image_changed"):
+            compose_handoff.review_container(db, key, apply=preview["fingerprint"])
+        self.assertFalse(db.all("compose_identity"))
+        compose_handoff.review_container(db, key, apply=preview["fingerprint"])
+        self.assertEqual(before, db.get("deployment", key))
+        self.assertEqual((db.path / "site.json").read_text(), original)
+        self.assertEqual(db.get("adoption", key)["container"]["instance"], digest("new"))
+        self.assertNotIn(digest("new"), compact(self.inspect(key)))
+        reopened = db.reopen()
+        self.addCleanup(reopened.close)
+        self.assertFalse(adoption.refresh(reopened, key)["changed"])
+        self.assertEqual(self.probe(key)["health"], "healthy")
+        # A different configuration must not inherit a previous approval.
+        slot = site["environments"]["production"]["slots"][dep["name"]]
+        slot["wait"] = 999
+        (db.path / "site.json").write_text(compact(site))
+        self.assertEqual(self.inspect(key)["consistency"]["state"], "unknown")
+        self.assertEqual(db.site()["environments"]["production"]["slots"][dep["name"]], slot)
+
+    def test_existing_site_merges_registered_link_after_refresh_and_rechecks_replacement(self):
+        from manager import store, store_reuse, store_sources
+        from manager.options import Catalog
+        from manager.state import Grant
+        self.site["environments"]["production"]["catalog_links"] = dict(
+            legacy=dict(official="redis", name="Shared cache", container="legacy-api"))
+        (self.db.path / "site.json").write_text(compact(self.site))
+        key = self.transfer(self.transfer()["fingerprint"])["deployments"]["gateway"]
+        env = "production"
+        entry = store._items(store_sources.default())["redis"]
+        site = self.db.site()
+        grant = Grant(site, "@local")
+        def resolve():
+            cat = Catalog(self.db, self.db.site(), grant)
+            return store_reuse.resolve(cat, env, [entry], "install", {})["redis"]
+        with patch("manager.catalog._read_states", return_value="/legacy-api healthy " + "f" * 64) as sample:
+            self.assertEqual(resolve()["_reuse"]["kind"], "link")
+            self.facts["gateway"]["container"] = dict(target=digest("legacy-api"), instance=digest("f" * 64))
+            self.assertTrue(adoption.refresh(self.db, key)["changed"])
+            row = resolve()
+            self.assertEqual(row["deployment"], key)
+            self.assertEqual(row["management"], "observe")
+            store_reuse.verify(self.db, site, grant, env, row)
+            self.assertNotIn("legacy-api", compact(row))
+            sample.return_value = "/legacy-api healthy " + "b" * 64
+            self.assertEqual(resolve()["state"], "blocked")
+            with self.assertRaisesRegex(Refusal, "store_verification_failed"):
+                store_reuse.verify(self.db, site, grant, env, row)
+            self.facts["gateway"]["identity"] = digest("unreviewed")
+            adoption.refresh(self.db, key)
+            self.assertEqual(resolve()["state"], "blocked")
+
     def test_resample_rejects_changed_identity_image_or_mounted_file(self):
         fingerprint = self.transfer()["fingerprint"]
         for change, code in ((dict(identity=digest("new")), "stale_observation"),

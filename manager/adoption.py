@@ -27,6 +27,15 @@ def scope(site, dep, release):
                     "replicas", "bindings", "reservations", "state")}])
 
 
+def container_proof(facts):
+    """A service link may name a single observed instance, never an entire group."""
+    if len(facts) == 1:
+        fact = next(iter(facts.values()))
+        if fact.get("state") == "match" and fact.get("ready") and fact.get("container"):
+            return {"container": fact["container"]}
+    return {}
+
+
 def _units(release, facts):
     names = release["spec"]["sequence"]
     pins = unit_digests(release)
@@ -47,9 +56,24 @@ def _units(release, facts):
     return result
 
 
+def probe_only(db, site, dep):
+    slot = site["environments"].get(dep.get("environment"), {}).get("slots", {}).get(dep.get("name"), {})
+    if not dep.get("release_id") or not any(u.get("provider") == "native" and
+            (slot.get("adopt_only") or u.get("probe_only")) for u in slot.get("units", {}).values()):
+        return False
+    return runtime.probe_only(slot, db.get("release", dep["release_id"]))
+
+
 def describe(db, site, grant, dep, *, summary=False):
+    if probe_only(db, site, dep):
+        return dict(state="probe_only", blockers=["probe_only"],
+                    hint="当前适配器只能检查健康。请先接入可执行的部署配方并验证回退，再发布、重启或回滚。")
     record = db.get("adoption", dep["deployment"], False)
     if not record:
+        slot = site["environments"].get(dep.get("environment"), {}).get("slots", {}).get(dep.get("name"), {})
+        if any("observation" in u for u in slot.get("units", {}).values()):
+            return dict(state="unknown", blockers=["observed_container", "observation_missing"],
+                        hint="已有容器尚未完成身份核对，请先从执行宿主采集运行证据。")
         return None
     release = db.get("release", dep["release_id"])
     model = db.get("project", dep["project"])
@@ -187,7 +211,7 @@ def capture(db, key, *, release_id=None, apply=None):
                        version=target["revision"], revision=dep["revision"] + 1)
             db.put("deployment", key, dep)
         receipt = dict(at=now(), scope=scope(site, dep, target), facts=digest(facts),
-                       fingerprint=fingerprint, units=rows)
+                       fingerprint=fingerprint, units=rows, **container_proof(facts))
         db.put("adoption", key, receipt)
         db.put("adoption_history", new("review"), dict(receipt, deployment=key,
                previous=result["current"], target=result["target"]))
@@ -221,7 +245,10 @@ def _record(db, dep, prior, stamp, evidence):
     key = dep["deployment"]
     facts = evidence["facts"]
     changed = prior["facts"] != digest(facts)
-    receipt = dict(prior, units=evidence["units"], facts=digest(facts), at=evidence["at"])
+    # Retain the last proven association on drift. A renamed/replaced instance
+    # must not come back as an apparently healthy external link.
+    receipt = dict(prior, units=evidence["units"], facts=digest(facts), at=evidence["at"],
+                   **container_proof(facts))
     if changed:
         receipt["fingerprint"] = digest([stamp, facts])
         db.put("adoption_history", new("review"), dict(receipt, deployment=key,

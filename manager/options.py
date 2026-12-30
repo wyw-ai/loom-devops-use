@@ -90,6 +90,17 @@ class Catalog:
                 info["hint"] += " 可选 rolling，省略沿用。先查副本，再检查预览的滚动预算。"
         if kind in ("register", "switch_source"):
             info.update(optional=["manifest"], hint="用 preview(ref) 登记。仅修改清单路径时补传 manifest，应用名由引用确定。")
+        if kind == "switch_source":
+            from manager.adoption import probe_only
+            for current in self.deps.values():
+                if current["project"] != info["application"]:
+                    continue
+                slot = self.site["environments"].get(current["environment"], {}).get(
+                    "slots", {}).get(current["name"], {})
+                if (any("observation" in u for u in slot.get("units", {}).values())
+                        or probe_only(self.db, self.site, current)):
+                    info.update(readonly=True, hint="应用存在仅可观测或探测的部署，请先核实运行配方和回退方案。")
+                    break
         if kind in ("launch", "reuse", "update", "rollback"):
             info["hint"] = ("用 preview(ref) 先预览，选填项与 ref 同级，不传 changes。"
                             "新部署默认内部访问。已有入口沿用，配置节点路由用 route_set。")
@@ -110,7 +121,7 @@ class Catalog:
                 or kind in RUNTIME and not self.grant.has("intents", kind)):
             info["readonly"] = True
         dep = self.deps.get(info.get("deployment"), {})
-        if dep and kind in ("update", "rollback", "reuse", "restart", "scale", "stop", "start"):
+        if dep and kind in ("update", "rollback", "reuse", "restart", "scale", "stop", "start", "restore", "undeploy"):
             from manager.adoption import describe
             view = describe(self.db, self.site, self.grant, dep, summary=True)
             if view:

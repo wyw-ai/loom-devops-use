@@ -532,7 +532,7 @@ def query(db, site, grant, action, args):
             answer["observed_at"] = review["observed_at"] * 1000
             answer["stale"] = review["state"] != "verified"
         else:
-            answer["stale"] = now() - answer["observed_at"] > 60000
+            answer["stale"] = not answer.get("observed_at") or now() - answer["observed_at"] > 60000
     answer["pending"] = [
         oid for oid, v in db.pending().items() if v.get(kind) == key and grant.sees(v)
     ]
@@ -585,7 +585,7 @@ def add_consistency(db, site, grant, dep, result, *, summary=False):
         view = describe(db, site, grant, dep, summary=summary)
         if view:
             result["consistency"] = view
-            if view["state"] != "verified" and ("health" in result or "running_replicas" in result):
+            if view["state"] not in ("verified", "probe_only") and ("health" in result or "running_replicas" in result):
                 result.update(running_replicas=None, registered_health=result.get("health"),
                               health=view.get("observed_health", "unknown"))
 
