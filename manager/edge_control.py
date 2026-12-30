@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 import psycopg
 
-from manager import units, links as channels
+from manager import units, links as channels, edge_adopt
 from manager.links import bind, line_effect, transport_options, occupied as _occupied
 from manager.ingress import domain, matches, path
 from manager.state import Grant, now
@@ -388,6 +388,8 @@ def installer(db, site, actor, args):
     grant.approved("manage_network", {})
     check_edge(grant, edge)
     grant.approved("edge_installer", {})
+    if edge in site.get("edge_adoption", {}):
+        return edge_adopt.issue(db, site, actor, edge, _client_url(site["edge_adoption"][edge]))
     require(site.get("edge_control"), "network_unavailable")
     url = _client_url(site["edge_control"])
     with db.atomic():
@@ -418,6 +420,8 @@ def runtime_source():
 
 
 def callback(db, headers, kind, data):
+    if kind == "enroll" and isinstance(data, dict) and data.get("mode") == "existing":
+        return edge_adopt.callback(db, headers, data)
     bearer = headers.get("Authorization", "")
     require(bearer.startswith("Bearer ") and len(bearer) > 26, "denied")
     proof = _sha(bearer[7:])
@@ -720,7 +724,8 @@ def inspect(db, site, grant, scope=None):
     for name, edge in network.get("edges", {}).items():
         if grant.has("edges", name):
             edges.append(dict(edge=name, address=edge.get("address", ""), external=True,
-                              status="external", control_port=None))
+                              status="external", control_port=None,
+                              **edge_adopt.summary(db, site, name)))
             assignments = set(edge.get("tunnels", {}))
             assignments.update(r["environment"] for r in external_routes if name in r["edges"])
             for env in sorted(assignments):

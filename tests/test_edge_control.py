@@ -56,6 +56,50 @@ class PublicIngress(TestCase):
         self.assertEqual(self.call("apply", **args), done)
         return done
 
+    def test_adopt_existing_gateway(self):
+        import ast, hashlib, secrets
+        path = self.t.root / 'sample.pyz'
+        path.write_bytes(b'approved package')
+        conf = dict(manager_url='https://mgr.site.test', package=str(path.resolve()),
+                    sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+        self.site.pop('edge_control')
+        self.site.update(network=dict(edges=dict(east=dict(address='192.0.2.1'))),
+                         edge_adoption=dict(east=conf))
+        self.t.write()
+        def issue(actor='operator'):
+            result = edges.installer(self.db, self.site, actor, dict(edge='east'))
+            source = result['install_script']
+            compile(source, 'script', 'exec')
+            line = next(s for s in source.splitlines() if s.startswith('url,edge,ticket,expected='))
+            return ast.literal_eval(line.split('=',1)[1])[2]
+        def report(key, phase, **kw):
+            return edges.callback(self.db, {'Authorization':'Bearer '+key}, 'enroll',
+                                  dict(mode='existing',edge='east',phase=phase,**kw))
+        with self.assertRaises(Refusal):
+            issue('bot')
+        invalidated, key = issue(), issue()
+        with self.assertRaises(Refusal):
+            report(invalidated, 'download')
+        self.assertEqual(report(key,'download'), path.read_bytes())
+        path.write_bytes(b'wrong')
+        with self.assertRaises(Refusal):
+            report(key,'download')
+        session = secrets.token_urlsafe(32)
+        claim = hashlib.sha256(session.encode()).hexdigest()
+        params = dict(claim=claim,snapshot='a'*64,public_key='A'*43+'=')
+        report(key,'claimed',**params)
+        for fn in [issue,lambda: report(key,'claimed',**params),lambda:report(key,'invitation'),
+                   lambda:report(session,'switched')]:
+            with self.assertRaises(Refusal):
+                fn()
+        self.assertEqual(report(session,'invitation'),{})
+        report(session,'paired')
+        self.assertEqual(self.call('inspect',view='network')['edges'][0]['adoption'],'paired')
+        self.assertFalse(self.db.get('edge_identity','east',False))
+        self.assertFalse(edges.desired(self.db)['edges'])
+        with patch('manager.edge_adopt.now',return_value=now()+3700000),self.assertRaises(Refusal):
+            report(session,'registered')
+
     def east(self, **options):
         self.change("edge_add", edge="east", address="192.0.2.1", environment="team", **options)
 

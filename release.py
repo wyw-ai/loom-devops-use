@@ -78,6 +78,7 @@ def build(output):
         "manager/rollout.py",
         "manager/surface.py",
         "manager/edge_control.py",
+        "manager/edge_adopt.py",
         "manager/links.py",
         "manager/gateways.py",
         "manager/builds.py",

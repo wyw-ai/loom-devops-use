@@ -293,6 +293,11 @@ function showEdges(key,v){
   else pageButton('关联环境',!e.external&&canNet('line_bind')?()=>networkEditor('line_bind',e):null);
   const tools=[];
   if(!e.identity&&!e.external&&networkState.can_issue_installer)tools.push(button('获取新安装命令',()=>showInstaller(e.edge),'normal','terminal'));
+  if(e.can_adopt&&networkState.can_issue_installer)tools.push(button('接入已有网关',()=>showInstaller(e.edge),'normal','terminal'));
+  if(e.adoption&&!e.can_adopt){
+    const steps={claimed:'节点已回连，等待 OIS 配对',paired:'OIC 已配对',registered:'edge-use 已注册',tunnel:'线路已连通',verified:'回源已验证',switched:'节点已报告切换',restored:'节点已报告回退'};
+    tools.push(node('small','',steps[e.adoption]||'等待回连'));
+  }
   const more=node('details','secondary');
   if(!e.external&&e.identity&&networkState.can_issue_installer&&canNet('edge_reset'))
     more.append(node('summary','','更多操作'),node('p','guidance','重置身份会中断本节点的现有流量，重新安装并回调成功后才能恢复。'),
@@ -352,8 +357,11 @@ async function showInstaller(edge){
       download=link(installerUrl,'下载安装脚本');
       download.download='devops-edge-install.py';
     }
-    const lines=networkState.lines.filter(l=>l.edge===edge);
+    const existing=data.mode==='existing';
+    const lines=existing?[]:networkState.lines.filter(l=>l.edge===edge);
     const setup=node('div','line-setup');
+    if(existing)setup.append(node('p','','仅在已有公网节点执行。先核对下面的安装包摘要，备份原配置并验证回退后再切换线路。'),
+      node('small','','SHA-256 '+data.sha256));
     for(const key of uniqueValues(lines,l=>l.transport)){
       const ports=uniqueValues(lines.filter(l=>l.transport===key&&l.control_port),l=>transportPort(l));
       setup.append(node('p','',node('b','',transportName(key)),' · ',ports.length?'请放行 '+ports.join('、')+'。':null,transports[key]?.setup));
