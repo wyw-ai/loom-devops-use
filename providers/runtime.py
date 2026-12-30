@@ -381,7 +381,31 @@ def current(name):
     return row
 
 
+def probe_only(slot, release):
+    """An observation-only native adapter has no lifecycle operations.
+
+    A captured offline binary named by a snapshot placeholder in an adoption
+    slot records identity, not a runnable revision. Normal native recipes,
+    Compose transfers and OIC installations are unaffected.
+    """
+    doc = release.get("spec", {}).get("document", {})
+    for name, conf in slot.get("units", {}).items():
+        if conf.get("provider") != "native":
+            continue
+        if conf.get("probe_only") is True:
+            return True
+        unit = doc.get("units", {}).get(name, {})
+        artifact = doc.get("artifacts", {}).get(unit.get("artifact"), {})
+        if (slot.get("adopt_only") and unit.get("provider") == "native"
+                and artifact.get("kind") == "binary" and artifact.get("source") == "offline"
+                and artifact.get("version") == "snapshot"):
+            return True
+    return False
+
+
 def action(site, slot, dep, release, name, intent, key):
+    require(intent == "probe" or not probe_only(slot, release), "adoption_blocked",
+            blockers=["probe_only"])
     if "data_service" in slot:
         from providers import data_service
         return data_service.action(site, slot, dep, release, name, intent)

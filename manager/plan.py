@@ -117,6 +117,8 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
         require(not dep.get("handed_off"), "group_frozen")
         if action in ("publish", "deploy", "rollback", "change_runtime", "restore", "undeploy"):
             from manager import fleet
+            from manager.adoption import probe_only
+            require(not probe_only(db, site, dep), "adoption_blocked", blockers=["probe_only"])
             require(not any(j.get("deployment") == existing and fleet.live(j)
                             for j in db.all("fleet_job").values()), "host_in_use")
             if not (action == "change_runtime" and args.get("intent") == "restart"):
@@ -178,7 +180,8 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
         if model and (model["source"], model["manifest"]) != (record["source"], path):
             from manager import adoption, source_binding
             for key, deployment in members.items():
-                if deployment["project"] != project or not db.get("adoption", key, False):
+                if deployment["project"] != project or not (db.get("adoption", key, False)
+                        or adoption.probe_only(db, site, deployment)):
                     continue
                 require(grant.sees(deployment) and grant.has("actions", "status"), "denied")
                 view = adoption.describe(db, site, grant, deployment, summary=True)

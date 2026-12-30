@@ -154,6 +154,8 @@ def inventory(db, site, grant, key):
         for item in items:
             if review["blockers"]:
                 item["actions"] = [a for a in item["actions"] if a == "logs"]
+            if review["state"] == "probe_only":
+                continue
             evidence = by_name.get(item["unit"])
             if not evidence or review["state"] == "unknown":
                 item["health"] = "unknown"

@@ -33,6 +33,8 @@
 
 拆分接管的容器只读取运行证据。若返回 `observation_drift` 或 `observation_unverified`，请查 `inspect` 的 `consistency`，缺少核验不代表业务宕机。身份变化需由执行宿主复核，不能通过重启或反复探测消除。
 
+当 `consistency.state=probe_only`，适配器只能检查健康。保留探测结果，说明缺少可执行的部署配方，并停止重启、发布或回滚尝试。`observed_container` 表示只能观测原容器。两种情况下均应保留现有实例，核对来源、运行配置和回退方案后再变更管理方式。
+
 ### 写代码前查开发约定
 
 `docs` 单独开放，站点侧检查 `discover`。仅检索随当前版本交付的[开发指南](../../agent-guide.md)、[部署约定](../../application-deployment.md)、共享契约和样例。调用者只能传入索引中的逻辑文档 ID。原文只供开发参考，不证明当前部署状态或发布授权。查询不生成计划，不触发构建，不读取用户仓库或站点配置。

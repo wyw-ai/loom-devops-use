@@ -69,7 +69,10 @@ class ObservedContainers(unittest.TestCase):
     def test_read_only_receipt_is_stable_and_not_a_rollback_certificate(self):
         result = self.enroll(source_files=[str(self.file)])
         self.assertEqual(result, dict(state="match", reason="verified", digest=self.image, ready=True,
+                                      container=dict(target=digest("team-api"), instance=digest(self.api["id"])),
                                       identity=self.obs["identity"], files=[sha(self.file)], rollback_verified=False))
+        self.assertNotIn(self.api["id"], compact(result))
+        self.assertNotIn("team-api", compact(result))
         self.api["mounts"].reverse()
         self.api["networks"]["team_default"]["Aliases"].reverse()
         self.assertEqual(self.read(), result)

@@ -84,8 +84,26 @@ def _ready(cat, dep):
             and not {"unit_unavailable", "source_conflict"}.intersection(review["blockers"]))
 
 
-def _deployments(cat, environment, entry, binding, cache):
-    slots = cat.site["environments"][environment].get("slots", {})
+def _states(cat, environment, cache):
+    if "links" not in cache:
+        cache["instances"] = {}
+        cache["links"] = links.official_status(cat.site, cat.grant, dict(environment=environment),
+                                                instances=cache["instances"])["states"]
+    return cache["links"]
+
+
+def _aliases(cat, env, environment, entry):
+    if not _official(entry) or not links._can_view(cat.grant, environment):
+        return {}
+    return {digest(link["container"]): key for key, link in links._links(env)
+            if link["official"] == entry["id"] and "container" in link}
+
+
+def _deployments(cat, environment, entry, binding, cache, claimed):
+    env = cat.site["environments"][environment]
+    slots = env.get("slots", {})
+    aliases = _aliases(cat, env, environment, entry)
+    releases = cache.setdefault("releases", {})
     for ref, dep in cat.deps.items():
         app = dep["project"]
         if dep["environment"] != environment or app not in cat.apps:
@@ -100,10 +118,24 @@ def _deployments(cat, environment, entry, binding, cache):
         if not direct and not slot.get("adopt_only"):
             continue
         rid = dep.get("release_id")
-        if rid and rid not in cache:
-            cache[rid] = cat.db.get("release", rid, False)
-        release = cache.get(rid) or {}
-        if not direct and not _observed(source, entry, slot, release):
+        if rid and rid not in releases:
+            releases[rid] = cat.db.get("release", rid, False)
+        release = releases.get(rid) or {}
+        proof = None
+        units = slot.get("units", {})
+        observed = len(units) == 1 and "observation" in next(iter(units.values()))
+        if aliases and observed and slot.get("adopt_only"):
+            records = cache.setdefault("observations", {})
+            if ref not in records:
+                records[ref] = (cat.db.get("adoption", ref, False) or {}).get("container", {})
+            receipt = records[ref]
+            target = receipt.get("target")
+            if target in aliases:
+                # Once an observed deployment owns this target, a stale receipt
+                # or an identically named replacement cannot revive it as a link.
+                claimed.add(target)
+                proof = receipt
+        if not direct and not proof and not _observed(source, entry, slot, release):
             continue
         valid = (release.get("source") == src and release.get("project") == app
                  and release.get("release_id", rid) == rid and release.get("revision")
@@ -111,7 +143,16 @@ def _deployments(cat, environment, entry, binding, cache):
                  and _ready(cat, dep))
         meta = dict(application=app, deployment=ref, slot=dep["name"], source=src,
                     revision=release.get("revision"), release_id=rid)
-        yield _Instance("deployment", app + " / " + dep["name"], bool(valid), meta, meta)
+        if observed:
+            meta["management"] = "observe"
+        if proof:
+            states = _states(cat, environment, cache)
+            valid = (valid and states.get(aliases[target]) == "running"
+                     and proof.get("instance") and cache["instances"].get(target) == proof["instance"]
+                     and source.get("store_key", entry.get("key")) == entry.get("key")
+                     and source.get("official", entry["id"]) == entry["id"])
+        yield _Instance("deployment", app + " / " + dep["name"], bool(valid),
+                        [meta, proof] if proof else meta, meta)
 
 
 def _resources(cat, env, environment, entry):
@@ -138,22 +179,24 @@ def _resources(cat, env, environment, entry):
                                 [ref, owner.get("release_id"), offer], {})
 
 
-def _linked(cat, env, environment, entry, cache):
+def _linked(cat, env, environment, entry, cache, claimed):
     if not _official(entry) or not links._can_view(cat.grant, environment):
         return
     for key, link in links._links(env):
         if link["official"] != entry["id"]:
             continue
-        if "links" not in cache:
-            cache["links"] = links.official_status(cat.site, cat.grant, dict(environment=environment))["states"]
-        yield _Instance("link", link["name"], cache["links"].get(key) == "running", [key, link], {})
+        if "container" in link and digest(link["container"]) in claimed:
+            continue
+        states = _states(cat, environment, cache)
+        yield _Instance("link", link["name"], states.get(key) == "running", [key, link], {})
 
 
 def _step(cat, environment, entry, mode, selection, cache):
     env = cat.site["environments"][environment]
     binding = env.get("store_bindings", {}).get(entry.get("key"))
     step = dict(id=entry["id"], name=entry["name"], kind="app", state="blocked")
-    managed = list(_deployments(cat, environment, entry, binding, cache.setdefault("releases", {})))
+    claimed = set()
+    managed = list(_deployments(cat, environment, entry, binding, cache, claimed))
     if managed and mode != "install":
         # A historical observation can't be used as a build recipe.
         if any(env["slots"].get(row.public["slot"], {}).get("adopt_only") for row in managed):
@@ -167,7 +210,7 @@ def _step(cat, environment, entry, mode, selection, cache):
         external = list(_resources(cat, env, environment, entry))
         rows = [r for r in external if r.ready]
         if not rows:
-            external.extend(_linked(cat, env, environment, entry, cache))
+            external.extend(_linked(cat, env, environment, entry, cache, claimed))
             rows = [r for r in external if r.ready]
         found = found or bool(external)
     if not found and not (selection and selection.startswith("reuse-")):
@@ -195,6 +238,8 @@ def _step(cat, environment, entry, mode, selection, cache):
     if kind == "deployment":
         step.update(next(iter(choices.values())).public)
         hint = f"复用已有健康部署 {names}，保留当前版本。"
+        if step.get("management") == "observe":
+            hint += "该部署仅可观测，更新前需核实来源、运行配置和回退方案。"
     else:
         label = "共享资源" if kind == "resource" else "外部服务"
         hint = f"已确认{label} {names} 可用。仅核对运行状态，不接管或更改连接。"

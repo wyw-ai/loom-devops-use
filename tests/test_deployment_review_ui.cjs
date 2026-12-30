@@ -98,6 +98,17 @@ async function test(page){
   await $('planView').getByText('预检通过').waitFor();
   assert.ok(await $('confirm').isEnabled());
   await fits();
+  await page.keyboard.press('Escape');
+  dep.consistency={state:'probe_only',blockers:['probe_only'],hint:'当前适配器只能检查健康。'};
+  await $('reload').click();
+  await $('list').getByText('仅可探测').waitFor();
+  assert.equal(await $('overview').getByText('更换来源').count(),0);
+  await $('list').locator('.review-link').click();
+  await review.getByText('当前适配器只能检查健康。').waitFor();
+  assert.equal(await $('change').isDisabled(),true);
+  assert.equal(await $('details').getByText('重启',{exact:true}).count(),0);
+  assert.equal(await $('details').getByText('回滚版本').count(),0);
+  await fits();
   assert.deepEqual(errors,[]);
 }
 

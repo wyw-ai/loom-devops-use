@@ -1041,7 +1041,7 @@ function summary(d){
     if(d.remote_replicas)root.append(node('p','guidance','更新或回滚前，请在「主机」中将此部署的远程副本缩至零。重启只作用于原部署。'));
     if(d.consistency){
       const review=reviewPanel(d.consistency);
-      if(d.consistency.source_binding?.state!=='bound'&&projectRows().some(r=>r.project===d.project)){
+      if(d.consistency.source_binding&&d.consistency.source_binding.state!=='bound'&&projectRows().some(r=>r.project===d.project)){
         review.append(button('查看更新来源',()=>{
           $('drawer').close();
           return showPage('project',d.project,'info');
