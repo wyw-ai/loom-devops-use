@@ -14,7 +14,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, ExitStack
 from http.client import HTTPConnection
 from pathlib import Path
 
@@ -366,9 +366,16 @@ class Runtime:
                     self.start_ra(str(self.root / "allocations" / (allocation + ".url")))
                 if app != "devops":
                     self.probe(app)
+                    self.confirm_seed(db, dep)
                 self.reused.add(app)
             except (Refusal, OSError, KeyError, ValueError, subprocess.SubprocessError) as e:
                 self.issues[app] = getattr(e, "code", "resume_failed")
+
+    def confirm_seed(self, db, dep):
+        if dep and dep.get("health") == "unknown" and (self.root / "before-registry.json").exists():
+            with db.atomic():
+                require(db.get("deployment", dep["deployment"]) == dep, "deployment_changed")
+                db.put("deployment", dep["deployment"], dict(dep, health="healthy", observed_at=int(time.time()*1000)))
 
     def report(self, results):
         status = dict(state="ready", components=results)
@@ -385,11 +392,19 @@ class Runtime:
                 continue
             try:
                 self.probe(app)
+                if app == "devops" and app in results and (self.root / "before-registry.json").exists():
+                    with closing(self.reopen()) as db:
+                        self.confirm_seed(db, db.get("deployment", deployment_ref(ENV, app)))
                 if app not in results:
                     results[app] = install(port, app)
                     self.probe(app)
             except (Refusal, OSError, subprocess.SubprocessError) as e:
                 self.issues[app] = getattr(e, "code", "bootstrap_failed")
+        if getattr(self, "registry", None) and not self.issues and "registry" not in results:
+            try:
+                results["registry"] = install(port, "registry")
+            except (Refusal, OSError, subprocess.SubprocessError) as e:
+                self.issues["registry"] = getattr(e, "code", "registry_bootstrap_failed")
         if target and not self.issues:
             # Leave the console available for fixing a missing or ambiguous
             # delivery. Never submit a partial or substitute plan.
@@ -435,16 +450,29 @@ def serve(root, cfg, stopping):
         save(root / "status.json", dict(state="starting"))
         runtime = Runtime(root, cfg)
         errors = []
-        with closing(Store(root)) as db:
+        with closing(Store(root)) as db, ExitStack() as services:
+            from host import seed_registry
             runtime.recipes.configure(db, HERE, UNITS)
             site = configure(root, cfg, runtime.realm, runtime.ids, runtime.recipes)
+            runtime.registry = seed_registry.lane_for(root.parent, runtime.realm)
+            if runtime.registry:
+                from host import registry_service
+                require("registry" in runtime.recipes.packages, "registry_recipe_missing")
+                registry_service.configure(site, runtime.registry)
             runtime.sources = {s["project"]:s["revisions"][s["current"]]["digest"] for s in site["sources"].values()}
             path = root / "site.json"
             if not path.exists():
                 save(path, site)
             saved = json.loads(read(path))
-            pin(registered, json.dumps(dict(site_id=str(db.site_id), site=digest(saved),
-                                           console=digest(os.environ["LOOM_DEVOPS_LOCAL_CONSOLE"]))))
+            def registration(profile):
+                return dict(site_id=str(db.site_id), site=digest(profile),
+                            console=digest(os.environ["LOOM_DEVOPS_LOCAL_CONSOLE"]))
+            if runtime.registry and ((root / "registry-upgrade.json").exists() or "distributions" not in saved):
+                seed_registry.migrate_site(db, runtime, site, saved, configure, registration)
+                saved = site
+            if not registered.exists():
+                save(registered, registration(saved))
+            require(json.loads(read(registered)) == registration(saved), "binding_changed")
             if saved != site and runtime.recipes.packages:
                 # Materializing another pinned source after authorization may
                 # only extend the original profile. Compare a full projection of
@@ -455,6 +483,8 @@ def serve(root, cfg, stopping):
                 if pending and not runtime.recipes.missing.keys() - pending.keys():
                     previous = configure(root, cfg, runtime.realm, runtime.ids,
                                          SimpleNamespace(packages=prior, missing=pending))
+                    if runtime.registry:
+                        registry_service.configure(previous, runtime.registry)
                     if previous == saved:
                         save(path, site)
                         save(registered, dict(site_id=str(db.site_id), site=digest(site),
@@ -464,6 +494,8 @@ def serve(root, cfg, stopping):
                 # Never replace the active grant, pin a new release or silently
                 # reassign a running deployment during Compose startup.
                 runtime.issues["delivery"] = "standard_site_changed"
+            if runtime.registry and not runtime.issues:
+                services.callback(registry_service.start(runtime.registry).close)
             from manager import store_native
             runtime.reopen = db.reopen
             for app, record in db.all(store_native.KIND).items():
@@ -492,6 +524,10 @@ def serve(root, cfg, stopping):
                 runtime.resume(db)
                 if not runtime.issues:
                     runtime.recipes.resume(db, runtime.sources, runtime.issues)
+                    if runtime.registry and not runtime.issues:
+                        dep = db.get("deployment", deployment_ref(ENV, "registry"), False)
+                        if dep and dep.get("state") == "running":
+                            runtime.reused.add("registry")
                 http.start()
                 threading.Thread(target=bootstrap, daemon=True).start()
                 while not stopping.wait(.06):

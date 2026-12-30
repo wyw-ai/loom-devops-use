@@ -1,4 +1,12 @@
-# Polaris-B 的 OI Registry 发布与设备接入
+# OI Registry 发布与设备接入
+
+## 标准 OI 与独立站点
+
+新装标准 OI 或用包含该功能的种子更新已有标准环境时，由种子维护专用发布授权、只读目录与下载入口。标准站点复用原来的卷、站点和 OIS 身份。确认 Registry 已就绪后，在分发仓库选择源码构建，预览并确认。构建成功后再确认分发。已有 CI 候选可以直接预览分发。
+
+独立部署沿用下方的站点策略。可参考 [构建 socket](../catalog/registry-executor.socket) 和 [执行服务](../catalog/registry-executor@.service)，使用独立构建账号。发布器策略的 source_build.repositories 列出已有策略中的仓库键，source_build.argv 指向 Python、catalog/build_socket.py、forward 和套接字路径。执行器读写隔离缓存，通过固定提交取得源码。私有仓库应使用获准的签收通道或可信镜像，禁止把发布身份交给构建器。站点可在 distributions 的具体目标下设置 recipe_sources，将软件源 ID 绑定到已审核的软件源 URL。构建时会取有效订阅和发布策略的交集。
+
+Agent 先查询 `options(intent="build", target="registry")`，指定 application 和 package_kind 后按 ref 预览。成功回执的 distribution_options 直接用于查询确切的分发选项。首发的成员先上架。更新已有关联成员时，一次分发预览包含派生 Bundle。检查实际摘要和设备版本，避免重复发布。
 
 [可构建的应用、Bundle 和前置条件](../catalog/BUILD.md) · [构建工作流](../.github/workflows/registry-build.yml) · [设备命令](https://github.com/wyw-ai/loom-oi/blob/main/docs/spec/reference/cli.md)
 
@@ -8,7 +16,7 @@
 
 1. 来源仓库在 main 有相应路径变动时构建，也可在 main 手动触发。可访问 DevOps 构建器的仓库可调用可复用工作流。公开的 loom-oi 使用本仓库的 [Registry 工作流](https://github.com/wyw-ai/loom-oi/blob/main/.github/workflows/registry.yml)，上传目标由站点提供的 `LOOM_SERVER_HOST` 指定。普通 CI 版本取提交的 UTC+08 日期和 `1000 + 100 × 工作流运行序号`，每批留出 99 个后续版本号供 Bundle 重组等派生发布。调用方确认只有特定配方受影响时可向 `packages` 目标传入逗号分隔的 `packages` 配方名，省略时构建该目标的所有配方。同一次运行的不同平台与重试沿用原版本。Windows Code Mode 使用独立的 Windows Runner 和 MSVC，先解压成品并通过启动和 Lua 求值检查。
 2. 上传作业通过 GitHub OIDC 向 `https://devops-b.canfuu.com/registry/v1/upload` 分块交付。接收端核对工作流、仓库身份、可见性、提交、发布者、归档坐标和通道。在站点策略的 `repositories.loom-oi` 配置 `"native_registry_workflow": true` 后，该来源只接受自身 main 上 `.github/workflows/registry.yml` 的直接作业，其他来源仍须满足各自的原工作流约束。受管包进入私有候选区。日志中的 `delivered` 只能证明交付。站点当前保留未列入 `managed` 的获准包的直接发布路径，迁入时须明确覆盖相关 App 和 Bundle。服务端 Release 仍按[来源交付流程](update-sources.md)处理。
-3. 已发布版本来自站点制品元数据及通道清单。候选按种类、包名、版本、来源仓库和提交组织。所需平台未到齐时，目录可以有候选，仍无法确认分发。若没有候选，先查来源 CI 与站点签收。当前管理台和 Agent 只消费已交付的候选，不会凭空触发 GitHub 构建。
+3. 已发布版本来自站点制品元数据及通道清单。候选按种类、包名、版本、来源仓库和提交组织。所需平台未到齐时，目录可以有候选，仍无法确认分发。若没有候选，先查来源 CI 与站点签收。没有匹配的 CI 候选时，可在支持源码构建的站点单独预览和提交构建。仅查询不会触发构建。
 4. 预览 filesystem 时，站点用同平台、架构下已发布的最新 Workspace Bundle 和固定摘要的成员归档重建。保留 workspace、shell、skills 的版本、文件和声明，替换 filesystem。实际影响集合按清单解析。核对两个平台的 App 和 Bundle，允许派生 Bundle 使用独立的新版本。若该 Bundle 从未发布，先交付所有成员并单独发布首份 Bundle，站点不会猜测组合关系。
 5. 确认整批后，发布进程通过 OIS 调用指定 Registry 实例的 `publish_package` 和 `publish_bundle`。逐项核对发布者、种类、包名、版本、平台、架构和 SHA-256。全部匹配才替换制品访问清单。回查 DevOps 目录、两台 OIS 的可见版本与实际摘要，按[验收标准](spec/goals/acceptance.md#distribution)区分已签收、已上架、可下载和已安装。管理台显示的站点目录本身不能证明外部下载成功。
 

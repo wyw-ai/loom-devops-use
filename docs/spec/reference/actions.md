@@ -129,11 +129,17 @@ DevOps OIApp 在未指定页大小时分别取 4 条目录、6 条候选、5 条
 | 调用 | 如何决策 |
 | --- | --- |
 | `inspect(view="distribution", application="filesystem")` | 核对 `registries`、`can_publish` 和分平台 `items`。当前版本、提交、仓库与摘要在顶层，候选在 `candidate`。首次分发可没有已发布版本。App 的 `dependents` 为关联 Bundle，Bundle 的 `packages` 固定各成员的版本和摘要 |
+| `options(intent="build", target="registry")` | 查看可构建的配方和平台。按注册仓库、软件源、获准包范围和发布端配方过滤。可用 `query` 搜索。只列配方时不生成预览引用 |
+| `options(intent="build", target="registry", application="filesystem", package_kind="app", registry=…)` | 获取主线提交、目标版本、平台及涉及的包。多来源时先核对仓库和平台。按 `preview → apply → get_operation` 构建到候选区，核对成功状态和各平台摘要。如果操作范围仅限构建，到此结束 |
 | `options(intent="distribute", target="registry", registry=…, application="filesystem", package_kind="app")` | 只选获准的目标提交、版本和平台集合。已签收的单平台包可能仍缺其他平台。无匹配时报告所缺的候选或授权，不能擅自用部署更新或设备升级代替 |
 | `preview(ref=…)` | 使用本次候选的原始引用。核对 `items` 的平台、`previous`、新版本与 SHA-256，展开关联 Bundle 成员。只读时止步。仅 `state=ready` 且 `approval=approved` 并符合用户意图才可确认 |
 | `apply(plan_ref=…, confirm=true)` | 提交整批。按返回的有效期操作，当前为 300 秒。不可自行增删平台或 Bundle。计划过期或目标变化时重新检查和预览 |
 | `get_operation(operation_id=…)` | 无操作号时只传原 `plan_ref`。排队或执行中继续查原操作。单项 `acknowledged` 表示签收。整批 `succeeded` 后再回查目录中的版本、平台、成员和摘要。失败或未确认要说明原操作和缺少的回执 |
-| `history(view="distribution", registry=…, application="workspace", package_kind="bundle")` | 查询涉及该软件包的批次，包括由其他成员触发的重建。遇到 `refresh_error` 保留操作号稍后复查。可用 `diagnose(operation_id=…)` 查询分发状态 |
+| `history(view="distribution", registry=…, application="workspace", package_kind="bundle")` | 查询源码构建、上架和回退批次，包括由其他成员触发的重建。遇到 `refresh_error` 保留操作号稍后复查。可用 `diagnose(operation_id=…)` 查询原操作 |
+
+用户要求从源码更新并上架时，分别确认构建和分发。构建成功后依次把 `distribution_options` 的每项作为 `options` 入参，沿用其中的 `release_id` 精确选择候选。分发预览要匹配本次构建的包名、版本、来源提交、平台和摘要。若已有符合要求的 CI 候选，可直接从分发预览开始。更新成员时，分发预览自动列出受影响的已发布 Bundle 和新的固定成员，不再单独构建这些 Bundle。首次构建 Bundle 时选 `package_kind="bundle"`，先分发其尚未上架的成员，再预览和发布 Bundle。两种操作均不改设备。
+
+查询构建配方没有返回结果时查看 `errors` 和 `hint`。源码不可达检查仓库和授权，发布端未装配构建服务时仍可分发已签收的 CI 候选。源码或授权变化导致 `stale_option` 或 `stale_plan` 时重新查询和预览。提交遇到超时先按原计划号核实，避免创建重复构建。
 
 查询、预览及追踪要求站点 `actions` 包含 `distribution_read`，且 `registries`、`packages` 范围覆盖目标仓库及整批受影响的包。确认还要求 `actions` 和 `approvals` 都含 `distribute`。可用 `distribution_only` 限制允许发起的提交和版本。见[配置示例](../../registry.md#setup)。无候选与无权查看可能表现相同。遇到 `unpublished_dependency` 先核实缺少的成员，`unmanaged_dependency` 交管理员核对关联包范围，`immutable_conflict` 须换新版本，`not_accepted` 先核对原批次和站点进程，禁止盲目重发。
 

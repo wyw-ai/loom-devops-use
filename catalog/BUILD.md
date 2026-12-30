@@ -17,6 +17,38 @@ python -B -m unittest tests.test_registry_build
 - Polaris-B 的 CI 和站点临时发布统一按提交时间的 UTC+08 日历日编号，CI 第三段使用 `1000 + 100 × 工作流运行序号`，后续 99 个号留给同日派生发布，1 到 999 留给当天的临时发布。未传入版本的本地构建默认取提交的 UTC 年、月乘 100 加日、Unix 秒数。站点发布使用三段十进制数字，每段都不加前导零，例如 `2026.123.4` 表示 1 月 23 日的第 4 次发布。重建已发布的版本时，使用原来的提交、构建器与工具链。内容变更时使用更高的版本。
 - 每次成功构建都会更新输出目录中的 `manifest.json`，仅列出本次构建选中的制品。归档路径相对于清单。相同的发布者、类型、名称、版本、平台和架构只允许写入同一份字节。发布器独立验证来源、权限、长度和 SHA-256。
 
+## 复用已接入的 build-use 节点
+
+标准安装使用隔离的本机构建进程。已有构建机可由站点操作员选择 [OI 执行适配器](build_oi_executor.py)。采用该模式时，站点和构建机均需受信任的 DevOps 源码目录，包含 `catalog`、`providers` 和 `sdk`。下面以能交叉编译两个平台的 Linux 主机为例，目录与身份按实际接入情况填写。
+
+1. 在节点安装支持 `versioned` 的 build-use。为本地 Git 仓库配置名为 `filesystem-dual` 的配方，固定 `repository: wyw-ai/loom-oi`、`checkout`、`refs` 和可选的 `fetch`。设置 `versioned: true`、`command: [python3, -Bu, /opt/loom-devops-use/catalog/build_oi_executor.py, package, filesystem, local, linux, windows]`、`outputs: [registry-release.tar]`。版本由节点通过 `LOOM_BUILD_VERSION` 传给固定命令。
+2. 在发布服务的策略中配置 `source_build.repositories` 为 `["loom-oi"]`，`source_build.packages` 为 `["app/filesystem"]`，`source_build.argv` 为 `["/usr/bin/python3", "-Bu", "/opt/loom-devops-use/catalog/build_oi_executor.py", "dispatch", "/etc/loom/build-routes.json"]`。每个开放配方都应有对应映射。构建 Bundle 时同时允许其成员。
+3. 写入站点私有映射文件。发布者需与站点及本机配方一致。使用独立 OIS 消费身份，授权指定构建实例的六个动作。仅服务账号可读取授权文件。
+
+```json
+{
+  "publisher": "local",
+  "build_oi": {
+    "url": "https://ois.example.org",
+    "instance_id": "ois_example",
+    "grant_file": "/etc/loom/build-reader.key"
+  },
+  "recipes": {
+    "filesystem": {
+      "instance_ref": "inst-example",
+      "host": "builder-1",
+      "platform": "linux/amd64",
+      "requires": ["go", "git"],
+      "repository": "wyw-ai/loom-oi",
+      "recipe": "filesystem-dual",
+      "platforms": ["linux", "windows"]
+    }
+  }
+}
+```
+
+适配器按 OIS 目录匹配指定实例、主机平台、工具与配方。重试沿用同一任务号。节点回执必须匹配提交、版本、配方和仓库。整份归档长度和 SHA-256 校验通过后，发布服务继续核对各平台 ZIP、清单与 Bundle 依赖。构建只生成候选，上架仍需通过 DevOps 确认。
+
 ## 构建环境
 
 使用 Git、Python 3.11 以上及 PyYAML 6.0.3。Go worker 使用 Go 1.26.3，关闭 CGO。

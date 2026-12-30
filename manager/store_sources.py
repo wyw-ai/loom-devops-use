@@ -150,6 +150,8 @@ def fetch(db, actor, url, revision):
         if data.get("recipes"):
             from manager import store_native
             store_native.subscribe(source, data, root, db.base_site(), actor)
+        from manager import registry_recipes
+        registry_recipes.subscribe(source, root)
         return source
 
 

@@ -137,6 +137,8 @@ def directory(db, site, grant, args, action, *, lookup=None):
         configs = {rid: configs[rid]}
     registries = [dict(registry=k, title=v.get("title", k)) for k, v in configs.items()]
     if action == "history":
+        from manager import registry_build
+
         rows = [
             record
             for record in db.all("distribution_operation").values()
@@ -144,12 +146,18 @@ def directory(db, site, grant, args, action, *, lookup=None):
             and any(matches(args, dict(r, registry=record["registry"])) for r in record["items"])
             and all(identity(r) in configs[record["registry"]]["packages"] for r in record["items"])
         ]
+        rows.extend(
+            record for record in db.all("registry_build_operation").values()
+            if registry_build.visible(configs.get(record["registry"]), record) and matches(args, record)
+        )
+        rows.sort(key=lambda row: row["created"], reverse=True)
         result = page(rows, args)
         for i, row in enumerate(result["items"]):
             if row["status"] in TERMINAL:
                 continue
             try:
-                result["items"][i] = command(
+                refresh = registry_build.command if row["intent"] == "build" else command
+                result["items"][i] = refresh(
                     db, grant.actor, "get_operation", dict(operation_id=row["operation_id"])
                 )
             except Refusal as exc:
@@ -221,13 +229,13 @@ def directory(db, site, grant, args, action, *, lookup=None):
         return page(
             choices,
             args,
-            next="preview" if choices else "inspect",
+            next="preview" if choices else "options",
             hint="用 ref 预览本次上架及依赖变化，设备保持原版本。"
             if choices
-            else "当前没有匹配的已签收新版。用 inspect(view=distribution) 核对仓库和包名。",
+            else "当前没有匹配的已签收新版。可用 options(intent=build,target=registry,application=包名) 从源码构建候选，再单独预览上架。",
         )
     return page(rows, args, registries=registries, can_publish=allowed(grant),
-                hint="上架选 distribute。回退推荐选 withdraw，均用 target=registry。"
+                hint="源码构建选 build，候选上架选 distribute。回退推荐选 withdraw，均用 target=registry。"
                      "先查 inspect(view=releases, application=包名) 的 recommended 和 release_id。")
 
 

@@ -58,7 +58,7 @@ PAGING = dict(limit=dict(type="integer", minimum=1, maximum=50), cursor=string("
 OBJECT = dict(application=string("应用名"), environment=string("环境名"), deployment=string("部署引用"))
 LIST = dict(type="array", items={"type": "object"}, minItems=1, maxItems=64)
 PACKAGE = dict(registry=string("分发仓库 ID，查所有授权仓库可省略"),
-               package_kind=string("仅用于分发，同名时指定类型","app","bundle"))
+               package_kind=string("Registry 构建、分发时的类型，OIApp 选 app，Bundle 选 bundle","app","bundle"))
 REF = dict(operation_id=string(), plan_ref=string())
 TOOLS = {
     "docs": action(
@@ -80,12 +80,14 @@ TOOLS = {
         "已构建服务上线用 intent=reuse 并传 release_id，避免重新构建。构建安装包或下载文件用 intent=build, target=download。名称不确定时用 query 搜索，application 只填目录中的准确标识。"
         "文件默认私有。用户要求发布下载时用 distribute，撤销用 withdraw，均传 target=download 和本次 release_id。"
         "编写部署清单或查询依赖约定用 docs(doc='guide')。"
-        "已有环境自定义组合可 inspect(view=assembly)。接管已有 DevOps 或初始化新系统用 area=system。发布 OIApp 或 Bundle 到 Registry 用 intent=distribute, target=registry 和 application 包名，自动重组受影响的 Bundle，不安装设备。回退推荐用 intent=withdraw, target=registry，传 inspect(view=releases) 中推荐版的 release_id。"
+        "已有环境自定义组合可 inspect(view=assembly)。接管已有 DevOps 或初始化新系统用 area=system。"
+        "从源码更新 OIApp 或 Bundle 用 intent=build,target=registry,application=包名，省略包名查配方。构建完成只生成候选。"
+        "发布到 Registry 用 intent=distribute, target=registry 和 application 包名，自动重组受影响的 Bundle，不安装设备。回退推荐用 intent=withdraw, target=registry，传 inspect(view=releases) 中推荐版的 release_id。"
         "应用、发布、域名、公网节点和线路变更先用此工具。按应用或来源、服务名、域名搜候选。"
         "新 GitHub 仓库先用 inspect(query=仓库地址) 查重。仅登记选 github_register，同时首发选 connect。仓库地址传给 preview，省略 options 的 query。"
         "环境指站点内的环境，不是 Host。新部署选 launch，构建后部署同一份成品选 reuse 并传 release_id，结果含各版本的使用方 used_by，无需逐个查详情。唯一匹配时以返回的 ref 调 preview，多解先确认。"
         "仅登记来源没有匹配项时停止，告知需要管理员批准。不要猜位置或 ID。", **OBJECT, **PAGING, **PACKAGE,
-        target=string("分发目的地。构建文件也指定 download，服务构建省略", "download", "registry"),
+        target=string("构建或分发 OIApp 与 Bundle 选 registry，文件选 download，服务构建省略", "download", "registry"),
         release_id=string("指定复用、回滚、分发或要回退的当前推荐版本"),
         query=string("应用、环境、来源、部署或域名的名称片段。要做的动作填 intent"),
         area=string("首次接管或初始化 DevOps 用 system。资源供给见 inspect(environment)。", *AREAS, "system", "store"),

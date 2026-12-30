@@ -8,7 +8,7 @@
 | 标准 OI 如何添加 RA、复用已有环境，怎样安装应用、工具包和套件 | [验收目标](goals/acceptance.md#app-center) · [操作流程](reference/app-center.md) · [节点与来源](reference/store-nodes.md) · [官方目录](https://github.com/wyw-ai/loom-app-center) |
 | 如何发现构建节点、构建桌面软件并分发文件 | [交付目标](goals/acceptance.md#build-use) · [节点、执行与制品](architecture/builds.md) · [Agent 与管理台](reference/actions.md#build-use) · [四个交付场景验收记录](../lifecycle-verification.md) |
 | 如何通过已有运维能力只读接入旧版，再接管 DevOps 或首次初始化 | [首次准备与交接](../host-management.md#handoff) · [验收条件](goals/acceptance.md#system-lifecycle) · [管理归属和执行权](architecture/deployment.md#system-lifecycle) · [宿主操作](reference/actions.md#system-lifecycle) |
-| 怎样把 OIApp 及受影响的 Bundle 一起发布到 Registry，保持设备不变 | [分发验收](goals/acceptance.md#distribution) · [制品与推荐版本](architecture/distribution.md) · [批次与依赖归属](architecture/deployment.md#distribution) · [Agent 操作](reference/actions.md#distribution) · [站点与 CI](../registry.md#setup) |
+| 怎样装配 Registry，从源码构建 OIApp 并发布受影响的 Bundle，保持设备不变 | [分发验收](goals/acceptance.md#distribution) · [制品与推荐版本](architecture/distribution.md) · [批次与依赖归属](architecture/deployment.md#distribution) · [Agent 操作](reference/actions.md#distribution) · [站点与 CI](../registry.md#setup) |
 | 同一仓库如何交付多个服务，如何从主干构建更新指定部署 | [站点接入与制品清单](../update-sources.md#server-ci) · [交付与发布分工](architecture/deployment.md#sources) · [检查结果与更新步骤](reference/actions.md#updates) · [来源与更新验收](goals/acceptance.md#updates) |
 | 已有 Caddy、Nginx 如何登记、接管和归还 | [网关归属验收](goals/ingress.md#ownership) · [网关分工](architecture/ingress.md) · [交互契约](reference/ingress.md#gateway) |
 | 页面与对象如何对应，如何验收从接入到回滚 | [管理台入口与应用详情](architecture/console.md) · [跨入口验收](goals/acceptance.md#console) |
