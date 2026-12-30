@@ -143,6 +143,23 @@ python -m manager.adoption --site "$STATE" --deployment "$DEPLOYMENT" --review-c
 - `tree` 的 `context` 必须匹配项目镜像的构建目录，例如 `image` 或 `site`。压缩包的路径保留该目录前缀，导入时整体替换这个目录。
 - `oiapp` 需指定对应的 `unit`、`package` 和独立绝对目录 `store`。例如 Registry 的前两项均为 `registry`，Chat 的两项分别为 `chat`、`loom-chat`。该目录由导入器写，运行账号只读，使用 systemd 时按需加入 `ReadWritePaths`。包根必须有匹配的 `app.yaml`。可用 `exports` 锁定允许导出的完整动作列表。导入器重算包目录摘要，在同一次站点写入中登记快照和匹配位置的可用版本，保留旧版本地址。检查阶段不启动实例。
 
+### 为 OIApp 服务补充运行依赖
+
+官方服务包需要额外的运行库时，管理员可在站点的 `upstream` 增加以下可选字段，仅适用于 `layout="oiapp"`。
+
+```json
+{
+  "runtime_layer": {
+    "path": "/srv/ops/runtime/python-linux-202612",
+    "digest": "<经审核的 64 位小写目录摘要>"
+  }
+}
+```
+
+将已审核的依赖放在独立于 `store` 的只读绝对目录，用 `sdk.manifest.snapshot(Path(path))` 计算摘要。导入器校验官方包的 `app.yaml` 后，再从指定目录复制文件并校验副本。依赖层与官方包的顶层名称不能重叠，忽略大小写。两者合计最多 4096 个文件、256 MiB。目录变化、摘要不符、链接或特殊文件均拒绝导入。CI 和 Agent 不能指定层路径。
+
+来源 SHA-256 沿用官方 ZIP 的摘要。运行版本取合并后包目录的指纹，候选修订带有组合快照后缀。替换依赖时提供新目录和新摘要，沿用原有发布、回滚流程。使用 OIDC 收件箱时，更新层后需要新的交付序号。
+
 ## 验证与恢复
 
 授权操作者查询目标部署、执行 `check_updates` 并访问运行和候选两方来源。需要限定单次构建时，可在非本机调用者的授权中用 `updates_only[部署标识]` 绑定 `repository`、`commit`、`sha256`。它只允许向指定运行部署发布当前已核验的不同修订，参数仅限部署与修订，不额外授予发布权。
