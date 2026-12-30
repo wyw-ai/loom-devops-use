@@ -2,7 +2,7 @@
 
 import re
 
-from manager import distribution as dist, package_versions
+from manager import distribution as dist, package_versions, registry_recipes, store_sources
 from manager.state import Grant, now
 from sdk.contract import Refusal, digest, fields, label, new, require
 
@@ -32,6 +32,18 @@ def handles(action, args):
 def visible(cfg, row):
     return bool(cfg and dist.identity(row) in row["packages"]
                 and set(row["packages"]).issubset(cfg["packages"]) and dist.permitted(cfg, row))
+
+
+def build_scope(db, actor):
+    # Live subscriptions belong to the build plan's policy hash only. Keep the
+    # deployment authority shared by the Manager and the supervisor unchanged.
+    site = db.site()
+    configs = site.get("distributions", {})
+    if any("recipe_sources" in cfg for cfg in configs.values()):
+        site = dict(site, distributions={rid: dict(cfg) for rid, cfg in configs.items()})
+        registry_recipes.materialize(site, store_sources.sources(db, site))
+    grant = Grant(site, actor)
+    return grant, dist.scope(site, grant)
 
 
 def prefix(rid, package):
@@ -151,15 +163,14 @@ def command(db, actor, action, args):
         fields(args, "", "plan_ref operation_id")
         require(len(args) == 1, "bad_reference")
     with db.atomic():
-        site = db.site()
-        grant = Grant(site, actor)
+        grant, configs = build_scope(db, actor)
         if "plan_ref" in args:
             ref = label(args["plan_ref"])
         else:
             ref = db.get("registry_build_operation", label(args["operation_id"]))["plan_ref"]
         plan = db.get("registry_build_plan", ref)
         item = plan["summary"]
-        cfg = dist.scope(site, grant).get(item["registry"])
+        cfg = configs.get(item["registry"])
         require(visible(cfg, item), "denied")
         if writing:
             require(plan["actor"] == actor and dist.allowed(grant), "denied")
@@ -209,9 +220,7 @@ def interact(db, actor, action, args):
         require(db.get("migration", package_versions.MIGRATION, False), "migration_in_progress")
     if action in ("apply", "get_operation", "diagnose"):
         return command(db, actor, action, args)
-    site = db.site()
-    grant = Grant(site, actor)
-    configs = dist.scope(site, grant)
+    grant, configs = build_scope(db, actor)
     if action == "preview":
         return preview(db, configs, grant, args)
     return options(configs, grant, args)

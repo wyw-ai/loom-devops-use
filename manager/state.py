@@ -279,9 +279,6 @@ class Store:
         if site.get("standard_oi"):
             from manager import store_native
             store_native.materialize(site, self.all(store_native.KIND))
-        if any("recipe_sources" in cfg for cfg in site.get("distributions", {}).values()):
-            from manager import registry_recipes, store_sources
-            registry_recipes.materialize(site, store_sources.sources(self, site))
         placements = self.all("store_placement")
         if placements:
             from manager.store_images import materialize

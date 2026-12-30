@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from manager import distribution
 from manager.interaction import interact
-from sdk.contract import Refusal
+from sdk.contract import Refusal, digest
 from tests import test_management
 
 
@@ -100,6 +100,39 @@ class RegistrySourceBuild(unittest.TestCase):
         self.choice()
         self.option["packages"].append("app/other")
         self.assertFalse(self.build(application="files")["items"])
+
+    def test_subscription_filters_only_registry_builds_and_rechecks_plans(self):
+        db = self.t.db
+        url = "https://github.com/example/store"
+        self.config["recipe_sources"] = {"custom": url}
+        self.t.write()
+        site_hash = digest(db.base_site())
+
+        def subscribe(enabled):
+            with db.atomic():
+                db.put("store_source", "custom", dict(
+                    enabled=enabled, url=url, _registry={self.package["repository"]: ["app/files"]}))
+            # The supervisor's physical switch must see the same site as the planner.
+            self.assertEqual(digest(db.site()), site_hash)
+
+        subscribe(True)
+        ref = self.choice()
+        plan = self.call("preview", ref=ref)["plan_ref"]
+        self.assertEqual(digest(db.site()), site_hash)
+        subscribe(False)
+        self.assertFalse(self.build()["items"])
+        self.assertFalse(self.build(application="files")["items"])
+        with self.assertRaisesRegex(Refusal, "stale_option"):
+            self.call("preview", ref=ref)
+        with self.assertRaisesRegex(Refusal, "stale_plan"):
+            self.call("apply", plan_ref=plan, confirm=True)
+        self.assertFalse(db.all("registry_build_operation"))
+        subscribe(True)
+        op = self.call("apply", plan_ref=self.preview(), confirm=True)
+        self.assertEqual(op["status"], "queued")
+        row, = self.call("history", view="distribution")["items"]
+        self.assertEqual(row["status"], "succeeded")
+        self.assertEqual(digest(db.site()), site_hash)
 
     def test_stale_preview_and_revoked_access(self):
         ref = self.choice()
