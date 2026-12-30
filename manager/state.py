@@ -50,6 +50,7 @@ class Store:
             ).fetchone(), "site_not_registered")
             from manager.lifecycle import migrate
             migrate(self)
+            self._recover_probe_history()
         except BaseException:
             self.close()
             raise
@@ -210,6 +211,47 @@ class Store:
             )
         }
 
+    def _recover_probe_history(self):
+        marker = "verified-health-recovery-v1"
+        if self.get("migration", marker, False):
+            return
+        with self.atomic():
+            if self.get("migration", marker, False):
+                return
+            count = self._resolve_probes()
+            self.put("migration", marker, dict(completed=now(), resolved=count))
+
+    def _resolve_probes(self, success=None):
+        """Close only alerts raised by failed probes, after a later full probe.
+
+        Match the original journal entry in both directions. Never infer
+        recovery from a release, a partial unit check or cached health.
+        """
+        rows = self.db.execute("""
+            SELECT DISTINCT ON (i.id) i.id,i.data::text,h.id
+            FROM loom_devops.documents AS i
+            JOIN loom_devops.documents AS f ON f.site_id=i.site_id AND f.kind='operation'
+                AND f.id=i.data->>'operation_id' AND f.data->>'incident'=i.id
+            JOIN loom_devops.documents AS h ON h.site_id=i.site_id AND h.kind='operation'
+                AND h.data->>'deployment'=i.data->>'deployment'
+                AND h.data->>'environment'=i.data->>'environment'
+                AND h.data->>'project'=i.data->>'project'
+            WHERE i.site_id=%s AND i.kind='incident' AND i.data->>'state'='open'
+                AND i.data->>'deployment'=f.data->>'deployment'
+                AND i.data->>'environment'=f.data->>'environment'
+                AND i.data->>'project'=f.data->>'project'
+                AND f.data->>'action'='healthcheck' AND f.data->>'status'='failed'
+                AND h.data->>'action'='healthcheck' AND h.data->>'status'='succeeded'
+                AND h.data->>'health'='healthy' AND h.data->>'actual'<>''
+                AND (h.data->>'created')::bigint > (f.data->>'finished')::bigint
+                AND (h.data->>'created')::bigint > (i.data->>'at')::bigint
+                AND (%s::text IS NULL OR h.id=%s)
+            ORDER BY i.id,(h.data->>'finished')::bigint,h.id
+            """, (self.site_id, success, success)).fetchall()
+        for key, data, resolved_by in rows:
+            self.put("incident", key, dict(loads(data), state="resolved", resolved_by=resolved_by))
+        return len(rows)
+
     def put(self, kind, key, value):
         # An executor checkpoint must be durable before the next external action.
         with contextlib.nullcontext() if self.in_transaction else self.atomic():
@@ -226,6 +268,10 @@ class Store:
             if kind == "release":
                 from manager.lifecycle import index
                 index(self, key, value)
+            if (kind == "operation" and value.get("action") == "healthcheck"
+                    and value.get("status") == "succeeded" and value.get("health") == "healthy"
+                    and value.get("actual")):
+                self._resolve_probes(key)
             if kind == "operation" and os.getenv("LOOM_CLUSTER_NODES"):
                 from manager.fabric import fact
                 fact(self, value)
