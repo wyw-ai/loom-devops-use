@@ -122,6 +122,8 @@
 
 ## 向 Registry 分发
 
+用户问“这台机器能升级吗”时，分发记录只能确认可分发的版本。`inspect(view="distribution")` 中已推荐行提供 `device_selector`（例如 `bundle:workspace`），候选不能替代已推荐版本。通过 RA 的 `device_apps(action="check_updates")`查询目标设备实际安装的单元。若成员来自 Bundle，预览并更新整套。没有更新委托时，请用户在 RA「我的设备」中选择对应设备、Agent 和已安装的包。切勿通过再次上架或撤回推荐来更新或回退设备。
+
 沿用业务 Action。管理台经 `interaction.*` 调用，Agent 选定 DevOps 实例后使用下表短名。软件包查询可按 `registry`、`application`（包名）、`package_kind`（`app` 或 `bundle`）、`query` 筛选。目录、候选和历史支持 `limit` 1–50，默认 20，收到 `cursor` 应携原条件翻页。同名时须区分种类。不传环境、部署、设备、路径或凭据。
 
 DevOps OIApp 在未指定页大小时分别取 4 条目录、6 条候选、5 条历史。历史只返回批次摘要和操作号，完整明细按操作号查询。跨平台相同的发布者、仓库、CI 运行号和构建器统一放到结果顶层，各平台保留完整提交、摘要和成员锁定信息。预览与操作结果保留确认和查询所需的引用，移除站点内部指纹。双平台应用与配套 Bundle 的确认和回执应能直接读取，无需增加读取会话笔记的权限。

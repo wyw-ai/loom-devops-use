@@ -8,7 +8,7 @@ const app={application:'filesystem',release_id:'rel-active',can_withdraw:true,ki
   version:'1.0.0',sha256:'1'.repeat(64),repository:repo,commit:'1'.repeat(40)};
 const candidate={release_id:'rel-next',version:'1.1.0',repository:repo,commit:'a'.repeat(40),sha256:'a'.repeat(64)};
 const members=['filesystem','workspace','shell','skills'].map(name=>({name,version:'1.0.0',sha256:app.sha256}));
-const bundle={...app,application:'workspace',kind:'bundle',packages:members};
+const bundle={...app,application:'workspace',kind:'bundle',device_selector:'bundle:workspace',packages:members};
 const registries=[{registry,title:'North Registry'},{registry:'private',title:'Internal Registry'}];
 const items=platforms.flatMap(platform=>[{...app,platform,candidate,dependents:['workspace']},{...bundle,platform},
   {...app,application:'workspace',platform}]);
@@ -118,6 +118,8 @@ async function run(page){
   await $('list').getByText(/暂无可见/).waitFor();
   await page.getByLabel('选择 Registry').selectOption(registry);
   await $('list').getByText('Bundle · official').click();
+  await $('taskBody').getByText('bundle:workspace',{exact:true}).waitFor();
+  assert.match(await $('taskBody').innerText(),/在 RA 的设备页检查更新/);
   await $('taskBody').getByText(/固定子包/).first().click();
   await $('taskBody').getByText('skills',{exact:true}).first().waitFor();
   await close();
