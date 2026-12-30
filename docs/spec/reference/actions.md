@@ -29,6 +29,8 @@
 | diagnose | deployment 或 operation_id，view?, since?, limit?, cursor?。traffic 传 route，replica_logs 传 deployment 和 replica | 排查失败原因。日志另授权 |
 | healthcheck | deployment, incident? | 执行已登记的健康检查。每个部署提交一次，按返回的 `next_input` 调用 `get_operation` 跟踪原操作。只读已有状态用 `inspect`。 |
 
+完整健康探测成功并带有实际 Release 回执后，站点会按应用、环境和部署核对历史告警。仅当原告警与失败探测互相引用，且本次探测在故障和原操作结束之后才开始，才记录恢复操作号。首次升级同样核对历史回执。原失败记录保留。仅发布成功、局部检查或缓存健康均不能结案。
+
 同一环境中不同应用的不同部署可以同时提交检查。同一身份在检查排队或执行期间重复提交，若部署快照、故障引用和站点配置均相同，会得到原操作号。各请求号重放都指向同一结果，包含失败和故障证据。操作结束后用新请求号才会重新探测。不同身份或故障、同一应用的其他操作以及环境变更仍互斥。遇到 `busy` 先查当前状态，遇到 `outcome_unknown` 先核实上次结果，避免反复提交。
 
 拆分接管的容器只读取运行证据。若返回 `observation_drift` 或 `observation_unverified`，请查 `inspect` 的 `consistency`，缺少核验不代表业务宕机。身份变化需由执行宿主复核，不能通过重启或反复探测消除。
