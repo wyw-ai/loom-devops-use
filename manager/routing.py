@@ -139,7 +139,7 @@ def _rows(deps):
 def _targets(site, dep, release, route, verify=False):
     if route.get("deny") or dep["state"] != "running":
         return dict(route, upstreams={})
-    shape = release["spec"]["document"]["endpoints"][route["endpoint"]]
+    shape = ingress.release_endpoints(site, dep, release)[route["endpoint"]]
     unit = shape["unit"]
     env = site["environments"][dep["environment"]]
     policy = env["ingress"]["projects"][dep["project"]]
@@ -227,14 +227,10 @@ def propose(db, site, grant, dep, release, action, args, bound, effect):
         ]
         if active:
             change = dict(remove=active, expected_revision=dep["ingress_revision"])
-    endpoints = release["spec"].get("document", {}).get("endpoints", {})
+    endpoints = ingress.release_endpoints(site, dep, release)
     resolved = ingress.resolve(site, grant, dep, endpoints, others, change)
     if old.get("release_id") and old["state"] != "removed":
-        prior = (
-            db.get("release", old["release_id"])["spec"]
-            .get("document", {})
-            .get("endpoints", {})
-        )
+        prior = ingress.release_endpoints(site, old, db.get("release", old["release_id"]))
         for r in previous:
             if not r.get("deny") and action in ("publish", "deploy", "rollback"):
                 key = r["endpoint"]

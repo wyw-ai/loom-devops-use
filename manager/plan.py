@@ -110,7 +110,7 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
                 require(not any(i["deployment"] == existing for i in fleet.instances(db)),
                         "remote_replicas_active")
         slot = site["environments"][dep["environment"]].get("slots", {}).get(dep["name"], {})
-        require(not any("observation" in u for u in slot.get("units", {}).values()),
+        require(action == "set_ingress" or not any("observation" in u for u in slot.get("units", {}).values()),
                 "adoption_blocked", blockers=["observed_container"])
     if dep and action != "set_ingress":
         require(not ingress.infrastructure(site, dep), "infrastructure_managed")

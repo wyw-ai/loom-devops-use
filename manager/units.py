@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from manager import ingress
 from manager.state import Grant
 from sdk.contract import fields, label, require
 
@@ -225,7 +226,7 @@ def endpoints(site, dep, release):
     policy = site["environments"][dep["environment"]].get("ingress", {}).get(
         "projects", {}).get(dep["project"], {})
     allowed = policy.get("endpoints", names)
-    return {name: val for name, val in release["spec"].get("document", {}).get("endpoints", {}).items()
+    return {name: val for name, val in ingress.release_endpoints(site, dep, release).items()
             if name in allowed or "*" in allowed}
 
 
