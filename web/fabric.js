@@ -293,7 +293,8 @@ function showEdges(key,v){
   else pageButton('关联环境',!e.external&&canNet('line_bind')?()=>networkEditor('line_bind',e):null);
   const tools=[];
   if(!e.identity&&!e.external&&networkState.can_issue_installer)tools.push(button('获取新安装命令',()=>showInstaller(e.edge),'normal','terminal'));
-  if(e.can_adopt&&networkState.can_issue_installer)tools.push(button('接入已有网关',()=>showInstaller(e.edge),'normal','terminal'));
+  if(e.can_adopt&&networkState.can_issue_installer)tools.push(button('接入已有网关',()=>showInstaller(e.edge),'normal','terminal'),
+    node('small','','可随时接入。准备好在公网主机执行时再获取命令。'));
   if(e.adoption&&!e.can_adopt){
     const steps={claimed:'节点已回连，等待 OIS 配对',paired:'OIC 已配对',registered:'edge-use 已注册',tunnel:'线路已连通',verified:'回源已验证',switched:'节点已报告切换',restored:'节点已报告回退'};
     tools.push(node('small','',steps[e.adoption]||'等待回连'));
@@ -367,7 +368,7 @@ async function showInstaller(edge){
       setup.append(node('p','',node('b','',transportName(key)),' · ',ports.length?'请放行 '+ports.join('、')+'。':null,transports[key]?.setup));
     }
     panel.replaceChildren(node('h3','','一键安装'),setup,node('pre','command',data.command),stepsBar(button('复制命令',()=>navigator.clipboard.writeText(data.command),'normal','copy'),
-      download),node('p','guidance','命令到期时间 '+formatTime(data.expires_at)+'。执行后自动回调，线路状态会显示在节点详情。'));
+      download),node('p','guidance','本次命令有效至 '+formatTime(data.expires_at)+'。过期后可随时重新获取，已有线路不受影响。'));
   }catch(e){
     if(e!==stale)panel.replaceChildren(node('p','guidance',errorText[e.message]||e.message));
   }

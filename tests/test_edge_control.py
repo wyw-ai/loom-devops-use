@@ -60,7 +60,7 @@ class PublicIngress(TestCase):
         import ast, hashlib, secrets
         path = self.t.root / 'sample.pyz'
         path.write_bytes(b'approved package')
-        conf = dict(manager_url='https://mgr.site.test', package=str(path.resolve()),
+        conf = dict(manager_url='https://mgr.site.test', package=str(path.resolve()), notify_claim=True,
                     sha256=hashlib.sha256(path.read_bytes()).hexdigest())
         self.site.pop('edge_control')
         self.site.update(network=dict(edges=dict(east=dict(address='192.0.2.1'))),
@@ -78,16 +78,25 @@ class PublicIngress(TestCase):
         with self.assertRaises(Refusal):
             issue('bot')
         invalidated, key = issue(), issue()
+        marker=path.with_suffix('.request')
+        with patch('manager.edge_adopt.now',return_value=now()+864000000):
+            with self.assertRaises(Refusal):
+                report(key,'download')
+            self.assertTrue(self.call('inspect',view='network')['edges'][0]['can_adopt'])
+            key=issue()
         with self.assertRaises(Refusal):
             report(invalidated, 'download')
         self.assertEqual(report(key,'download'), path.read_bytes())
+        self.assertFalse(marker.exists())
         path.write_bytes(b'wrong')
         with self.assertRaises(Refusal):
             report(key,'download')
+        path.write_bytes(b'approved package')
         session = secrets.token_urlsafe(32)
         claim = hashlib.sha256(session.encode()).hexdigest()
         params = dict(claim=claim,snapshot='a'*64,public_key='A'*43+'=')
         report(key,'claimed',**params)
+        self.assertEqual(marker.read_text(),claim)
         for fn in [issue,lambda: report(key,'claimed',**params),lambda:report(key,'invitation'),
                    lambda:report(session,'switched')]:
             with self.assertRaises(Refusal):

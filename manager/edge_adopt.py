@@ -5,6 +5,7 @@ OIS invitation. A progress report is never a grant or evidence of ownership.
 """
 import hashlib
 import hmac
+import os
 from datetime import datetime
 import json
 from pathlib import Path
@@ -50,6 +51,8 @@ def summary(db, site, edge):
     row = db.get('edge_adoption', edge, False) or {}
     phase = row.get('phase', 'available')
     active = row.get('expires_at', 0) > now()
+    if phase == 'issued' and not active:
+        phase = 'available'
     return {'adoption': phase, 'can_adopt': phase in ('available', 'issued', 'restored')
             or not active and phase not in ('switched', 'verified')}
 
@@ -72,7 +75,11 @@ if os.geteuid(): sys.exit('Run as root on the gateway')
 url,edge,ticket,expected=%r
 r=urllib.request.Request(url,json.dumps(dict(mode='existing',edge=edge,phase='download')).encode(),
  {'Authorization':'Bearer '+ticket,'Content-Type':'application/json'})
-with urllib.request.build_opener(NoRedirect).open(r,timeout=90) as f: data=f.read(67108865)
+try:
+ with urllib.request.build_opener(NoRedirect).open(r,timeout=90) as f: data=f.read(67108865)
+except urllib.error.HTTPError as exc:
+ if exc.code==403: sys.exit('Command is no longer valid. Get another one in DevOps when ready.')
+ raise
 if hashlib.sha256(data).hexdigest()!=expected: sys.exit('Invalid installer digest')
 with tempfile.TemporaryDirectory() as work:
  p=os.path.join(work,'install.pyz')
@@ -99,6 +106,26 @@ def receipt(cfg, job):
     return {k: item[k] for k in ('pairing_id', 'poll_token', 'expires_at')}
 
 
+def notify(cfg, claim):
+    # A trusted operator can watch this file instead of polling or leaving an
+    # invitation open. Its contents alone grant no access. Only publish after
+    # the new claim has committed. Retried claims reuse the same wake-up.
+    if not cfg.get('notify_claim'):
+        return
+    path = Path(cfg['package']).with_suffix('.request')
+    require(path.is_absolute() and path.resolve() == path, 'invalid_package')
+    if path.exists():
+        require(path.read_text(encoding='ascii') == claim, 'already_enrolled')
+        return
+    temp = path.with_suffix('.'+secrets.token_hex(16))
+    with temp.open('x', encoding='ascii') as out:
+        os.chmod(temp, 0o600)
+        out.write(claim)
+        out.flush()
+        os.fsync(out.fileno())
+    temp.replace(path)
+
+
 def callback(db, headers, req):
     fields(req, 'mode edge phase', 'claim public_key snapshot')
     name = label(req['edge'])
@@ -120,18 +147,23 @@ def callback(db, headers, req):
                 require(re.fullmatch('[0-9a-f]{64}', req.get(k, '')), 'invalid_input')
             require(re.fullmatch('[A-Za-z0-9+/]{43}=', req.get('public_key', '')), 'invalid_input')
             job.pop('ticket')
+            require(req['claim'] != proof,'invalid_input')
             job.update(req, expires_at=now()+3600000, last_seen=now())
             db.put('edge_adoption', name, job)
-            return {'phase': phase}
         else:
             require(job.get('claim') and hmac.compare_digest(job['claim'], proof), 'denied')
             if phase == 'invitation':
                 require(job['phase'] == 'claimed', 'denied')
                 return receipt(cfg, job)
-            require(phase in STEPS and STEPS.index(phase) - STEPS.index(job['phase']) in (0, 1),
+            require((phase in STEPS and STEPS.index(phase) - STEPS.index(job['phase']) in (0, 1))
+                    or (phase == 'restored' and job['phase'] == 'verified'),
                     'invalid_input')
             if job['phase'] != phase:
                 job.update(phase=phase, last_seen=now())
                 db.put('edge_adoption', name, job)
-            return {'phase': phase}
+            if phase != 'claimed':
+                return {'phase': phase}
+    if phase == 'claimed':
+        notify(cfg, job['claim'])
+        return {'phase': phase}
     return package(cfg)
