@@ -107,6 +107,9 @@ def reconcile_oiapp(cfg, home, release, action, code, settings):
                 releases={p.name: str(p / "app.yaml") for p in home.iterdir()
                           if re.fullmatch(r"[a-f0-9]{64}", p.name) and p.is_dir()
                           and not p.is_symlink() and (p / "app.yaml").is_file()})
+    if code == "registry" and "publishers" in settings and action in ("start", "apply"):
+        from host.seed_registry import upgrade_reader
+        upgrade_reader(conf, release.name)
     local_oic.reconcile(conf, action, code, release.name)
 
 
@@ -144,7 +147,8 @@ class Apps:
         code = PACKAGES[app][0]
         ref, access = _identity(code)
         if app == "registry":
-            return dict(source="local", state_dir=str(home / "index"))
+            from host.seed_registry import registry_settings
+            return registry_settings(home, self.realm)
         if app == "memory":
             return dict(db=str(home / "memory.sqlite"), grants=[
                 dict(instance_ref=ref, access_identity=access, issuer=self.realm, subject="local",

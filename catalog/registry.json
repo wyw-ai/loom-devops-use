@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "repositories": [
+    {
+      "repository": "https://github.com/wyw-ai/loom-oi",
+      "packages": [
+        "app/browser",
+        "app/code-mode",
+        "app/computer-use",
+        "app/file-store",
+        "app/filesystem",
+        "app/loom-oi",
+        "app/obsidian",
+        "app/registry",
+        "app/rule-engine",
+        "app/shell",
+        "app/skills",
+        "app/sql-use",
+        "app/workspace",
+        "bundle/workspace"
+      ]
+    },
+    {
+      "repository": "https://github.com/wyw-ai/loom-chat",
+      "packages": [
+        "app/loom-chat",
+        "app/loom-chat-gateway"
+      ]
+    },
+    {
+      "repository": "https://github.com/wyw-ai/loom-devops-use",
+      "packages": [
+        "app/loom-devops"
+      ]
+    },
+    {
+      "repository": "https://github.com/wyw-ai/loom-oi-apps",
+      "packages": [
+        "app/build-use",
+        "app/edge-use",
+        "app/github-use",
+        "app/media-use",
+        "app/model-use"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,217 @@
+"""Source builds stop at private candidate intake. Publication has its own plan."""
+
+import re
+
+from manager import distribution as dist, package_versions
+from manager.state import Grant, now
+from sdk.contract import Refusal, digest, fields, label, new, require
+
+REF = "reg-build-ref-"
+PLAN = "reg-build-plan-"
+OP = "reg-build-op-"
+HINT = {
+    "build_unavailable": "此 Registry 暂无可用的源码构建服务。可检查站点构建配方，已签收的 CI 候选仍可分发。",
+    "source_unavailable": "无法解析获准仓库的最新提交。请检查软件源和仓库授权。",
+    "build_busy": "构建节点忙，请稍后重新查询构建选项。",
+    "stale_option": "源码或构建范围已变化，请重新查询构建选项并预览。",
+    "invalid_candidate": "制品未通过校验，不能分发。请检查配方、平台和版本。",
+    "distribution_unavailable": "无法连接 Registry 发布服务，请检查站点接入状态。",
+}
+
+
+def handles(action, args):
+    return (
+        action == "options" and args.get("intent") == "build" and args.get("target") == "registry"
+        or action == "preview" and str(args.get("ref")).startswith(REF)
+        or action in ("apply", "get_operation", "diagnose") and (
+            str(args.get("plan_ref")).startswith(PLAN) or str(args.get("operation_id")).startswith(OP)
+        )
+    )
+
+
+def visible(cfg, row):
+    return bool(cfg and dist.identity(row) in row["packages"]
+                and set(row["packages"]).issubset(cfg["packages"]) and dist.permitted(cfg, row))
+
+
+def prefix(rid, package):
+    return REF + digest(rid)[:16] + digest(package)[:16]
+
+
+def options(configs, grant, args, *, lookup=None):
+    fields(args, "intent target", "application package_kind registry limit cursor query area")
+    require(grant.has("actions", "distribution_read"), "denied")
+    require(args.get("package_kind", "app") in ("app", "bundle")
+            and isinstance(args.get("query", ""), str))
+    if "registry" in args:
+        rid = label(args["registry"])
+        require(rid in configs, "denied")
+        configs = {rid: configs[rid]}
+    app = label(args["application"]) if "application" in args else None
+    rows, errors = [], []
+    for rid, cfg in configs.items():
+        if app and not any(
+            pkg.partition("/")[2] == app and ("package_kind" not in args or pkg.startswith(args["package_kind"] + "/"))
+            and ("build_sources" not in cfg or cfg["build_sources"].get(pkg))
+            for pkg in cfg["packages"]
+        ):
+            continue
+        try:
+            if app:
+                result = dist.remote(cfg, "build_options", application=app, package_kind=args.get("package_kind", ""))
+            else:
+                result = dist.remote(cfg, "build_catalog")
+        except Refusal as exc:
+            # A CI-only publisher may not provide the build protocol.
+            code = "build_unavailable" if exc.code == "invalid_candidate" else exc.code
+            errors.append(dict(registry=rid, code=code))
+            continue
+        if result.get("code"):
+            errors.append(dict(registry=rid, code=result["code"]))
+        for offer in result["items"]:
+            item = dict(offer, registry=rid, target="registry", intent="build")
+            if "build_sources" in cfg and any(
+                item["repository"] not in cfg["build_sources"].get(pkg, ()) for pkg in item["packages"]
+            ):
+                continue
+            if not dist.matches(args, item) or not visible(cfg, item):
+                continue
+            if app:
+                require(re.fullmatch("[0-9a-f]{64}", item["key"])
+                        and re.fullmatch("[0-9a-f]{40}", item["commit"]) and item["platforms"],
+                        "invalid_candidate")
+                item["ref"] = prefix(rid, dist.identity(item)) + digest([grant.actor, cfg, item])
+                if not lookup:
+                    del item["key"]
+                elif lookup != item["ref"]:
+                    continue
+            rows.append(item)
+    hint = ("用 ref 预览源码、提交和目标平台。构建只生成候选，之后再预览分发。" if app else
+            "选择配方，用 options(intent=build,target=registry,application=包名,package_kind=类型) 固定源码提交。")
+    if not rows:
+        hint = (HINT.get(errors[0]["code"]) if errors else None) or (
+            "没有匹配的构建配方。请核对软件源、包名及范围，或用 inspect(view=distribution) 查看现有候选。")
+    return dist.page(rows, args, errors=errors, next="preview" if app and rows else "options" if rows else "inspect",
+                     hint=hint)
+
+
+def preview(db, configs, grant, args):
+    fields(args, "ref")
+    ref = label(args["ref"])
+    for rid, cfg in configs.items():
+        for package in cfg["packages"]:
+            if ref.startswith(prefix(rid, package)):
+                kind, app = package.split("/", 1)
+                query = dict(intent="build", target="registry", registry=rid, package_kind=kind, application=app)
+                result = options({rid: cfg}, grant, query, lookup=ref)
+                require(result["items"], "stale_option", hint=HINT["stale_option"])
+                item, = result["items"]
+                key = item.pop("key")
+                plan = dict(actor=grant.actor, policy=digest(cfg), summary=item, key=key,
+                            operation_id=new("reg-build-op"), plan_ref=new("reg-build-plan"), expires=now()+300000)
+                with db.atomic():
+                    db.put("registry_build_plan", plan["plan_ref"], plan)
+                approved = dist.allowed(grant)
+                return dict(item, state="ready", plan_ref=plan["plan_ref"], expires_in_seconds=300,
+                            approval="approved" if approved else "required", next="apply" if approved else "await_approval",
+                            hint="仅从固定提交构建到候选区，不发布、不更新设备。" if approved else
+                                 "此身份需要分发权限和审批才能构建候选。")
+    raise Refusal("stale_option", hint=HINT["stale_option"])
+
+
+def verify(row, items):
+    seen = set()
+    for item in items:
+        key = dist.identity(item), item["platform"]
+        require(key not in seen and key[0] in row["packages"] and key[1] in row["platforms"]
+                and item["version"] == row["version"] and re.fullmatch("[0-9a-f]{64}", item["sha256"]),
+                "receipt_mismatch")
+        seen.add(key)
+    require({i["platform"] for i in items if dist.identity(i) == dist.identity(row)}
+            == set(row["platforms"]), "receipt_mismatch")
+
+
+def distribution_options(row, items):
+    """Member candidates must be distributed before a newly built Bundle."""
+    entries = sorted({(i["kind"], i["application"]) for i in items})
+    return [
+        dict(intent="distribute", target="registry", registry=row["registry"],
+             application=app, package_kind=kind,
+             release_id=package_versions.release_id(row["registry"], dict(row, application=app, kind=kind)))
+        for kind, app in entries
+    ]
+
+
+def command(db, actor, action, args):
+    writing = action == "apply"
+    if writing:
+        fields(args, "plan_ref confirm")
+        require(args["confirm"] is True, "confirmation_required")
+    else:
+        fields(args, "", "plan_ref operation_id")
+        require(len(args) == 1, "bad_reference")
+    with db.atomic():
+        site = db.site()
+        grant = Grant(site, actor)
+        if "plan_ref" in args:
+            ref = label(args["plan_ref"])
+        else:
+            ref = db.get("registry_build_operation", label(args["operation_id"]))["plan_ref"]
+        plan = db.get("registry_build_plan", ref)
+        item = plan["summary"]
+        cfg = dist.scope(site, grant).get(item["registry"])
+        require(visible(cfg, item), "denied")
+        if writing:
+            require(plan["actor"] == actor and dist.allowed(grant), "denied")
+        oid = plan["operation_id"]
+        row = db.get("registry_build_operation", oid, False)
+        if row and row["status"] in dist.TERMINAL:
+            return row
+        require(digest(cfg) == plan["policy"], "stale_plan")
+        if not row:
+            require(writing, "not_accepted")
+            require(plan["expires"] >= now(), "plan_expired")
+            row = dict(item, operation_id=oid, action="build", plan_ref=ref, created=now(), status="queued", items=[])
+            db.put("registry_build_operation", oid, row)
+    try:
+        result = dist.remote(cfg, "build_submit" if writing else "build_status", operation_id=oid, key=plan["key"])
+    except Refusal as exc:
+        # A transport failure does not prove the job failed. Keep the ID queryable.
+        if exc.code not in {"build_unavailable", "source_unavailable", "stale_option", "build_busy", "invalid_candidate"}:
+            raise
+        result = dict(status="failed", code=exc.code)
+    with db.atomic():
+        row = db.get("registry_build_operation", oid)
+        if row["status"] in dist.TERMINAL:
+            return row
+        status = result["status"]
+        require(status in dist.TERMINAL | {"queued", "running"}, "receipt_mismatch")
+        if status == "succeeded":
+            items = result.get("items", [])
+            verify(row, items)
+            row.update(items=items, next="options", distribution_options=distribution_options(row, items),
+                       hint="已签收候选，尚未上架。若要求发布，按顺序将 distribution_options 各项原样传给 options，"
+                            "核对摘要，分别预览并确认。关联 Bundle 在分发成员时自动重组，无需另建。")
+        elif status == "failed":
+            code = result.get("code", "build_failed")
+            row.update(code=code, next="inspect", hint=HINT.get(code, "构建未完成，请核对构建服务与源码。"))
+        else:
+            row.update(next="get_operation", hint="按 operation_id 跟进构建，不要重复提交。")
+        if status in dist.TERMINAL:
+            row["finished"] = now()
+        row["status"] = status
+        db.put("registry_build_operation", oid, row)
+        return row
+
+
+def interact(db, actor, action, args):
+    if action in ("preview", "apply"):
+        require(db.get("migration", package_versions.MIGRATION, False), "migration_in_progress")
+    if action in ("apply", "get_operation", "diagnose"):
+        return command(db, actor, action, args)
+    site = db.site()
+    grant = Grant(site, actor)
+    configs = dist.scope(site, grant)
+    if action == "preview":
+        return preview(db, configs, grant, args)
+    return options(configs, grant, args)

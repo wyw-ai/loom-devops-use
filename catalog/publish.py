@@ -157,7 +157,7 @@ def publish_all(policy, source):
         publish(policy, entry, path)
 
 
-def serve(directory, port, fallback=None):
+def artifact_server(directory, port, fallback=None):
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             if not re.fullmatch(r"/[0-9a-f]{64}\.zip", self.path):
@@ -176,7 +176,12 @@ def serve(directory, port, fallback=None):
                 self.send_header("Content-Type", "application/zip")
                 self.end_headers()
                 shutil.copyfileobj(f, self.wfile, 1 << 20)
-    http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    return http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+
+def serve(directory, port, fallback=None):
+    with artifact_server(directory, port, fallback) as server:
+        server.serve_forever()
 
 
 if __name__ == "__main__":

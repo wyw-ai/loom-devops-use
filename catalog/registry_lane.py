@@ -415,13 +415,24 @@ class Publisher:
                     p.unlink()
 
     def recover(self):
+        if self.policy.get("source_build"):
+            self.builder().recover()
         for p in self.work.glob("dist-op-*.json"):
             job=json.loads(p.read_bytes())
             if job["status"] in ("queued","running"):
                 threading.Thread(target=self.execute,args=(job,)).start()
 
+    def builder(self):
+        if __package__:
+            from .registry_build import SourceBuild
+        else:
+            from registry_build import SourceBuild
+        return SourceBuild(self)
+
     def request(self,msg):
         action=msg["action"]
+        if action in ("build_catalog", "build_options", "build_submit", "build_status"):
+            return self.builder().request(msg)
         if action=="inventory":
             return self.inventory()[0]
         if action=="versions":
@@ -458,7 +469,8 @@ class Handler(socketserver.StreamRequestHandler):
             reply=dict(ok=True,result=self.server.publisher.request(msg))
         except Exception as exc:
             code=str(exc) if str(exc) in {"not_accepted","plan_expired","stale_plan","stale_option",
-                                           "immutable_conflict","unpublished_dependency","unmanaged_dependency"} else "invalid_candidate"
+                                           "immutable_conflict","unpublished_dependency","unmanaged_dependency",
+                                           "source_unavailable","build_unavailable"} else "invalid_candidate"
             print("request refused",type(exc).__name__,code,flush=True)
             reply=dict(ok=False,error=code)
         self.wfile.write(encode(reply)+b"\n")

@@ -42,7 +42,8 @@ def distribution_input(name, args):
         return {"limit": 4 if name == "inspect" else 5, **args}
     if name == "inspect" and args.get("view") in ("artifacts", "releases", "dependencies", "builds"):
         return {"limit": 4, **args}
-    if name == "options" and args.get("intent") in ("distribute", "withdraw"):
+    if name == "options" and (args.get("intent") in ("distribute", "withdraw")
+                              or args.get("target") == "registry" and args.get("intent") == "build"):
         return {"limit": 6, **args}
     return args
 
@@ -56,8 +57,8 @@ def distribution_result(data):
     """
     if not isinstance(data, dict) or not data.get("items"):
         return data
-    if all(isinstance(row, dict) and row.get("action") in ("distribute", "withdraw") and row.get("operation_id", "").startswith("dist-op-")
-           and row.get("operation_id") for row in data["items"]):
+    if all(isinstance(row, dict) and row.get("action") in ("distribute", "withdraw", "build")
+           and row.get("operation_id", "").startswith(("dist-op-", "reg-build-op-")) for row in data["items"]):
         fields = ("operation_id", "action", "release_id", "registry", "kind", "application", "version", "commit",
                   "status", "code", "created", "finished", "refresh_error", "platforms", "dependents")
         return dict(data, items=[{k:row[k] for k in fields if k in row} for row in data["items"]],

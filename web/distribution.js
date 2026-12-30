@@ -14,6 +14,8 @@ const distribution=(()=>{
   const summary=children=>node('details','dist-proof',...children);
   const scopeOf=r=>({registry:r.registry,application:r.application,package_kind:r.kind});
   const explain=code=>({denied:'当前账号没有执行此项操作的权限。',stale_plan:'计划已变化，请重新预览。',
+    build_unavailable:'暂无可用的源码构建服务，请检查软件包配方和构建节点。',build_busy:'构建节点忙，请稍后重试。',
+    source_unavailable:'无法读取仓库主线，请检查软件源地址和仓库授权。',build_failed:'构建失败，请检查平台和工具链。',
     plan_expired:'计划已过期，请重新预览。',publication_failed:'整批分发未完成，请核对各制品的回执。',
     immutable_conflict:'这个版本已有不同内容。请用新版本号重新构建。',invalid_candidate:'候选制品校验失败，请核对来源和构建产物。',unpublished_dependency:'请先发布 Bundle 引用的子包。',
     unmanaged_dependency:'关联 Bundle 未纳入管理，请核对仓库配置。',
@@ -67,13 +69,85 @@ const distribution=(()=>{
   function displayError(panel,e){
     if(e!==stale&&open(panel))panel.replaceChildren(node('p','guidance danger',explain(e.message)));
   }
-  function statusBadge(state){
+  function statusBadge(state,building=false){
+    if(building&&state==='succeeded')return badge('已构建','ok');
     const waiting=['queued','running','pending','acknowledged'].includes(state);
     return badge(({pending:'待发布',acknowledged:'仓库已签收',succeeded:'已发布',partial:'部分完成'})[state]||results[state]||state||'待核实',
       state==='succeeded'?'ok':waiting?'':'warn');
   }
+  async function build(scope={}){
+    const panel=modal('从源码构建',scope.registry||'OI Registry');
+    const preview=async offer=>{
+      panel.replaceChildren(node('p','hint','正在核对仓库主线和目标平台…'));
+      try{
+        const plan=await request('preview',{ref:offer.ref});
+        if(!open(panel))return;
+        if(plan.state!=='ready'||!plan.plan_ref||plan.approval!=='approved')throw Error(plan.hint||'此计划尚未获准构建。');
+        if(['registry','kind','application','commit','version','repository','publisher'].some(k=>offer[k]!==plan[k])||
+            plan.intent!=='build'||plan.target!=='registry')throw Error('构建来源已变化，请重新选择。');
+        const confirm=button('确认构建',async()=>{
+          confirm.disabled=true;
+          const ref={plan_ref:plan.plan_ref};
+          panel.replaceChildren(node('p','hint','正在提交构建计划…'));
+          try{
+            const op=await request('apply',{...ref,confirm:true});
+            if(open(panel))return operation(plan,op.operation_id?{operation_id:op.operation_id}:ref);
+          }catch(e){
+            if(e!==stale&&open(panel))panel.replaceChildren(node('p','guidance danger',explain(e.message)),
+              button('查询原计划',()=>operation(plan,ref),'normal','refresh'));
+          }
+        },'primary','hammer');
+        panel.replaceChildren(stepsBar(node('h3','grow',plan.application),badge(kindLabel(plan.kind))),source(plan),
+          pairs({'目标仓库':plan.registry,'发布者':plan.publisher,'版本':plan.version,
+                 '构建平台':plan.platforms.join('、'),'涉及的软件包':plan.packages.join('、')}),
+          node('p','dist-notice','产物先进入候选区。确认分发后才会上架，已有设备保持原版本。'),
+          node('div','dist-bottom',button('取消',()=>$('picker').close()),confirm));
+      }catch(e){displayError(panel,e)}
+    };
+    panel.append(node('p','hint',scope.application?'正在读取最新提交…':'正在获取可构建的软件包…'));
+    try{
+      const result=await request('options',{intent:'build',target:'registry',...scope,limit:50});
+      if(!open(panel))return;
+      if(!result.items.length)throw Error(result.hint||'暂无可用配方。');
+      if(result.items.length===1&&result.items[0].ref)return preview(result.items[0]);
+      const selector=node('select');
+      selector.setAttribute('aria-label','构建配方');
+      const draw=()=>{
+        const entry=result.items[Number(selector.value)];
+        const next=button(entry.ref?'预览构建':'获取最新提交',()=>
+          entry.ref?preview(entry):build(scopeOf(entry)),'primary','right');
+        panel.replaceChildren(node('label','','选择软件包',selector),source(entry),
+          pairs({'目标仓库':entry.registry,'构建平台':entry.platforms.join('、'),'发布者':entry.publisher}),
+          node('div','dist-bottom',button('取消',()=>$('picker').close()),next));
+      };
+      // Larger installations can span several pages. Load recipes only when requested.
+      const seen=new Set();
+      while(result.cursor){
+        if(seen.has(result.cursor))throw Error('目录已变化，请重新加载。');
+        seen.add(result.cursor);
+        const more=await request('options',{intent:'build',target:'registry',...scope,limit:50,cursor:result.cursor});
+        if(!open(panel))return;
+        result.items.push(...more.items);
+        result.cursor=more.cursor;
+      }
+      options(selector,result.items.map((r,i)=>[String(i),[r.application,kindLabel(r.kind),r.platforms.join(' / '),r.registry].join(' · ')]),'0');
+      selector.onchange=draw;
+      draw();
+    }catch(e){displayError(panel,e)}
+  }
+  async function previewBuilt(op,panel){
+    try{
+      const data=await readAll('inspect',scopeOf(op),revision);
+      if(!open(panel))return;
+      const built=op.items.filter(i=>i.kind===op.kind&&i.application===op.application);
+      const group=data.items.filter(r=>r.publisher===op.publisher&&built.some(i=>i.sha256===r.candidate?.sha256));
+      if(!built.length||built.length!==group.length)throw Error('本次候选已变化或已发布，请刷新后重新选择。');
+      return start(group);
+    }catch(e){displayError(panel,e)}
+  }
   function operation(target,ref){
-    const panel=modal('分发进度',target.registry);
+    const building=target.intent==='build';
+    const panel=modal(building?'构建进度':'分发进度',target.registry);
     panel.append(node('p','','正在查询原操作…'));
     let last='';
     const load=async()=>{
@@ -87,9 +161,10 @@ const distribution=(()=>{
         const fingerprint=JSON.stringify([op.status,op.items,op.code,op.hint]);
         if(fingerprint!==last){
           last=fingerprint;
-          const message=running?'正在发布。关闭窗口后，可在分发记录中继续查看。':
+          const message=running?(building?'正在构建。':'正在发布。')+'关闭窗口后，可在分发记录中继续查看。':
+            building?(op.status==='succeeded'?'已生成候选，尚未上架。'+(op.items.some(i=>i.kind!==op.kind)?'首次发布 Bundle 请先上架其成员。':''):explain(op.code)||op.hint):
             op.status==='succeeded'?((op.intent==='withdraw'||target.intent==='withdraw')?'已撤回当前推荐。':'已发布到 Registry。')+'现有设备保持原版本。':explain(op.code)||op.hint||'未确认发布结果，请核对仓库回执。';
-          panel.replaceChildren(stepsBar(node('h3','grow',op.application||target.application),statusBadge(op.status)),
+          panel.replaceChildren(stepsBar(node('h3','grow',op.application||target.application),statusBadge(op.status,building)),
             node('p','',message),node('div','idLine',node('small','','操作号'),node('code','grow',op.operation_id),copy(op.operation_id)));
           for(const item of op.items||[])panel.append(packageRow(item,item.previous));
         }
@@ -97,7 +172,9 @@ const distribution=(()=>{
         else{
           panel.querySelector('.dist-bottom')?.remove();
           const again=button('返回并刷新',()=>{$('picker').close();return refresh()},'normal','refresh');
-          panel.append(node('div','dist-bottom',op.status==='unknown'?button('查询原操作',load,'normal','refresh'):null,again));
+          const proceed=building&&op.status==='succeeded'&&!op.items.some(i=>i.kind!==op.kind);
+          panel.append(node('div','dist-bottom',op.status==='unknown'?button('查询原操作',load,'normal','refresh'):null,again,
+            proceed?button('预览分发',()=>previewBuilt(op,panel),'primary','box'):null));
         }
       }catch(e){
         last='';
@@ -185,11 +262,12 @@ const distribution=(()=>{
     const candidate=next?node('div','',badge(next,missing.length?'':'ok'),missing.length?
       node('small','','等待 '+missing.join('、')+' 制品'):target.length?node('small','','关联 '+target.join('、')):null):'—';
     return [title,platforms,versionsNow||'尚未发布',candidate,
-      stepsBar(available&&canPublish?action():button('查看详情',details,'text','right'))];
+      stepsBar(!canPublish?button('查看详情',details,'text','right'):available?action():
+        button('从源码构建',()=>build(scopeOf(first)),'text','hammer'))];
   }
   function history(rows){
     setList(rows.map(op=>[itemName(op.application,op.operation_id,svg('cluster','directory-art'),
-      ()=>operation(op,{operation_id:op.operation_id})),op.version||'—',op.intent==='withdraw'?'撤回推荐':'上架',formatTime(op.created),statusBadge(op.status),
+      ()=>operation(op,{operation_id:op.operation_id})),op.version||'—',op.intent==='build'?'构建候选':op.intent==='withdraw'?'撤回推荐':'上架',formatTime(op.created),statusBadge(op.status,op.intent==='build'),
       button('查看回执',()=>operation(op,{operation_id:op.operation_id}),'text','right')]),
       ['软件包 / 操作号','版本','变更','提交时间','状态','操作'],'尚无分发记录。','directory');
   }
@@ -219,6 +297,7 @@ const distribution=(()=>{
       const counts=node('span','grow');
       const toggle=node('div','dist-tabs');
       const bar=node('div','dist-tools',node('label','dist-select',svg('box'),select),counts,toggle);
+      if(!records&&data.can_publish)bar.append(button('从源码构建',()=>build({registry:select.value,...filter}),'primary','hammer'));
       appendOverview(bar);
       let filterMode=records?'history':'all',generation=0;
       const render=async()=>{
@@ -261,5 +340,5 @@ const distribution=(()=>{
       return render();
     }catch(e){if(v===revision&&e!==stale)empty(explain(e.message))}
   }
-  return {show,applications,standalone};
+  return {show,applications,standalone,build};
 })();

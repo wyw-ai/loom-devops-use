@@ -365,7 +365,7 @@ def interact(db, actor, action, args, request=None):
         if result.get("status") == "failed" and result.get("code") in RUNTIME_HINTS:
             result.setdefault("hint", RUNTIME_HINTS[result["code"]])
         return result
-    from manager import distribution, gateways, builds, lifecycle
+    from manager import distribution, gateways, builds, lifecycle, registry_build
     if action == "inspect" and args.get("view") in lifecycle.VIEWS:
         return lifecycle.inspect(db, actor, args)
     if action == "options" and args.get("target") == "registry" and args.get("intent") == "rollback":
@@ -375,6 +375,8 @@ def interact(db, actor, action, args, request=None):
         require(args.get("target") in ("registry", "download"), "distribution_target_required")
     if builds.handles(action, args):
         return builds.interact(db, actor, action, args)
+    if registry_build.handles(action, args):
+        return registry_build.interact(db, actor, action, args)
     if distribution.handles(action, args):
         return distribution.interact(db, actor, action, args)
     if action == "options" and isinstance(args.get("intent"), str) and args["intent"] in gateways.TASKS:

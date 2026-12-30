@@ -109,6 +109,47 @@ def load_sources(root, rows, scope, included, *, actor="console"):
     return paths, missing
 
 
+def installed_inputs(root, site_id, rows):
+    """An image refresh is not an implicit update of already managed apps.
+
+    Keep the exact included source used to create the registered deployment.
+    load_sources still verifies the full cached tree against the local receipt.
+    """
+    marker = root / "registered.json"
+    if not marker.exists():
+        return rows
+    site = loads((root / "site.json").read_bytes())
+    registered = loads(marker.read_bytes())
+    require(registered["site_id"] == str(site_id), "binding_changed")
+    if registered["site"] != digest(site):
+        # A crash between writing the two profile files is recoverable only
+        # from the exact migration receipt. Final checks run in migrate_site.
+        receipt = root / "registry-upgrade.json"
+        require(receipt.is_file(), "binding_changed")
+        transition = loads(receipt.read_bytes())
+        require(transition["target"] == digest(site) and
+                registered["site"] == digest(transition["before"]), "binding_changed")
+    effective = []
+    for row in rows:
+        source = site["sources"].get("standard-" + row["id"])
+        if row.get("included") and source:
+            current = source["revisions"][source["current"]]
+            origin = current.get("origin", {})
+            if origin.get("commit") and origin["commit"] != row["commit"]:
+                repo = github.canonical(row["repository"])
+                folder = root.parent / "sources" / repo.rsplit("/", 1)[1]
+                marker = folder.with_name("." + folder.name + ".json")
+                require(origin.get("repository") == row["repository"] and origin.get("verified")
+                        and current["path"] == str(folder) and marker.is_file()
+                        and not marker.is_symlink(), "source_binding_conflict")
+                cached = loads(marker.read_bytes())
+                require(cached["repository"] == repo and cached["commit"] == origin["commit"]
+                        and cached["digest"] == current["digest"], "changed_source")
+                row = dict(row, commit=cached["commit"], tree=cached["tree"])
+        effective.append(row)
+    return effective
+
+
 class Recipes:
     def __init__(self, root, cfg, realm):
         self.root, self.cfg, self.realm = root, cfg, realm
@@ -126,6 +167,7 @@ class Recipes:
             return
         rows = loads(Path(filename).read_bytes())
         require(isinstance(rows, list) and len(rows) <= 128, "invalid_recipe")
+        rows = installed_inputs(self.root, db.site_id, rows)
         scope = self.root / ("github-app-" + db.site_id.hex)
         paths, missing = load_sources(self.root.parent / "sources", rows, scope, Path("/opt/seed"))
         self.register(rows, paths, missing, entrypoint, reserved)

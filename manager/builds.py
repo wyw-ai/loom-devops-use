@@ -340,6 +340,8 @@ def interact(db, actor, action, args):
         if local := machine.deployment_builder(db, site, grant):
             extra["nodes"] = [local, *nodes]
         from manager.lifecycle import package_builds
+        from manager import distribution
+        extra["can_build_registry"] = distribution.allowed(grant) and app in distribution.applications(site, grant)
         items = list(_history(db, grant, app)) + list(package_builds(db, site, grant, app))
         items.sort(key=lambda row: row.get("created") or 0, reverse=True)
     q = args.get("query", "").casefold()

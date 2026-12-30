@@ -19,8 +19,11 @@ const submitted=platforms.flatMap(platform=>[
 ]);
 const scope={registry,target:'registry',intent:'distribute',release_id:candidate.release_id,application:'filesystem',version:candidate.version};
 const op={...scope,operation_id:'dist-10',status:'succeeded',created:Date.now()};
+const recipe={application:app.application,kind:'app',registry,repository:repo,publisher:'official',
+  platforms,packages:['app/filesystem'],target:'registry',intent:'build'};
+const build={...recipe,version:candidate.version,ref:'source-build',commit:candidate.commit};
 async function run(page){
-  let mode='ready',writes=0,reads=0,checks=0,history=0;
+  let mode='ready',writes=0,reads=0,checks=0,history=0,builds=0;
   const errors=[];
   page.setDefaultTimeout(4500);
   page.on('pageerror',e=>errors.push(e.message));
@@ -36,11 +39,18 @@ async function run(page){
     if(action==='interaction.inspect'&&input.view==='artifacts')return reply({items:[],total:0});
     if(action==='interaction.inspect'){
       reads++;assert.equal(input.view,'distribution');
-      const filtered=items.filter(i=>!input.application||input.application===i.application);
+      const filtered=items.filter(i=>!input.application||input.application===i.application)
+        .map(i=>mode==='build'&&!builds?{...i,candidate:undefined}:i);
       return reply({items:input.cursor?filtered.slice(1):filtered.slice(0,1),
         cursor:input.cursor?undefined:'next',registries,can_publish:mode!=='readonly'});
     }
     if(action==='interaction.options'){
+      if(input.intent==='build'){
+        assert.equal(input.registry,registry);assert.equal(input.target,'registry');
+        if(!input.application)return reply({items:[recipe]});
+        assert.equal(input.application,'filesystem');assert.equal(input.package_kind,'app');
+        return reply({items:[build]});
+      }
       if(input.intent==='withdraw'){
         assert.deepEqual(input,{intent:'withdraw',target:'registry',release_id:app.release_id,application:'filesystem',registry,package_kind:'app'});
         return reply({items:[{...app,target:'registry',ref:'withdraw',intent:'withdraw',previous_version:'0.9.0'}]});
@@ -49,6 +59,7 @@ async function run(page){
       return reply({items:[{...scope,intent:'distribute',kind:'app',ref:'offer',platforms,dependents:['workspace']}]});
     }
     if(action==='interaction.preview'){
+      if(input.ref==='source-build')return reply({...build,state:'ready',approval:'approved',plan_ref:'reg-build-plan-1'});
       if(input.ref==='withdraw')return reply({...app,intent:'withdraw',target:'registry',state:'ready',approval:'approved',
         plan_ref:'withdraw-plan',items:platforms.map(platform=>({...app,platform,previous:app.version,version:'0.9.0',sha256:'9'.repeat(64)}))});
       assert.deepEqual(input,{ref:'offer'});
@@ -56,12 +67,18 @@ async function run(page){
         state:'ready',approval:'approved',plan_ref:'plan',items:mode==='stale'?[{...submitted[0],sha256:'changed'}]:submitted});
     }
     if(action==='interaction.apply'){
+      if(input.plan_ref==='reg-build-plan-1'){
+        assert.equal(input.confirm,true);builds++;
+        return reply({...build,status:'queued',operation_id:'reg-build-op-1'});
+      }
       assert.deepEqual(input,{plan_ref:'plan',confirm:true});
       writes++;
       if(mode==='disconnect')return route.abort();
       return reply({...op,status:'queued'});
     }
     if(action==='interaction.get_operation'){
+      if(input.operation_id==='reg-build-op-1')return reply({...build,operation_id:input.operation_id,
+        status:'succeeded',items:submitted.filter(i=>i.kind==='app')});
       assert.deepEqual(input,mode==='disconnect'?{plan_ref:'plan'}:{operation_id:op.operation_id});
       checks++;
       if(mode==='unknown')return reply({...op,status:'unknown',items:submitted.map(i=>({...i,status:'acknowledged'}))});
@@ -110,6 +127,23 @@ async function run(page){
   assert.equal(await $('taskBody').getByText('0.9.0',{exact:true}).count(),2);
   await $('taskBody').getByText('确认撤回').waitFor();
   assert.equal(writes,0);await close();
+  mode='build';
+  await $('reload').click();
+  await $('list').getByText('预览分发').waitFor({state:'detached'});
+  await page.locator('.dist-tools').getByText('从源码构建').click();
+  await click('获取最新提交');
+  await $('taskBody').getByText(/产物先进入候选区/).waitFor();
+  await page.setViewportSize({width:390,height:844});await fits();
+  await click('确认构建');
+  await $('taskBody').getByText(/已生成候选/).waitFor();
+  assert.equal(builds,1);assert.equal(writes,0);
+  await $('taskBody').getByText('预览分发').click();
+  await $('taskBody').getByText(/一并发布关联 Bundle/).waitFor();
+  assert.equal(writes,0);
+  await fits();await close();
+  await page.setViewportSize({width:1380,height:920});
+  mode='ready';await $('reload').click();
+  await $('list').getByText('预览分发').waitFor();
   await click('有更新');
   assert.equal(await $('list').locator('tbody tr').count(),1);
   for(const r of items)if(r.candidate)r.missing_platforms=['windows'];

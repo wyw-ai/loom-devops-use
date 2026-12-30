@@ -1,0 +1,26 @@
+[Unit]
+Description=Isolated Registry source build
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -Bu /opt/registry-catalog/registry_build.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+DynamicUser=yes
+CacheDirectory=registry-executor
+CacheDirectoryMode=0700
+Environment=HOME=/var/cache/registry-executor GOMAXPROCS=2 GOTOOLCHAIN=local
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+InaccessiblePaths=-/var/lib/registry-catalog
+LimitFSIZE=2147483648
+RuntimeMaxSec=870
+TasksMax=160
+MemoryMax=1536M
+CPUQuota=150%
+Nice=10

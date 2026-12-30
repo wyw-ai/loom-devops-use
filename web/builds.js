@@ -369,14 +369,16 @@ const builds=(()=>{
     const tools=stepsBar(button('查看构建节点',()=>showPage('builds','nodes'),'text','server'));
     if(!app.build_only&&data.can_build&&can('build'))
       tools.append(button('仅构建 Release',()=>changeOptions('build',{application}),'normal','box'));
-    if(distribution.applications().includes(application))
+    if(distribution.applications().includes(application)){
+      if(data.can_build_registry)tools.append(button('构建 Registry 候选',()=>distribution.build({application}),'normal','hammer'));
       tools.append(button('查看分发',()=>showPage('project',application,'distribution'),'text','box'));
+    }
     const form=node('div','build-form');
     const currentTarget=root.querySelector('[name=buildTarget]')?.value;
     const currentNode=root.querySelector('[name=buildNode]')?.value;
     root.replaceChildren(viewCard(targets.length?'发起构建':'构建方式',form,tools));
     if(!targets.length){
-      form.append(node('p','',app.build_only&&distribution.applications().includes(application)?'此应用通过软件包构建流程签收制品。在「版本与制品」查看结果，在「分发」预览 Registry 变更。':app.build_only?'没有可见的构建目标。请核对应用清单、固定版本与授权。':
+      form.append(node('p','',app.build_only&&distribution.applications().includes(application)?'从源码构建或签收 CI 制品后，在「分发管理」预览版本及关联 Bundle。只有确认分发后才会上架。':app.build_only?'没有可见的构建目标。请核对应用清单、固定版本与授权。':
         '此应用未提供可下载文件的构建目标。可选择「仅构建 Release」生成服务版本，再到「版本与制品」查看。'));
       return;
     }

@@ -416,30 +416,35 @@ def select_recipes(args, platforms, native_platform, exclusions):
     return recipes
 
 
+def source_paths(repo, recipes):
+    """Use the same reviewed inputs for Git trees and commit ZIPs."""
+    paths = set()
+    for name, app in recipes.items():
+        if app.repo != repo:
+            continue
+        if app.worker == "python":
+            paths.update((PurePosixPath(app.folder) / f).as_posix() for f in ("app.yaml", *app.files))
+            paths.update(app.shared)
+        else:
+            paths.add(app.folder)
+        if name == "diagram-use":
+            paths.add("core/archify")
+        if name == "computer-use-linux":
+            paths.add("shared")
+        if name == EVAL:
+            paths.update(EVAL_FILES)
+    if repo == "loom-oi" and recipes.keys() & {"workspace", "registry"}:
+        paths.update(("go.mod", "go.sum", "internal/protocol"))
+    return paths
+
+
 def snapshot_sources(args, work, recipes):
     refs = dict(ref.split("=", 1) for ref in args.ref)
     if refs.keys() - {app.repo for app in APPS.values()}:
         raise ValueError("Unknown source repository in --ref")
     sources = {}
     for repo in sorted({app.repo for app in recipes.values()}):
-        paths = set()
-        for name, app in recipes.items():
-            if app.repo != repo:
-                continue
-            if app.worker == "python":
-                paths.update((PurePosixPath(app.folder) / f).as_posix() for f in ("app.yaml", *app.files))
-                paths.update(app.shared)
-            else:
-                paths.add(app.folder)
-            if name == "diagram-use":
-                paths.add("core/archify")
-            if name == "computer-use-linux":
-                paths.add("shared")
-            if name == EVAL:
-                paths.update(EVAL_FILES)
-        if repo == "loom-oi" and recipes.keys() & {"workspace", "registry"}:
-            paths.update(("go.mod", "go.sum", "internal/protocol"))
-        commit = snapshot(args.root / repo, refs.get(repo, "HEAD"), work / repo, paths)
+        commit = snapshot(args.root / repo, refs.get(repo, "HEAD"), work / repo, source_paths(repo, recipes))
         timestamp = int(git(args.root / repo, "show", "-s", "--format=%ct", commit))
         date = datetime.fromtimestamp(timestamp, tz=timezone.utc)
         sources[repo] = commit, args.version or f"{date.year}.{date.month * 100 + date.day}.{timestamp}"
@@ -452,6 +457,12 @@ def build(args, work):
     exclusions = dict(EXCLUDED)
     recipes = select_recipes(args, platforms, native_platform, exclusions)
     sources = snapshot_sources(args, work, recipes)
+    return build_from_sources(args, work, recipes, sources, exclusions)
+
+
+def build_from_sources(args, work, recipes, sources, exclusions):
+    platforms = args.platform or PLATFORMS
+    native_platform = {"win32": "windows", "linux": "linux"}.get(sys.platform)
     releases = []
     for platform in dict.fromkeys(platforms):
         packages = {}
