@@ -56,6 +56,7 @@ def build(output):
         "manager/assembly.py",
         "manager/store.py",
         "manager/store_sources.py",
+        "manager/store_native.py",
         "manager/store_install.py",
         "manager/store_reuse.py",
         "manager/store_github.py",
