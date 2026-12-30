@@ -68,11 +68,12 @@ def verified_asset(item, data):
             and hashlib.sha256(data).hexdigest()==item["sha256"],"bad_delivery")
 
 
-def artifact(cfg):
+def artifact(cfg, *, db=None):
+    require("site_actor" not in cfg or "github_service" in cfg, "github_configuration")
     if "github_service" in cfg:
         from host import github_source
         require(cfg["kind"]=="github_release" and "inbox" not in cfg, "wrong_artifact")
-        item,data=github_source.artifact(cfg)
+        item,data=github_source.artifact(cfg, db=db)
     elif (cfg["kind"]=="github_release" and not cfg.get("inbox")) or cfg.get("transport")=="github_release":
         item,data=remote_feeds.artifact(cfg)
     elif cfg["kind"]=="github_release":
@@ -117,7 +118,7 @@ def copy(root, source, *, replacement=None):
         return dict(path=str(dst),digest=fingerprint)
 
 
-def snapshot_candidate(home, config, src):
+def snapshot_candidate(home, config, src, *, db=None):
     require("runtime_layer" not in config or config.get("layout") == "oiapp"
             and config["kind"] == "github_release", "invalid_runtime_layer")
     root=home/"updates"
@@ -135,7 +136,7 @@ def snapshot_candidate(home, config, src):
             return current,record
         proof=dict(identity(config),verified=True,sha256=desc["digest"])
         return "ws-"+desc["digest"][:20],dict(desc,origin=proof)
-    version,proof,body,sequence=artifact(config)
+    version,proof,body,sequence=artifact(config, db=db)
     if config.get("layout") in ("tree", "oiapp"):
         require(config["kind"] == "github_release" and config["ref"] == "main"
                 and not config.get("manager"), "wrong_artifact")
@@ -172,11 +173,15 @@ def sync(db,home,key,expected):
     if config["kind"]=="image":
         version,desc=remote_feeds.image(config,src,base.get("pins",{}))
     else:
-        version,desc=snapshot_candidate(home,config,src)
+        version,desc=snapshot_candidate(home,config,src,db=db)
     with db.atomic(),lock(home/".catalog.lock"):
         current=db.base_site()
         source=current["sources"][key]
         require(digest(source)==expected and not db.pending(),"busy")
+        if "site_actor" in config:
+            from providers import github_managed
+            require(github_managed.read_scope(db, db.site(), label(config["site_actor"])) is not None,
+                    "github_access_denied")
         revisions=source["revisions"]
         require(version not in source.get("retired",[]), "version_conflict")
         prior = revisions.get(version)

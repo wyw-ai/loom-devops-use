@@ -73,23 +73,34 @@ def build_from_tree(root, slug, commit, artifact, *, core=None):
                 platform="linux/amd64", dependencies=dependencies, sha256=_checksum(data), size=len(data)), data
 
 
-def resolve(cfg):
-    service = label(cfg["github_service"])
-    bound = github_access.binding(service, service=True)
-    require(bound and github_access.metadata(bound, "status", {}).get("mode") == "installation",
-            "github_service_authorization_required")
+def resolve(cfg, *, db=None):
     slug = github.canonical(cfg["repository"]).removeprefix("https://github.com/")
     require(cfg["repository"] == "https://github.com/" + slug and cfg["ref"] == "main"
             and not cfg.get("inbox"), "wrong_artifact")
+    service = label(cfg["github_service"])
+    if "site_actor" in cfg:
+        from providers import github_app, github_managed
+        # Only a host-approved feed can opt in. Never infer a principal from
+        # the caller, or pass a site credential to the source build path.
+        require(db is not None and service == "site-installation"
+                and cfg.get("build_provider") == "github_actions", "github_configuration")
+        actor = label(cfg["site_actor"])
+        scope = github_managed.read_scope(db, db.site(), actor)
+        require(scope is not None, "github_access_denied")
+        bound = github_app.reader(actor, slug, scope=scope)
+    else:
+        bound = github_access.binding(service, service=True)
+    require(bound and github_access.metadata(bound, "status", {}).get("mode") == "installation",
+            "github_service_authorization_required")
     info = github_access.metadata(bound, "resolve", dict(repository=slug, ref="main"))
     commit = github._commit(info.get("commit"))
     require(cfg.get("pin", commit) == commit, "github_revision_changed")
     return bound, slug, commit
 
 
-def artifact(cfg):
+def artifact(cfg, *, db=None):
     """The only non-interactive pull path. Never retry using a personal identity."""
-    bound, slug, commit = resolve(cfg)
+    bound, slug, commit = resolve(cfg, db=db)
     target = label(cfg["artifact"])
     selected = cfg.get("build_provider", "devops")
     if selected == "devops":

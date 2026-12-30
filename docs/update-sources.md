@@ -63,6 +63,12 @@ python -m manager.adoption --site "$STATE" --deployment "$DEPLOYMENT" --review-c
 
 <a id="server-ci"></a>
 
+### 复用站点 GitHub App 下载正式包
+
+已有站点可以在可信宿主的 `github_release` 来源中同时设置 `github_service="site-installation"`、`site_actor`（有权读取本站 GitHub App 的已登记身份）和 `build_provider="github_actions"`。这三个值由运维方写入来源配置，Agent 只需检查更新并等待取件结果。无需复制个人凭据。保持原有公开来源配置时，仍可匿名取件。
+
+宿主按仓库地址匹配安装授权，解析 main，再按该提交读取允许的 Release 制品与来源证明。授权撤销、仓库未匹配、摘要不一致时停止更新并保留当前版本。此路径只读取正式包，不向构建任务提供安装身份。外部 github-use 仍按原有服务名匹配。
+
 ## 接入主干 CI
 
 官方服务只从 `main` 交付。推送后由各仓的 `.github/workflows/server-build.yml` 构建，也可选定 `main` 手动触发。一个仓库可以交付多个可独立更新的应用。每份 Linux amd64 制品附单独的 `source.json` 和 `SHA256SUMS`，记录仓库、提交、制品名、平台、依赖提交、长度和摘要。
