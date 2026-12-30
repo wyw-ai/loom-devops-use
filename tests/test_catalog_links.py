@@ -115,7 +115,7 @@ class CatalogLinks(unittest.TestCase):
         docker, systemd = self.run.call_args_list
         self.assertEqual(docker.args[0], [
             "docker", "inspect", "--type", "container", "--format",
-            '{{.Name}} {{if and (eq .State.Status "running") .State.Health}}'
+            '{{.Name}} {{if and (eq .State.Status "running") (index .State "Health")}}'
             '{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}',
             "--", "db-absent", "db-backup", "private-db",
         ])
@@ -139,6 +139,20 @@ class CatalogLinks(unittest.TestCase):
         self.assertNotIn(identifier, compact(reply))
         self.assertNotIn(digest("private-db"), compact(reply))
         self.assertNotIn(digest(identifier), compact(reply))
+
+    def test_optional_health_in_mixed_batch_preserves_instance_evidence(self):
+        ids = ["a" * 64, "b" * 64]
+        def inspect(args, **kwargs):
+            template = args[args.index("--format") + 1]
+            # Strict Docker templates skip rows whose optional fields are absent.
+            plain = ("/plain running " + ids[0] + "\n"
+                     if '(index .State "Health")' in template else "")
+            return Mock(returncode=1, stdout=plain + "/bad unhealthy " + ids[1] + "\n")
+        self.run.side_effect = inspect
+        instances = {}
+        states = catalog._containers(["plain", "bad", "missing"], instances)
+        self.assertEqual(states, {"plain": "running", "bad": "failed"})
+        self.assertEqual(len(instances), 2)
 
     def test_container_health_instead_of_process_liveness(self):
         self.run.return_value = Mock(returncode=0, stdout=(

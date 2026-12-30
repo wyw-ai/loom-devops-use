@@ -103,9 +103,11 @@ def _read_states(command):
 def _containers(names, instances=None):
     states = {}
     if names:
+        # Docker omits Health without a HEALTHCHECK. Direct field access can
+        # discard just those rows from an otherwise valid multi-container batch.
         output = _read_states([
             "docker", "inspect", "--type", "container", "--format",
-            '{{.Name}} {{if and (eq .State.Status "running") .State.Health}}'
+            '{{.Name}} {{if and (eq .State.Status "running") (index .State "Health")}}'
             '{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}'
             + (' {{.Id}}' if instances is not None else ''), "--", *names,
         ])
