@@ -127,6 +127,19 @@ class CatalogLinks(unittest.TestCase):
             self.assertGreater(command.kwargs["timeout"], 0)
             self.assertEqual(command.kwargs["stderr"], subprocess.DEVNULL)
 
+    def test_internal_match_evidence_does_not_enter_public_status(self):
+        from sdk.contract import digest
+        identifier = "a" * 64
+        self.run.return_value = Mock(returncode=0, stdout="/private-db healthy " + identifier + "\n")
+        stamps = {}
+        reply = catalog.official_status(self.site, Grant(self.site, "reader"),
+                                        dict(environment="team"), instances=stamps)
+        self.assertEqual(reply["states"]["db"], "running")
+        self.assertEqual(stamps, {digest("private-db"): digest(identifier)})
+        self.assertNotIn(identifier, compact(reply))
+        self.assertNotIn(digest("private-db"), compact(reply))
+        self.assertNotIn(digest(identifier), compact(reply))
+
     def test_container_health_instead_of_process_liveness(self):
         self.run.return_value = Mock(returncode=0, stdout=(
             "/plain running\n/good healthy\n/bad unhealthy\n/wait starting\n"))

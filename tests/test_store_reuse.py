@@ -6,7 +6,7 @@ from manager import adoption, catalog, store, store_install, store_reuse
 from manager.options import Catalog
 from manager.state import Grant
 from manager.store_sources import default
-from sdk.contract import Refusal, compact
+from sdk.contract import Refusal, compact, digest
 
 
 REPO = "https://github.com/acme/demo"
@@ -248,6 +248,69 @@ class StoreReuse(unittest.TestCase):
         self.tables["deployment"][row["deployment"]]["state"] = "removed"
         with self.assertRaisesRegex(Refusal, "store_verification_failed"):
             self.verify(row)
+
+    def _observed_link(self):
+        dep = self.observed()
+        self.linked("db", "postgres", "Data")
+        target = digest("private-db")
+        instance = digest("x" * 64)
+        self.tables["adoption"]["blue"]["container"] = dict(target=target, instance=instance)
+        self.instances = {target: instance}
+        def probe(*args, instances):
+            instances.update(self.instances)
+            return dict(states=self.state)
+        self.probe.side_effect = probe
+        return dep
+
+    def test_same_instance_has_one_deployment_identity_not_two_candidates(self):
+        self._observed_link()
+        self.env["catalog_links"]["alias"] = dict(self.env["catalog_links"]["db"])
+        self.state["alias"] = "running"
+        step = self.resolve("postgres")["postgres"]
+        self.assertEqual((step["state"], step["deployment"], step["_reuse"]["kind"]),
+                         ("reuse", "blue", "deployment"))
+        self.assertNotIn("candidates", step)
+        public, = store._steps([step])
+        self.assertEqual(public["management"], "observe")
+        self.assertIn("仅可观测", public["hint"])
+        self.assertNotIn("private-db", compact(step))
+        self.assertNotIn(digest("private-db"), compact(step))
+        self.assertEqual(self.resolve("postgres", mode="update")["postgres"]["state"], "blocked")
+        self.assertEqual(self.resolve("postgres", mode="repair")["postgres"]["state"], "blocked")
+        self.verify(step)
+        self.instances[digest("private-db")] = digest("replacement")
+        self.assertEqual(self.resolve("postgres")["postgres"]["state"], "blocked")
+        with self.assertRaisesRegex(Refusal, "store_verification_failed"):
+            self.verify(step)
+        self.db.put.assert_not_called()
+
+    def test_stale_or_changed_receipt_cannot_be_reused_as_external_link(self):
+        dep = self._observed_link()
+        step = self.resolve("postgres")["postgres"]
+        receipt = self.tables["adoption"]["blue"]
+        for patch_items in [dict(at=0), dict(scope="changed"),
+                            dict(units=[dict(state="drift", ready=False, rollback_verified=False)])]:
+            with patch.dict(receipt, patch_items):
+                self.assertEqual(self.resolve("postgres")["postgres"]["state"], "blocked")
+                with self.assertRaisesRegex(Refusal, "store_verification_failed"):
+                    self.verify(step)
+        dep["health"] = "unhealthy"
+        self.assertEqual(self.resolve("postgres")["postgres"]["state"], "blocked")
+        self.linked("other", "postgres", "Other")
+        self.assertEqual(self.resolve("postgres")["postgres"]["_reuse"]["kind"], "link")
+
+    def test_observed_link_respects_visibility_and_official_scope(self):
+        self._observed_link()
+        self.assertFalse(self.resolve("front"))
+        self.access["catalog_links"] = []
+        self.assertFalse(self.resolve("postgres"))
+        self.probe.assert_not_called()
+        self.access["catalog_links"] = ["lab"]
+        self.access["sources"] = []
+        self.assertNotIn("deployment", self.resolve("postgres")["postgres"])
+        self.access["sources"] = ["*"]
+        self.site["sources"]["src"]["store_key"] = "another/db"
+        self.assertEqual(self.resolve("postgres")["postgres"]["state"], "blocked")
 
     def test_existing_environment_neither_registers_nor_publishes_from_preview(self):
         root = self.items["loom-minimal"]

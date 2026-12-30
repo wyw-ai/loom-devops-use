@@ -2,8 +2,8 @@
 
 The caller resolves both commits and supplies clean source trees. No checkout
 scripts run on the host. By default Docker needs a preloaded digest-pinned
-image including the toolchain and offline dependency cache. Only OIS also
-supports an administrator-provided Go executable in a trusted local sandbox.
+image including the toolchain and offline dependency cache. OIS and OIC also
+support an administrator-provided Go executable in a trusted local sandbox.
 """
 import os
 from pathlib import Path
@@ -20,6 +20,17 @@ OI = "wyw-ai/loom-oi"
 RA = "wyw-ai/loom-remote-agent"
 MUSL = "x86_64-unknown-linux-musl"
 MAX_BINARY = 256 << 20
+# The first binary in each repository owns source.json. Additional binaries
+# are published with independent sidecars under the same immutable tag.
+RELEASE_MANIFESTS = {
+    (OI, "ois"): "source.json",
+    (OI, "oic"): "oic-source.json",
+    (RA, "loom-harness"): "source.json",
+}
+
+
+def release_manifest(slug, artifact):
+    return RELEASE_MANIFESTS.get((slug, artifact), "source.json")
 
 
 def _direct(path, kind):
@@ -59,9 +70,9 @@ def _invoke(argv, work, env, timeout=1800):
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-def _go(commit, output):
+def _go(commit, output, artifact):
     return ["build", "-mod=readonly", "-buildvcs=false", "-trimpath", "-ldflags",
-            f"-s -w -X main.buildCommit={commit} -X main.coreCommit={CORE}", "-o", output, "./cmd/ois"]
+            f"-s -w -X main.buildCommit={commit} -X main.coreCommit={CORE}", "-o", output, "./cmd/" + artifact]
 
 
 def _go_env(cache):
@@ -69,7 +80,7 @@ def _go_env(cache):
                 GOPROXY="off", GOVCS="*:off", GOTOOLCHAIN="local", GOCACHE=cache)
 
 
-def _local_go(work, commit, executable):
+def _local_go(work, commit, executable, artifact):
     go = Path(executable)
     cache = Path(os.environ.get("LOOM_GO_MODULE_CACHE", ""))
     require(go.is_absolute() and go.is_file() and go.name.lower() in ("go", "go.exe")
@@ -86,12 +97,12 @@ def _local_go(work, commit, executable):
     env = dict(_system(), **_go_env(str(work / "cache")), PATH=str(go.parent), HOME=str(tmp),
                TMPDIR=str(tmp), TEMP=str(tmp), TMP=str(tmp), USERPROFILE=str(tmp),
                LOCALAPPDATA=str(tmp), APPDATA=str(tmp), GOMODCACHE=str(cache), GOPATH=str(work / "gopath"))
-    binary = work / "out" / "ois"
-    _invoke([str(go), *_go(commit, str(binary))], work / "src/server", env)
+    binary = work / "out" / artifact
+    _invoke([str(go), *_go(commit, str(binary), artifact)], work / "src/server", env)
     return binary
 
 
-def _docker(work, slug, commit):
+def _docker(work, slug, commit, artifact):
     key = "LOOM_OIS_BUILDER_IMAGE" if slug == OI else "LOOM_RA_BUILDER_IMAGE"
     image = os.environ.get(key, "")
     require(re.fullmatch(r"[a-z0-9][a-z0-9.:\-_/]{0,200}@sha256:[0-9a-f]{64}", image),
@@ -112,9 +123,9 @@ def _docker(work, slug, commit):
         for item in inputs.rglob("*"):
             item.chmod(0o755 if item.is_dir() else 0o644)
     if slug == OI:
-        tool, args = "go", _go(commit, "/out/ois")
+        tool, args = "go", _go(commit, "/out/" + artifact, artifact)
         variables = _go_env("/out/cache")
-        binary = out / "ois"
+        binary = out / artifact
     else:
         tool = "cargo"
         args = ["build", "--offline", "--locked", "--release", "--target", MUSL,
@@ -146,9 +157,10 @@ def _docker(work, slug, commit):
     return binary
 
 
-def build(root, slug, commit, core, work):
+def build(root, slug, commit, core, work, *, artifact):
     """Return a Linux/amd64 ELF with source and core commit metadata."""
-    require(slug in (OI, RA) and isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit),
+    require((slug, artifact) in RELEASE_MANIFESTS and isinstance(commit, str)
+            and re.fullmatch("[0-9a-f]{40}", commit),
             "unsupported_server_recipe")
     try:
         root, core, work = (Path(p).absolute() for p in (root, core, work))
@@ -162,13 +174,17 @@ def build(root, slug, commit, core, work):
         _stage(root, work / "src/server")
         _stage(core, work / "src/loom-core")
         go = os.environ.get("LOOM_TRUSTED_OIS_GO")
-        binary = (_local_go(work, commit, go) if slug == OI and go else _docker(work, slug, commit))
+        binary = (_local_go(work, commit, go, artifact) if slug == OI and go
+                  else _docker(work, slug, commit, artifact))
         require(binary.resolve() == binary, "invalid_server_build_path")
         _direct(binary, stat.S_ISREG)
         require(64 <= binary.stat().st_size <= MAX_BINARY, "invalid_server_binary")
         data = binary.read_bytes()
         require(data.startswith(b"\x7fELF\x02\x01") and data[18:20] == b"\x3e\x00"
                 and commit.encode() in data and CORE.encode() in data, "invalid_server_binary")
+        if slug == OI:
+            require(f"path\tgithub.com/wyw-ai/loom-oi/cmd/{artifact}\n".encode() in data,
+                    "invalid_server_binary")
         return data
     except subprocess.TimeoutExpired:
         raise Refusal("server_build_timeout") from None

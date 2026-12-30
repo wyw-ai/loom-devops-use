@@ -13,6 +13,7 @@ from sdk.contract import Refusal
 COMMIT = "ae" * 20
 IMAGE = "builders.example/loom@sha256:" + "a1" * 32
 ELF = b"\x7fELF\x02\x01" + b"\0" * 12 + b"\x3e\x00" + COMMIT.encode() + recipes.CORE.encode()
+ELF += b"path\tgithub.com/wyw-ai/loom-oi/cmd/ois\n"
 
 
 class Recipes(unittest.TestCase):
@@ -42,7 +43,8 @@ class Recipes(unittest.TestCase):
         self.run = self.enterContext(patch("providers.server_recipes.subprocess.run"))
 
     def build(self, slug=recipes.OI):
-        return recipes.build(self.source, slug, COMMIT, self.core, self.work)
+        return recipes.build(self.source, slug, COMMIT, self.core, self.work,
+                             artifact="loom-harness" if slug == recipes.RA else "ois")
 
     def command(self):
         self.run.assert_called_once()
@@ -74,6 +76,25 @@ class Recipes(unittest.TestCase):
         for name, value in dict(GOENV="off", GOWORK="off", GOPROXY="off", CGO_ENABLED="0",
                                 GOVCS="*:off", GOOS="linux", GOARCH="amd64", GOTOOLCHAIN="local").items():
             self.assertEqual(opts["env"][name], value)
+
+    def test_oi_client_is_a_distinct_command_in_the_same_repository(self):
+        client = ELF.replace(b"cmd/ois", b"cmd/oic")
+        self.run.side_effect = lambda *a, **kw: (self.work / "out/oic").write_bytes(client)
+        self.assertEqual(recipes.build(self.source, recipes.OI, COMMIT, self.core, self.work,
+                                       artifact="oic"), client)
+        argv, _ = self.command()
+        self.assertEqual(argv[-1], "./cmd/oic")
+
+    def test_oi_client_rejects_server_binary_and_wrong_repository(self):
+        with self.assertRaisesRegex(Refusal, "unsupported_server_recipe"):
+            recipes.build(self.source, recipes.RA, COMMIT, self.core, self.work, artifact="oic")
+        self.run.assert_not_called()
+        del os.environ["LOOM_TRUSTED_OIS_GO"]
+        self.run.side_effect = lambda *a, **kw: (self.work / "out/oic").write_bytes(ELF)
+        with self.assertRaisesRegex(Refusal, "invalid_server_binary"):
+            recipes.build(self.source, recipes.OI, COMMIT, self.core, self.work, artifact="oic")
+        argv, _ = self.command()
+        self.assertEqual(argv[-2:], ["/out/oic", "./cmd/oic"])
 
     def test_rust_requires_isolated_offline_container_even_with_go_opt_in(self):
         def compile_ra(*args, **opts):
@@ -133,7 +154,7 @@ class Recipes(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, "unsupported_server_recipe"):
             self.build("random/loom-oi")
         with self.assertRaisesRegex(Refusal, "unsupported_server_recipe"):
-            recipes.build(self.source, recipes.OI, "main", self.core, self.work)
+            recipes.build(self.source, recipes.OI, "main", self.core, self.work, artifact="ois")
         (self.work / "old-output").touch()
         with self.assertRaisesRegex(Refusal, "invalid_server_build_path"):
             self.build()

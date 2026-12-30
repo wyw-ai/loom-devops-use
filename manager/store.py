@@ -268,7 +268,8 @@ def _steps(steps):
     for row in steps:
         out = {k: row[k] for k in ("id","kind","name","state","code","application","deployment",
                                    "revision","operation_id","requires","missing","node","release_id",
-                                   "source","slot","assembly","hint","candidates","selected","image","repository") if k in row}
+                                   "source","slot","assembly","hint","candidates","selected","image","repository",
+                                   "management") if k in row}
         state = row["state"]
         out["action"] = row.get("planned_action", state if state != "waiting" else "install")
         out["status"] = state

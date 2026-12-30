@@ -114,10 +114,11 @@ const unitCount=d=>d.unit_count??d.consistency?.unit_count??d.services?.length;
 const reviewRequired=(c,needsSource=true)=>!!c&&(c.state!=='verified'||
   !!c.blockers?.some(code=>needsSource||!code.startsWith('source_')));
 const deploymentLocked=(d,needsSource=true)=>d.remote_replicas>0||reviewRequired(d.consistency,needsSource);
-const reviewLabels={verified:'实测一致',drift:'实测有差异',partial:'部分已核对',unknown:'待核对'};
+const reviewLabels={verified:'实测一致',drift:'实测有差异',partial:'部分已核对',unknown:'待核对',probe_only:'仅可探测'};
 const sourceBindingLabels={bound:'已绑定',matched:'有匹配来源',ambiguous:'多个候选',unbound:'未绑定',
   conflict:'来源冲突',unverified:'待核验'};
 const reviewIssues={
+  probe_only:'缺少可执行的部署配方',observed_container:'仅可观测现有容器',
   observation_missing:'尚未采集运行信息',observation_stale:'运行信息已过期',release_changed:'登记版本已变化',
   unit_drift:'运行单元与登记不一致',unit_unknown:'部分单元无法核对',unit_unavailable:'存在未就绪单元',
   rollback_unverified:'回退包未核实',source_unbound:'未绑定更新来源',source_manual:'仅有手工快照',
@@ -128,6 +129,7 @@ const reviewIssues={
   missing_receipt:'缺少安装回执',source_changed:'来源已变',topology_changed:'部署结构已变'
 };
 function reviewBadge(c){
+  if(c.state==='verified'&&c.blockers?.includes('observed_container'))return badge('仅可观测','warn');
   const label=reviewLabels[c.state]||reviewLabels.unknown;
   return badge(label,c.state==='verified'?'ok':'warn');
 }
@@ -455,7 +457,8 @@ async function appOverview(app,ds,v){
     (github?{...github,kind:'github',ref:branchName(github.branch),revision:github.revision||github.commit}:
       {kind:'unbound',mode:'unbound',label:'未绑定更新源'});
   const managedGithub=github||source.kind==='github'&&source.build_provider;
-  const canSwitch=!managedGithub&&can('save_project');
+  const canSwitch=!managedGithub&&can('save_project')&&
+    !ds.some(d=>d.consistency?.blockers?.some(k=>k==='observed_container'||k==='probe_only'));
   const actions=stepsBar(app.build_only?button('查看构建',()=>showPage('project',app.project,'build'),'text','hammer'):
     button('查看版本与制品',()=>showPage('project',app.project,'versions'),'text','box'));
   if(managedGithub&&can('save_project'))actions.append(button('编辑构建设置',

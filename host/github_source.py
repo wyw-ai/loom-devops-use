@@ -11,7 +11,7 @@ import re
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZipInfo
 
-from providers import github, github_access
+from providers import github, github_access, server_recipes
 from sdk.contract import Refusal, label, loads, require
 
 DEVOPS = "wyw-ai/loom-devops-use"
@@ -60,16 +60,15 @@ def manager_zip(root):
 
 def build_from_tree(root, slug, commit, artifact, *, core=None):
     """Build exactly one registered official target, never run repository scripts."""
-    from providers import server_recipes
     dependencies = {}
     if (slug, artifact) == (DEVOPS, "manager.zip"):
         data = manager_zip(root)
     else:
-        require((slug, artifact) in ((server_recipes.OI, "ois"), (server_recipes.RA, "loom-harness"))
-                and core is not None, "unsupported_build_recipe")
+        require((slug, artifact) in server_recipes.RELEASE_MANIFESTS and core is not None,
+                "unsupported_build_recipe")
         dependencies["loom-core"] = server_recipes.CORE
         with TemporaryDirectory() as work:
-            data = server_recipes.build(root, slug, commit, core, Path(work))
+            data = server_recipes.build(root, slug, commit, core, Path(work), artifact=artifact)
     return dict(schema=1, repository="https://github.com/" + slug, commit=commit, artifact=artifact,
                 platform="linux/amd64", dependencies=dependencies, sha256=_checksum(data), size=len(data)), data
 
@@ -99,7 +98,6 @@ def artifact(cfg):
             github.fetch(cfg["repository"], root, revision=commit, service=cfg["github_service"])
             core = None
             if slug != DEVOPS:
-                from providers import server_recipes
                 core = Path(work) / "core"
                 github.fetch("https://github.com/wyw-ai/loom-core", core,
                              revision=server_recipes.CORE, service=cfg["github_service"])
@@ -113,7 +111,7 @@ def released(bound, slug, commit, target):
         return github_access.invoke(bound, "release_asset",
                                     dict(repository=slug, commit=commit, artifact=name), limit=cap)[0]
     try:
-        proof = loads(get("source.json", 8192))
+        proof = loads(get(server_recipes.release_manifest(slug, target), 8192))
         require(isinstance(proof, dict) and proof["repository"] == "https://github.com/" + slug
                 and proof["commit"] == commit and proof["artifact"] == target
                 and proof["platform"] == "linux/amd64" and proof["schema"] == 1
