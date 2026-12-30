@@ -7,7 +7,7 @@ from copy import deepcopy
 
 from executor.jobs import finish, remember, save
 from manager import fabric
-from manager.plan import recheck
+from manager.plan import recheck, self_network_unchanged
 from manager.state import Grant, now
 from sdk.contract import Refusal, digest, require
 
@@ -29,7 +29,8 @@ def _start(db, op, node, epoch):
     own = site.get("self_deployment_ref")
     if op.get("deployment") and op.get("project") == site.get("sources", {}).get("devops", {}).get("project"):
         require(own, "self_deployment_ref_required")
-    if not own or op.get("deployment") != own:
+    # A standalone route change is a gateway job, even for the control plane.
+    if not own or op.get("deployment") != own or op["action"] == "set_ingress":
         # Ordinary deployments stay pinned to their own host and data.
         env = site.get("environments", {}).get(op.get("environment"), {})
         pool = fabric.executor_pool(env) if op.get("environment") else hosts
@@ -50,8 +51,7 @@ def _start(db, op, node, epoch):
             artifact = before
         else:
             candidate = plan["bound"]["candidate"]
-            require(candidate["source"] == "devops" and not plan["bound"].get("network")
-                    and not plan["bound"].get("entry_change")
+            require(candidate["source"] == "devops" and self_network_unchanged(plan["bound"])
                     and not plan["bound"]["deployed"]["bindings"], "unsupported_self_change")
             artifact = site["sources"]["devops"]["revisions"][candidate["revision"]]["artifact"]
             require(candidate.get("artifacts", {"manager": artifact}) == {"manager": artifact},

@@ -154,6 +154,8 @@ class Handler(BaseHTTPRequestHandler):
                         from manager import host_join
                         controller = host_join if self.path.startswith("/host-join/") else edge_control
                         res = controller.callback(db, self.headers, self.path.split("/")[-1], req)
+                    if isinstance(res, bytes):
+                        return self.send_result(200, res, "application/octet-stream")
                     return self.send_result(200, res)
                 finally:
                     self.server.connections.release()

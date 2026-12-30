@@ -133,6 +133,23 @@ def validate_endpoints(endpoints, units):
     return endpoints
 
 
+def release_endpoints(site, dep, release):
+    """Preserve immutable releases when adopting a pre-existing listener."""
+    document = release["spec"].get("document", {})
+    declared = document.get("endpoints", {})
+    slot = site["environments"][dep["environment"]].get("slots", {}).get(dep["name"], {})
+    if "ingress_endpoints" not in slot:
+        return declared
+    # Only the operator can bind a listener, to this placement and a real unit.
+    # Never override a different declaration from a newer release.
+    require(slot.get("project") == dep["project"] == release["project"], "slot_unavailable")
+    units = set(slot.get("units", {})).intersection(document.get("units", {}))
+    existing = validate_endpoints(slot["ingress_endpoints"], units)
+    for name, shape in existing.items():
+        require(name not in declared or shape == declared[name], "endpoint_migration_required")
+    return validate_endpoints({**declared, **existing}, units)
+
+
 def _scope(patterns, host):
     require(type(patterns) is list, "invalid_domain_scope")
     return any(p == "*" or matches(domain(p), host) for p in patterns)

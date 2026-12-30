@@ -67,6 +67,18 @@ def _observed_health(units):
     return "unknown", "observation_unverified"
 
 
+def _verify_ingress_target(db, site, dep, release, plan):
+    # Routing only changes the gateway. Pin the existing container's identity
+    # and readiness before exposing it. Removal must still work during outages.
+    if not observed_slot(site, dep):
+        return
+    if any(not r.get("deny") and r not in dep.get("ingress", []) for r in plan["ingress"]):
+        from manager.adoption import probe_observed
+        evidence = probe_observed(db, site, dep, release)
+        health, code = _observed_health(evidence["units"])
+        require(health == "healthy", code or "observation_unverified")
+
+
 def _probe_observed(db, site, op, dep, release, incident):
     """Record a fresh read-only observation without invoking reconciliation."""
     from manager import adoption
@@ -261,6 +273,7 @@ def run(db, op):
     slot = resources.runtime_slot(db, slot, old, release)
     if a == "set_ingress":
         try:
+            _verify_ingress_target(db, site, old, release, bound["network"])
             routing.apply(db, site, op, bound, old, release)
         except psycopg.Error:
             raise

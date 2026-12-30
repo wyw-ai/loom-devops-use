@@ -83,6 +83,19 @@ def obsolete(db, dep):
     ]
 
 
+def self_network_unchanged(bound):
+    """A Manager roll may retain the current gateway snapshot, never switch it."""
+    network = bound.get("network")
+    return not bound.get("entry_change") and (
+        network is None or (
+            network.get("changed") is False
+            and network["baseline"] == network["target"]
+            and not network["resources"]["prepare"]
+            and not network["resources"]["commit"]
+        )
+    )
+
+
 def proposal(db, site, grant, action, args, *, project_record=None, inspection_cache=None):
     def candidate_for(record, revision):
         # Reuse a read within one read-only suite inspection. Apply and normal
@@ -110,7 +123,7 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
                 require(not any(i["deployment"] == existing for i in fleet.instances(db)),
                         "remote_replicas_active")
         slot = site["environments"][dep["environment"]].get("slots", {}).get(dep["name"], {})
-        require(not any("observation" in u for u in slot.get("units", {}).values()),
+        require(action == "set_ingress" or not any("observation" in u for u in slot.get("units", {}).values()),
                 "adoption_blocked", blockers=["observed_container"])
     if dep and action != "set_ingress":
         require(not ingress.infrastructure(site, dep), "infrastructure_managed")
@@ -446,6 +459,9 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
             effect,
         )
         bound["deployed"] = dep
+        if (ref == site.get("self_deployment_ref") and os.getenv("LOOM_CLUSTER_NODES")
+                and action in ("publish", "deploy", "rollback")):
+            require(self_network_unchanged(bound), "unsupported_self_change")
 
     def stable(entry):
         if not entry:

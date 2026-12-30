@@ -2,10 +2,43 @@
 
 import unittest
 from copy import deepcopy
+from unittest.mock import Mock, patch
 
+from manager import ingress, routing, units
 from manager.ingress import domain, matches, path, resolve, validate_endpoints
 from manager.state import Grant
-from sdk.contract import Refusal
+from sdk.contract import Refusal, digest
+
+
+class ManagerRoute(unittest.TestCase):
+    def test_self_roll_only_reuses_the_same_gateway(self):
+        from manager import cluster
+        db = Mock()
+        source = dict(project="devops-manager", revisions=dict(new=dict(artifact="a"*64)))
+        site = dict(self_deployment_ref="self", sources=dict(devops=source),
+                    environments=dict(local=dict(executors=["one", "two"])))
+        db.site.return_value = site
+        net = dict(changed=False, baseline="old", target="old", resources=dict(prepare=[], commit=[]))
+        bound = dict(network=net, deployed=dict(bindings={}), candidate=dict(source="devops", revision="new"))
+        rows = dict(plan=dict(site_hash=digest(site), bound=bound), deployment=dict(release_id="old"),
+                    release=dict(artifacts=dict(manager="b"*64)))
+        db.get.side_effect = lambda kind, *args: rows[kind]
+        op = dict(deployment="self", project="devops-manager", actor="@local", environment="local",
+                  action="publish", plan_ref="plan")
+        with patch.object(cluster, "recheck"), patch.object(cluster, "save"), \
+                patch.object(cluster.fabric, "nodes", return_value=["one", "two"]), \
+                patch.object(cluster.fabric, "live_executors", return_value=["one", "two"]):
+            cluster._start(db, op, "one", 1)
+            self.assertEqual(op["rollout"]["verb"], "switch")
+            self.assertEqual(op["rollout"]["remaining"], ["two", "one"])
+            for change in (dict(changed=True), dict(target="other"), dict(resources=dict(prepare=[{}])),
+                           dict(resources=dict(prepare=[], commit=[{}]))):
+                bound["network"] = dict(net, **change)
+                with self.assertRaisesRegex(Refusal, "unsupported_self_change"):
+                    cluster._start(db, op, "one", 1)
+            op["action"] = "set_ingress"
+            cluster._start(db, op, "one", 1)
+            self.assertEqual(op["rollout"]["verb"], "job")
 
 
 class IngressPlanning(unittest.TestCase):
@@ -68,6 +101,55 @@ class IngressPlanning(unittest.TestCase):
 
     def add(self, **values):
         return self.apply(add=[dict(domain=self.host, **values)])[0]["ingress_id"]
+
+    def test_site_endpoint_for_existing_release(self):
+        doc = dict(units=dict(server={}))
+        rel = dict(project="music", spec=dict(document=doc))
+        shape = dict(self.web, exact_only=True)
+        slot = dict(project="music", units=dict(server={}), ingress_endpoints=dict(web=shape),
+                    upstreams=dict(web=dict(one="127.0.0.1:18080")))
+        self.site["environments"]["b"]["slots"] = {self.dep["name"]: slot}
+        dep = dict(self.dep, state="running")
+        allowed = units.endpoints(self.site, dep, rel)
+        self.assertEqual(allowed, dict(web=shape))
+        plan = resolve(self.site, self.grant, dep, allowed, [], dict(add=[dict(domain=self.host)]))
+        route = routing._targets(self.site, dep, rel, plan["ingress"][0], verify=True)
+        self.assertTrue(route["exact_only"])
+        self.assertEqual(route["upstreams"], dict(default=["127.0.0.1:18080"]))
+        self.assertEqual(dep["ingress_members"], dict(web=["one"]))
+        self.assertNotIn("endpoints", doc)
+        self.project["endpoints"] = []
+        self.assertEqual(units.endpoints(self.site, dep, rel), {})
+        with self.assertRaisesRegex(Refusal, "endpoint_denied"):
+            resolve(self.site, self.grant, dep, allowed, [], dict(add=[dict(domain=self.host)]))
+        doc["endpoints"] = dict(web=shape)
+        self.assertEqual(ingress.release_endpoints(self.site, dep, rel), allowed)
+        doc["endpoints"] = dict(web=self.web)
+        with self.assertRaisesRegex(Refusal, "endpoint_migration_required"):
+            ingress.release_endpoints(self.site, dep, rel)
+        slot["units"].clear()
+        with self.assertRaisesRegex(Refusal, "unknown_endpoint_unit"):
+            ingress.release_endpoints(self.site, dep, rel)
+        slot["project"] = "foreign"
+        with self.assertRaisesRegex(Refusal, "slot_unavailable"):
+            ingress.release_endpoints(self.site, dep, rel)
+
+    def test_observed_backend_proof_before_exposure_only(self):
+        from executor.jobs import _verify_ingress_target
+        slot = dict(units=dict(server=dict(observation={})))
+        self.site["environments"]["b"]["slots"] = {self.dep["name"]: slot}
+        existing = dict(domain=self.host)
+        dep = dict(self.dep, ingress=[existing])
+        with patch("manager.adoption.probe_observed") as probe:
+            for routes in ([], [existing], [dict(existing, deny=True)]):
+                _verify_ingress_target(None, self.site, dep, {}, dict(ingress=routes))
+            probe.assert_not_called()
+            plan = dict(ingress=[dict(domain="new.example.com")])
+            probe.return_value = dict(units=[dict(state="drift", ready=True, reason="identity_changed")])
+            with self.assertRaisesRegex(Refusal, "observation_drift"):
+                _verify_ingress_target(None, self.site, dep, {}, plan)
+            probe.return_value = dict(units=[dict(state="match", ready=True)])
+            _verify_ingress_target(None, self.site, dep, {}, plan)
 
     def foreign(self, **values):
         self.other = [
