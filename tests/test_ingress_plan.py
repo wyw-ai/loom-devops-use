@@ -2,12 +2,43 @@
 
 import unittest
 from copy import deepcopy
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from manager import ingress, routing, units
 from manager.ingress import domain, matches, path, resolve, validate_endpoints
 from manager.state import Grant
-from sdk.contract import Refusal
+from sdk.contract import Refusal, digest
+
+
+class ManagerRoute(unittest.TestCase):
+    def test_self_roll_only_reuses_the_same_gateway(self):
+        from manager import cluster
+        db = Mock()
+        source = dict(project="devops-manager", revisions=dict(new=dict(artifact="a"*64)))
+        site = dict(self_deployment_ref="self", sources=dict(devops=source),
+                    environments=dict(local=dict(executors=["one", "two"])))
+        db.site.return_value = site
+        net = dict(changed=False, baseline="old", target="old", resources=dict(prepare=[], commit=[]))
+        bound = dict(network=net, deployed=dict(bindings={}), candidate=dict(source="devops", revision="new"))
+        rows = dict(plan=dict(site_hash=digest(site), bound=bound), deployment=dict(release_id="old"),
+                    release=dict(artifacts=dict(manager="b"*64)))
+        db.get.side_effect = lambda kind, *args: rows[kind]
+        op = dict(deployment="self", project="devops-manager", actor="@local", environment="local",
+                  action="publish", plan_ref="plan")
+        with patch.object(cluster, "recheck"), patch.object(cluster, "save"), \
+                patch.object(cluster.fabric, "nodes", return_value=["one", "two"]), \
+                patch.object(cluster.fabric, "live_executors", return_value=["one", "two"]):
+            cluster._start(db, op, "one", 1)
+            self.assertEqual(op["rollout"]["verb"], "switch")
+            self.assertEqual(op["rollout"]["remaining"], ["two", "one"])
+            for change in (dict(changed=True), dict(target="other"), dict(resources=dict(prepare=[{}])),
+                           dict(resources=dict(prepare=[], commit=[{}]))):
+                bound["network"] = dict(net, **change)
+                with self.assertRaisesRegex(Refusal, "unsupported_self_change"):
+                    cluster._start(db, op, "one", 1)
+            op["action"] = "set_ingress"
+            cluster._start(db, op, "one", 1)
+            self.assertEqual(op["rollout"]["verb"], "job")
 
 
 class IngressPlanning(unittest.TestCase):
