@@ -8,6 +8,7 @@ from time import monotonic
 from urllib.parse import quote, urlsplit
 
 from providers.github import canonical
+from providers.server_recipes import release_manifest
 from sdk.contract import Refusal, digest, fields, label, loads, require
 from sdk.manifest import manifest, snapshot
 
@@ -101,7 +102,7 @@ def _release(cfg):
                 "bad_delivery")
         return data
 
-    item = loads(fetch("source.json", 8192))
+    item = loads(fetch(release_manifest(slug, name), 8192))
     fields(item, "schema repository commit artifact platform sha256 size dependencies")
     require(type(item["schema"]) is int and item["schema"] == 1 and item["commit"] == commit
             and item["repository"] == repo and item["artifact"] == name

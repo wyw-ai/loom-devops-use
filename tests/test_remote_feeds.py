@@ -37,7 +37,7 @@ class ReleaseFeed(unittest.TestCase):
         self.asset_url = "https://release-assets.githubusercontent.com/github-production-release-asset/41/" + \
                          "a0b9c4be-e2a7-4460-bdb4-bcddbab74836?example=1"
 
-    def responses(self, redirect=None):
+    def responses(self, redirect=None, manifest="source.json"):
         def asset(id_, name, data):
             return dict(id=id_, name=name, size=len(data), state="uploaded",
                         digest="sha256:" + hashlib.sha256(data).hexdigest(),
@@ -45,8 +45,8 @@ class ReleaseFeed(unittest.TestCase):
 
         raw = json.dumps(self.source).encode()
         release = dict(tag_name=self.tag, target_commitish=self.sha, draft=False, prerelease=False,
-                       assets=[asset(4, "source.json", raw), asset(5, "server", self.blob)])
-        docs = [dict(id=41, full_name="example/tool", private=False),
+                       assets=[asset(4, manifest, raw), asset(5, self.cfg["artifact"], self.blob)])
+        docs = [dict(id=41, full_name=self.repo.split("github.com/")[1], private=False),
                 dict(name="main", commit=dict(sha=self.sha)), release]
         return [Response(json.dumps(d).encode()) for d in docs] + [
             Response(raw), Response(status=302, redirect=redirect or self.asset_url), Response(self.blob)]
@@ -75,6 +75,18 @@ class ReleaseFeed(unittest.TestCase):
         for _, method, _, headers in self.requests:
             self.assertEqual(method, "GET")
             self.assertEqual(set(headers), {"User-Agent", "Accept"})
+
+    def test_oi_client_does_not_fall_back_to_server_manifest(self):
+        self.repo = "https://github.com/wyw-ai/loom-oi"
+        self.cfg.update(repository=self.repo, artifact="oic")
+        self.source.update(repository=self.repo, artifact="oic")
+        with self.assertRaisesRegex(Refusal, "missing_delivery"):
+            self.fetch(self.responses())
+        proof, data = self.fetch(self.responses(manifest="oic-source.json"))
+        self.assertEqual((proof, data), (self.source, self.blob))
+        self.source["artifact"] = "ois"
+        with self.assertRaisesRegex(Refusal, "bad_delivery"):
+            self.fetch(self.responses(manifest="oic-source.json"))
 
     def test_reject_unapproved_url_or_ref_before_network(self):
         for change in (dict(repository="https://bad.example/tool"), dict(repository=self.repo + "?query"),
