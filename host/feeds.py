@@ -118,6 +118,8 @@ def copy(root, source, *, replacement=None):
 
 
 def snapshot_candidate(home, config, src):
+    require("runtime_layer" not in config or config.get("layout") == "oiapp"
+            and config["kind"] == "github_release", "invalid_runtime_layer")
     root=home/"updates"
     root.mkdir(exist_ok=True,mode=0o700)
     checked_dir(root)
@@ -138,6 +140,10 @@ def snapshot_candidate(home, config, src):
         require(config["kind"] == "github_release" and config["ref"] == "main"
                 and not config.get("manager"), "wrong_artifact")
         desc = package_feed.prepare(root, config, src, body)
+        if "runtime_layer" in config:
+            # An operator can re-pin dependencies without changing the CI archive.
+            # Keep the publisher's proof intact and distinguish composite snapshots.
+            version = label(version + "-rt-" + desc["digest"][:20])
     elif config.get("manager"):
         require(config["artifact"]=="manager.zip" and
                 src["project"] in ("devops-manager","devops"),"wrong_artifact")
