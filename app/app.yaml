@@ -3,6 +3,19 @@
   "app": {
     "code": "loom-devops"
   },
+  "docs": {
+    "action": "docs",
+    "title": "DevOps 构建、部署与发布",
+    "description": "用 doc=guide 查部署约定，用 query 搜共享依赖、Registry、OIApp 和 Bundle 发布。仅提供参考文档。",
+    "keywords": [
+      "DevOps",
+      "deployment.yaml",
+      "共享依赖",
+      "上架",
+      "Registry",
+      "构建发布"
+    ]
+  },
   "runtime": {
     "command": [
       "python3",

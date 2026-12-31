@@ -20,6 +20,7 @@ from urllib.request import build_opener, ProxyHandler, Request
 
 import yaml
 
+from catalog.build import documentation_files
 from host.seed_apps import _copy, _credential, _private, reconcile_oiapp
 from host.seed_process import wait_http
 from host.seed_renderer import sandbox
@@ -161,6 +162,10 @@ class Stack:
                 doc = yaml.safe_load(manifest.read_text("utf8"))
                 require(doc["app"]["code"] == "diagram-use" and doc["runtime"]["command"][-1] == "./worker.py",
                         "wrong_package")
+                for name, data in documentation_files(source, doc).items():
+                    target = output / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
                 shutil.copyfile(Path(__file__).with_name("seed_renderer.py"), output / "transport.py")
                 doc["runtime"]["command"] = [sys.executable, "-I", "-B", "./transport.py"]
                 save(manifest, doc)

@@ -94,6 +94,26 @@ class NativeStackTests(unittest.TestCase):
         with self.assertRaises(Refusal):
             self.stack.execute("diagram", self.source, dict(action="apply", unit="renderer", artifact=digest))
 
+    def test_diagram_release_includes_only_indexed_documentation(self):
+        for part in ("core", "tools", "docs"):
+            (self.source / part).mkdir()
+        for part in ("worker.py", "oiapp.py"):
+            (self.source / part).write_text("# source\n")
+        save(self.source / "app.yaml", {"app": {"code": "diagram-use"},
+                                        "docs": {"index": "docs/index.yaml"},
+                                        "runtime": {"command": ["python", "./worker.py"]}})
+        save(self.source / "docs/index.yaml", {"documents": [
+            {"id": "start", "title": "Guide", "file": "getting-started.md"},
+            {"id": "choose", "title": "Choose", "file": "choose-diagram.md", "actions": ["guide", "example"]}]})
+        (self.source / "docs/getting-started.md").write_text("Read me")
+        (self.source / "docs/choose-diagram.md").write_text("Choose a diagram")
+        (self.source / "docs/private.md").write_text("Draft")
+        digest = self.stack.build("diagram", self.source, "renderer")
+        docs = self.base / "services/diagram" / digest / "docs"
+        self.assertEqual({p.name for p in docs.iterdir()}, {"index.yaml", "getting-started.md", "choose-diagram.md"})
+        self.assertEqual((docs / "getting-started.md").read_text(), "Read me")
+        self.assertEqual((docs / "choose-diagram.md").read_text(), "Choose a diagram")
+
     def test_processes_stop_in_dependency_order(self):
         order = []
         for name in ("lab", "one"):
