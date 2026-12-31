@@ -1,5 +1,7 @@
 # Loom DevOps 目标规范
 
+[应用文档发现](reference/documentation.md) · [Goals](goals/acceptance.md#documentation)
+
 本规范定义开发目标与验收依据。业务 Action、开发文档查询和[应用部署约定](../application-deployment.md)共同约束应用接入、发布和维护。管理器和 OIApp 的已实现范围、限制与验收入口见[运行说明](../running.md)。示例中的资源标识和容量只用于说明。
 
 | 要解决的问题 | 阅读位置 |

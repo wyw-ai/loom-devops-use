@@ -54,6 +54,40 @@ class RegistryBuild(unittest.TestCase):
             with zipfile.ZipFile(self.out / release["path"]) as z:
                 self.assertEqual(set(z.namelist()), {"app.yaml", "worker.py", "builds.py"})
 
+    def test_documentation_is_explicit_and_read_from_the_pinned_tree(self):
+        self.source("loom-oi-apps", {
+            "apps/build-use/app.yaml": "app: {code: build-use}\nruntime: {command: [python, worker.py]}\n"
+                                       "docs: {index: docs/zh/index.yaml}",
+            "apps/build-use/worker.py": "import builds",
+            "apps/build-use/builds.py": "pass",
+            "apps/build-use/docs/zh/index.yaml": "documents: [{id: intro, title: 介绍, file: guides/start.md}]",
+            "apps/build-use/docs/zh/guides/start.md": "交付正文",
+            "apps/build-use/docs/zh/guides/unlisted.md": "not released",
+            "apps/build-use/docs/notes.txt": "not released",
+        })
+        index = self.root / "loom-oi-apps/apps/build-use/docs/zh/index.yaml"
+        index.write_text("documents: [{file: guides/unlisted.md}]", encoding="utf-8")
+        for release in self.catalog("--only", "build-use"):
+            with zipfile.ZipFile(self.out / release["path"]) as z:
+                self.assertEqual(set(z.namelist()), {"app.yaml", "worker.py", "builds.py",
+                                 "docs/zh/index.yaml", "docs/zh/guides/start.md"})
+                self.assertEqual(z.read("docs/zh/guides/start.md").decode(), "交付正文")
+                self.assertIn("guides/start.md", z.read("docs/zh/index.yaml").decode())
+
+    def test_documentation_never_reads_outside_the_package(self):
+        self.assertEqual(build.documentation_files(self.root, {"docs": {"action": "docs"}}), {})
+        (self.root / "docs").mkdir()
+        index = self.root / "docs/index.yaml"
+        for file in ["../outside.md", "/abs.md", "nested/../../other.txt", "missing.md",
+                     "a\\b.md", "a:stream.md", "worker.py"]:
+            with self.subTest(file=file):
+                index.write_text(json.dumps({"documents": [{"file": file}]}), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    build.documentation_files(self.root, {"docs": {"index": "docs/index.yaml"}})
+        for invalid in ["index.yml", "docs/../outside.yml", "docs//index.yaml", "docs/sub/./index.yaml"]:
+            with self.assertRaises(ValueError):
+                build.documentation_files(self.root, {"docs": {"index": invalid}})
+
     def test_edge_use_package_excludes_site_and_state(self):
         self.source("loom-oi-apps", {
             "apps/edge-use/app.yaml": "app: {code: edge-use}\nruntime: {command: [python3, -B, worker.py]}",

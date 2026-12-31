@@ -153,6 +153,9 @@ TOOLS = {
 def generate():
     path = Path(__file__).resolve().parents[1] / "app" / "app.yaml"
     manifest = dict(version=1, app=dict(code="loom-devops"),
+                    docs=dict(action="docs", title="DevOps 构建、部署与发布",
+                              description="用 doc=guide 查部署约定，用 query 搜共享依赖、Registry、OIApp 和 Bundle 发布。仅提供参考文档。",
+                              keywords=["DevOps", "deployment.yaml", "共享依赖", "上架", "Registry", "构建发布"]),
                     runtime=dict(command=["python3", "-I", "-B", "-u", "worker.py"]),
                     actions=TOOLS)
     path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf8")

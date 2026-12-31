@@ -142,8 +142,13 @@ class SourceBuildTests(unittest.TestCase):
         source, output = io.BytesIO(), io.BytesIO()
         with zipfile.ZipFile(source, "w") as z:
             z.writestr(f"loom-oi-{commit}/apps/obsidian/app.yaml",
-                       "app: {code: obsidian}\nruntime: {command: [python, worker.py]}")
+                       "app: {code: obsidian}\nruntime: {command: [python, worker.py]}\n"
+                       "docs: {index: docs/catalog.yml}")
             z.writestr(f"loom-oi-{commit}/apps/obsidian/worker.py", "pass")
+            z.writestr(f"loom-oi-{commit}/apps/obsidian/docs/catalog.yml",
+                       "documents: [{id: intro, title: Introduction, file: intro.txt}]")
+            z.writestr(f"loom-oi-{commit}/apps/obsidian/docs/intro.txt", "Published")
+            z.writestr(f"loom-oi-{commit}/apps/obsidian/docs/private.txt", "Not published")
         source.seek(0)
         with patch("urllib.request.urlopen", return_value=source) as get:
             registry_build.execute(task, output)
@@ -151,6 +156,9 @@ class SourceBuildTests(unittest.TestCase):
         output.seek(0)
         rows = registry_build._read_output(output, self.root, dict(row, repo="loom-oi"), self.policy)
         self.assertEqual([item["commit"] for item in rows], [commit, commit])
+        for item in rows:
+            with zipfile.ZipFile(self.root / (item["sha256"] + ".zip")) as z:
+                self.assertEqual(set(z.namelist()), {"app.yaml", "worker.py", "docs/catalog.yml", "docs/intro.txt"})
         self.assertFalse(list(self.site.pending()))
 
     def test_first_bundle_then_member_update_and_reuse(self):

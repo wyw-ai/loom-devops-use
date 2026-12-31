@@ -85,6 +85,7 @@ def _snapshot(repo, commit, work, dest, paths):
             target.write(chunk)
     with zipfile.ZipFile(archive) as z:
         check(len(z.filelist) < 200000 and sum(i.file_size for i in z.filelist) < 2 << 30)
+        paths = build.with_documentation(paths, lambda name: z.read(prefix + name))
         for info in z.filelist:
             check(info.filename.startswith(prefix))
             if info.is_dir():

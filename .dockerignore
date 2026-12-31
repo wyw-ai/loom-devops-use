@@ -10,6 +10,7 @@
 !catalog/
 catalog/*
 !catalog/loom.yaml
+!catalog/build.py
 !docs/
 docs/*
 !docs/agent-guide.md

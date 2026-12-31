@@ -136,8 +136,14 @@ def git(repo, *args):
 
 def snapshot(repo, ref, dest, paths):
     commit = git(repo, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
+    # Use the pinned tree for both levels of the allowlist, even if an
+    # uncommitted manifest or index exists in the checkout.
+    def read(name):
+        return subprocess.check_output(["git", "-C", str(repo), "cat-file", "blob", f"{commit}:{name}"])
+
+    paths = with_documentation(paths, read)
     archive = dest.with_suffix(".zip")
-    git(repo, "archive", "--format=zip", "--output", str(archive), commit, "--", *sorted(paths))
+    git(repo, "--literal-pathspecs", "archive", "--format=zip", "--output", str(archive), commit, "--", *sorted(paths))
     with zipfile.ZipFile(archive) as z:
         for entry in z.infolist():
             if stat.S_ISLNK(entry.external_attr >> 16):
@@ -187,6 +193,77 @@ def app_document(raw):
     if "service" in doc:
         raise ValueError("Legacy service declarations are not publishable. Declare exports.actions.")
     return doc
+
+
+def _document_path(name, extensions):
+    if (not isinstance(name, str) or not name or re.search(r"[\\:\x00?#]", name)
+            or any(part in ("", ".", "..") or part.endswith(".") or part.strip() != part
+                   for part in name.split("/")) or PurePosixPath(name).suffix not in extensions):
+        raise ValueError("Invalid documentation path")
+    return PurePosixPath(name)
+
+
+def _document_paths(doc, read):
+    docs = doc.get("docs", {})
+    if not isinstance(docs, dict):
+        raise ValueError("Invalid docs declaration")
+    if "index" not in docs:
+        return ()
+    index = _document_path(docs["index"], (".yaml", ".yml"))
+    if index.parts[0] != "docs":
+        raise ValueError("Documentation index must be under docs/")
+    raw = read(index.as_posix())
+    if len(raw) > 64 * 1024 or any(isinstance(t, yaml.tokens.AliasToken) for t in yaml.scan(raw)):
+        raise ValueError("Invalid documentation index")
+    data = yaml.load(raw.decode("utf-8"), Loader=ManifestLoader)
+    entries = data.get("documents") if isinstance(data, dict) else None
+    if not isinstance(entries, list) or not 1 <= len(entries) <= 64:
+        raise ValueError("Expected 1 to 64 documents")
+    paths = [index.as_posix()]
+    for entry in entries:
+        name = _document_path(entry.get("file") if isinstance(entry, dict) else None, (".md", ".txt"))
+        paths.append((index.parent / name).as_posix())
+    return paths
+
+
+def with_documentation(paths, read):
+    """Expand explicitly enumerated App manifests, never an entire docs tree."""
+    expanded = set(paths)
+    for name in paths:
+        if PurePosixPath(name).name == "app.yaml":
+            root = PurePosixPath(name).parent
+            extra = _document_paths(app_document(read(name)), lambda file: read((root / file).as_posix()))
+            expanded.update((root / file).as_posix() for file in extra)
+    return expanded
+
+
+def documentation_files(src, doc):
+    """Read regular package files only, with the OI loader's text limits."""
+    def read(name):
+        path = src
+        for part in PurePosixPath(name).parts:
+            path = path / part
+            if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+                raise ValueError("Unexpected link in documentation")
+        if not path.is_file() or not path.resolve().is_relative_to(src.resolve()):
+            raise ValueError(f"Missing documentation file: {name}")
+        with path.open("rb") as stream:
+            body = stream.read(64 * 1024 + 1)
+        if len(body) > 64 * 1024 or not body.decode("utf-8").strip():
+            raise ValueError(f"Invalid documentation file: {name}")
+        return body
+
+    files = {}
+    def remember(name):
+        files[name] = read(name)
+        return files[name]
+
+    total = 0
+    for name in _document_paths(doc, remember)[1:]:
+        total += len(remember(name))
+        if total > 256 * 1024:
+            raise ValueError("Documentation exceeds the OI package limit")
+    return files
 
 
 def browser_files(src, platform, commit):
@@ -275,6 +352,8 @@ def package(src, name, recipe, platform, version, commit):
     # Some workers load their own action declarations with json.loads().
     encoded = (json.dumps(doc, ensure_ascii=False, indent=2) + "\n").encode() if raw.lstrip().startswith("{") else yaml_bytes(doc)
     files["app.yaml"] = encoded, 0o644
+    for path, data in documentation_files(src, doc).items():
+        files[path] = data, 0o644
     if name == EVAL:
         files["app/app.yaml"] = files["app.yaml"]
     if recipe.worker == "browser":
