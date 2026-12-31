@@ -86,6 +86,23 @@ class Bootstrap(TestCase):
         self.assertIn(b"--consumer-env", result.stdout)
         self.assertIn(b"--grant-id", result.stdout)
 
+    def test_documentation_reader_runs_from_extracted_host_kit(self):
+        kit = self.root / "extracted"
+        with ZipFile(self.dist("docs") / "devops-host-linux-amd64.zip") as archive:
+            archive.extractall(kit)
+            rules = archive.read(".dockerignore").decode().splitlines()
+            for name in ("catalog/build.py", "catalog/official.json", "catalog/registry.json"):
+                self.assertIn(name, archive.namelist())
+                self.assertIn("!" + name, rules)
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c",
+             "import sys; sys.path.insert(0,'.'); from host.seed_stack import documentation_files; "
+             "from pathlib import Path; import catalog.build; "
+             "assert Path(catalog.build.__file__).resolve() == Path('catalog/build.py').resolve()"],
+            cwd=kit, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+
     def test_github_use_ships_in_manager_and_offline_docker_context(self):
         directory = self.root / "generation"
         host = self.root / "host"

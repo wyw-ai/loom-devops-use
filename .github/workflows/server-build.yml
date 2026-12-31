@@ -23,7 +23,10 @@ jobs:
           persist-credentials: false
       - name: Test packaging contracts
         working-directory: loom-devops-use
-        run: python3 -B -m unittest discover -s tests -p 'test_server_build*.py'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/host-tests"
+          "$RUNNER_TEMP/host-tests/bin/python" -m pip install --only-binary=:all: -r requirements.txt
+          "$RUNNER_TEMP/host-tests/bin/python" -B -m unittest discover -s tests -p 'test_server_build*.py'
       - name: Build and validate independent packages
         run: |
           for target in manager entry probe; do

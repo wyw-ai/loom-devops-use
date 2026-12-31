@@ -77,7 +77,7 @@ def distribution(out, version, commit, bus, manager):
         raise ValueError("expected Linux event bridge")
     payload["host/wheels/.keep"] = b""
     files = ["Dockerfile.cluster", ".dockerignore", "compose.cluster.yaml", "release.py",
-             "sdk/generate.py", "docs/self-host.md",
+             "sdk/generate.py", "catalog/build.py", "docs/self-host.md",
              "docs/update-sources.md", "docs/host-management.md"]
     files.extend(p.relative_to(ROOT).as_posix() for p in (ROOT/"host").glob("*.py"))
     for key in files:
