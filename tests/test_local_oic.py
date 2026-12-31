@@ -317,6 +317,17 @@ class LocalOIC(unittest.TestCase):
         self.assertEqual(self.effects, [])
         self.assertTrue(receipt.exists())
 
+    def test_directory_installed_package_can_be_adopted_without_mutation(self):
+        self.action()
+        receipt, = Path(self.local["state_dir"]).glob("*.json")
+        receipt.unlink()
+        self.effects.clear()
+        self.view["source"] = str(Path(self.view["source"]).parent)
+        self.conf["adoption"] = dict(sha256=self.view["sha256"], revision=self.row["revision"])
+        self.action()
+        self.assertEqual(self.effects, [])
+        self.assertTrue(receipt.exists())
+
     def test_adoption_requires_exact_live_fingerprint(self):
         self.action()
         receipt, = Path(self.local["state_dir"]).glob("*.json")
