@@ -239,7 +239,7 @@ def public_names(row):
 DIRECTORY_FIELDS = frozenset("""
     kind application environment deployment name display_name state health build_only
     version release_id delivery replicas running_replicas max_replicas self_managed ingress_status infrastructure
-    unit_count consistency base_replicas remote_replicas running_remote_replicas
+    unit_count consistency base_replicas remote_replicas running_remote_replicas runtime strategy
 """.split())
 
 

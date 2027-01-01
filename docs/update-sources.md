@@ -1,5 +1,29 @@
 # 为已有部署接入更新来源
 
+## 原地接管一个 Compose 服务
+
+一个已有服务对应一个应用、一个部署和一个 Docker 单元。代码仓库决定如何构建镜像。执行宿主保管原 Compose 项目、服务名、环境文件、挂载和网络。接管沿用部署标识与原 Release，登记成功后再单独发布。换版和重启会短暂中断这个单实例，先确认可用维护时间，备份数据和原始配置，保留原镜像并验证恢复。
+
+在能看到原 Docker 和文件的执行宿主上操作。先更新全部管理器和执行器。下列两个步骤各自先预览，核对后重复同一命令并追加 `--apply <该步的 fingerprint>`。目标、来源、运行证据或配置变化时重新预览。
+
+1. 已有单独观测记录或从组合拆出的独立服务直接进入第 2 步。首次登记用 `python -m manager.adoption --site <目录> --observe-compose observed.json`。文件示例如下。镜像填实际容器的完整本地镜像 ID。仅在已有证据时补充 `commit`。登记后记下返回的 `deployment`。该步骤不授予新权限。
+
+   ```json
+   {"environment":"production","application":"report","compose":"existing-stack","service":"worker","repository":"https://github.com/example/reports","image":"sha256:<64 位镜像摘要>"}
+   ```
+
+2. 准备仓库内独立的部署清单，应用标识和 Docker 单元名分别对应 `application` 和 `service`。运行 `python -m manager.adoption --site <目录> --deployment <部署标识> --manage-compose managed.json`。下例的 `host` 是已配置的 GitHub 构建池，`actor` 使用已获准的站点身份。私仓沿用已绑定的 GitHub App。另可直接用 `{"source":"已登记的来源标识"}` 绑定同一应用的受信来源。
+
+   ```json
+   {"host":"production","actor":"operator","repository":"https://github.com/example/reports","branch":"main","wait":90}
+   ```
+
+   复用现有镜像作为离线构建基础时，可加 `base_image`，其本地标签须解析为原镜像 ID，Dockerfile 只能有一条直接引用该标签的 FROM。保留这个标签和镜像。默认检查 Docker 健康状态。没有健康检查时可提供宿主回环 HTTP 探针 `url`。私有套接字服务无需公开端口。
+
+3. 管理台或 Agent 调用 `inspect(deployment=…,updates=true)` 核对来源，按 `options → preview → apply → get_operation` 完成发布和健康检查。预览的 `strategy=in_place` 表示单实例原地替换。回滚时选原 Release，复用原卷和通信目录。镜像回滚不会撤销应用写入的数据，数据格式变更须另行验证。保留站点状态目录里的 `compose-managed`、原项目文件和各版镜像。
+
+执行器只替换选定服务的镜像，禁止拉取、重建依赖或启动同项目其他服务。多副本、共享网络命名空间、依赖绑定未被该位置承接、实例归属不明或原配置漂移时停止接管。独立的 Compose 服务可逐个接入。单实例换版失败默认尝试恢复前一镜像，结果未知时先查原操作和容器状态。
+
 ## 原地拆分已有 Compose 组合
 
 在执行器用 `python -m manager.adoption --site <目录> --deployment <原部署> --compose-group <映射.json>` 只读核对实际容器。

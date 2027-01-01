@@ -90,7 +90,12 @@ def review_container(db, key, *, apply=None):
             original = transfer["slots"][dep["name"]]["units"][name]["observation"]
             require(obs["project"] == transfer["compose"], "handoff_conflict")
         else:
-            base = slot_for(db.base_site(), dep)
+            original_site = db.base_site()
+            registration = db.get("compose_registration", key, False)
+            if registration:
+                from manager.compose_registration import attach
+                attach(original_site, {key: registration})
+            base = slot_for(original_site, dep)
             original = base["units"][name]["observation"]
             require(base.get("adopt_only") and original["project"] == obs["project"], "handoff_conflict")
             handoff = _static_ref(dep["environment"], dep["name"], base)

@@ -462,6 +462,9 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
             effect,
         )
         bound["deployed"] = dep
+        if action in ("publish", "deploy", "rollback", "change_runtime", "undeploy") and any(
+                "managed_compose" in u for u in slot.get("units", {}).values()):
+            effect.update(runtime="compose", strategy="in_place", replicas=1, min_ready=0)
         if (ref == site.get("self_deployment_ref") and os.getenv("LOOM_CLUSTER_NODES")
                 and action in ("publish", "deploy", "rollback")):
             require(self_network_unchanged(bound), "unsupported_self_change")

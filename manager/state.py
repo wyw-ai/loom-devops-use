@@ -311,6 +311,10 @@ class Store:
         if handoffs:
             from manager.adoption import materialize as attach
             attach(site, handoffs)
+        registrations = self.all("compose_registration")
+        if registrations:
+            from manager.compose_registration import attach
+            attach(site, registrations)
         containers = self.all("compose_handoff")
         if containers or any("observation" in unit
                              for env in site.get("environments", {}).values()
@@ -318,6 +322,10 @@ class Store:
                              for unit in slot.get("units", {}).values()):
             from manager.compose_handoff import materialize
             materialize(site, containers, self.all("compose_identity"))
+        promotions = self.all("compose_promotion")
+        if promotions:
+            from manager.compose_promotion import attach
+            attach(site, promotions)
         return site
 
     def site(self):

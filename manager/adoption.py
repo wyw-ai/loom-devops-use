@@ -382,20 +382,34 @@ def separate(db, key, units, *, apply=None):
 def main():
     p = argparse.ArgumentParser(description="Verify an existing deployment on its executor host")
     p.add_argument("--site", required=True, type=Path)
-    p.add_argument("--deployment", required=True)
+    p.add_argument("--deployment")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--release-id", help="Reconcile only a matching, previously used release")
     mode.add_argument("--separate", nargs="+", metavar="UNIT", help="Split independent local OIC packages")
     mode.add_argument("--compose-group", type=Path, help="Observe an existing Compose group from a reviewed JSON map")
+    mode.add_argument("--observe-compose", type=Path,
+                      help="Register one existing Compose service from a reviewed JSON map")
+    mode.add_argument("--manage-compose", type=Path,
+                      help="Promote a verified Compose service using a reviewed source binding")
     mode.add_argument("--review-container", action="store_true",
                       help="Review a replacement Compose container for an unchanged release")
     mode.add_argument("--refresh", action="store_true", help="Recheck an enrolled deployment")
     p.add_argument("--apply", metavar="REVIEWED_FINGERPRINT")
     args = p.parse_args()
+    if bool(args.observe_compose) == bool(args.deployment):
+        p.error("supply --deployment except when registering a service with --observe-compose")
     try:
         require((args.site / "site.id").is_file(), "site_not_registered")
         with closing(Store(args.site)) as db:
-            if args.compose_group:
+            if args.observe_compose:
+                from manager.compose_registration import observe
+                from sdk.contract import loads
+                result = observe(db, loads(args.observe_compose.read_bytes()), apply=args.apply)
+            elif args.manage_compose:
+                from manager.compose_promotion import promote
+                from sdk.contract import loads
+                result = promote(db, label(args.deployment), loads(args.manage_compose.read_bytes()), apply=args.apply)
+            elif args.compose_group:
                 from manager.compose_handoff import transfer
                 from sdk.contract import loads
                 result = transfer(db, label(args.deployment), loads(args.compose_group.read_bytes()), apply=args.apply)

@@ -582,6 +582,9 @@ def _unit(
 def add_consistency(db, site, grant, dep, result, *, summary=False):
     from manager.adoption import describe
     if dep.get("state") != "removed" and dep.get("release_id"):
+        slot = site["environments"].get(dep["environment"], {}).get("slots", {}).get(dep["name"], {})
+        if any("managed_compose" in u for u in slot.get("units", {}).values()):
+            result.update(runtime="compose", strategy="in_place")
         view = describe(db, site, grant, dep, summary=summary)
         if view:
             result["consistency"] = view

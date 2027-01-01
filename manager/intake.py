@@ -64,6 +64,9 @@ def _pin(db, source, version, *, slots=None):
     revision = version["revision"]
     row = dict(path=str(db.path / "github" / version["digest"]), digest=version["digest"])
     discovery = version.get("discovery")
+    if source.get("managed_service"):
+        from manager.compose_promotion import check_recipe
+        check_recipe(version, source["managed_service"])
     if discovery:
         require(discovery["application"] == source["project"]
                 and discovery["manifest"] == version["manifest"], "source_changed")
@@ -166,7 +169,13 @@ def materialize(site, data):
                                     revisions=source["revisions"])
         if source.get("store_key"):
             site["sources"][key]["store_key"] = source["store_key"]
+        if source.get("base_image"):
+            site["sources"][key]["base_image"] = source["base_image"]
         for grant in operators:
+            # A host handoff must not broaden visibility of an existing service.
+            if source.get("managed_service") and not (
+                    grant.has("projects", project) and grant.has("sources", source["previous_source"])):
+                continue
             if _enabled(grant, base):
                 _allow(grant, "projects", project)
                 _allow(grant, "sources", key)
@@ -246,7 +255,8 @@ def choices(db, site, grant):
     projects = [
         dict({k: p[k] for k in ("project", "repository", "commit", "kind", "port", "host")},
              revision=p.get("revision", p["commit"]), **settings(p),
-             hosts=[h for h in sorted(site["github"]) if h in envs and _compatible(site, p, h)])
+             hosts=[h for h in sorted(site["github"])
+                    if not p.get("managed_service") and h in envs and _compatible(site, p, h)])
         for p in data["projects"].values()
         if p["host"] in envs and grant.has("projects", p["project"])
         and not registered.get(p["project"], {}).get("removed")
@@ -323,6 +333,9 @@ def _enroll(db, site, data, actor, host, key, version, *, registration=False):
     model = db.get("project", project, False)
     record = dict(project=project, source=source, revision=1, manifest=version["manifest"])
     previous = data["projects"].get(project)
+    if (previous or {}).get("managed_service"):
+        require(registration and "edit" in key and settings(previous) == settings(key),
+                "explicit_adoption_required")
     require(version.get("expected_source") == digest(previous), "stale_plan")
     if model and model.get("removed") and previous:
         model = None
@@ -353,6 +366,9 @@ def _enroll(db, site, data, actor, host, key, version, *, registration=False):
         # It is never used in place of repository identity.
         if alias := (previous or {}).get("store_key") or key.get("store_key"):
             entry["store_key"] = alias
+        if (previous or {}).get("managed_service"):
+            entry.update({k: previous[k] for k in ("managed_service", "previous_source", "base_image")
+                          if k in previous})
         if previous and previous["kind"] != entry["kind"]:
             require(all(_compatible(site, entry, slot["host"]) for slot in data["slots"].values()
                         if slot["project"] == project), "incompatible_github_pool")

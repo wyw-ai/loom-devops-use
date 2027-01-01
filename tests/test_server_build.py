@@ -37,6 +37,8 @@ class ServerBuild(unittest.TestCase):
         })
         with ZipFile(binary) as archive:
             self.assertIn("manager/interaction.py", archive.namelist())
+            self.assertTrue({"manager/compose_promotion.py", "manager/compose_registration.py",
+                             "providers/managed_compose.py"} <= set(archive.namelist()))
             self.assertFalse(any(p.startswith("ci/") or p.endswith("site.json")
                                  for p in archive.namelist()))
 

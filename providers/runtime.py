@@ -137,6 +137,17 @@ def resolve(site, project, revision):
     proof=origin(source,revision,fingerprint)
     if proof:
         release["origin"]=proof
+    if source.get("base_image"):
+        # A host-approved local base must remain the sole, literal FROM. A
+        # mutable checkout may not substitute another image or builder stage.
+        items = list(spec["document"]["artifacts"].values())
+        require(len(items) == 1 and items[0].get("dockerfile"), "image_changed")
+        lines = inside(root, items[0]["dockerfile"]).read_text(encoding="utf-8-sig").splitlines()
+        instructions = [s.split() for s in lines if s.strip() and not s.lstrip().startswith("#")]
+        require(instructions and instructions[0][0].lower() == "from"
+                and instructions[0][1:] == [source["base_image"]["tag"]]
+                and not any(s[0].lower() == "from" for s in instructions[1:]), "image_changed")
+        release["base_image"] = source["base_image"]
     if source.get("official") in ("registry", "chat") and not source.get("github"):
         release["official"] = source["official"]
     if source.get("official") in ("postgres", "redis") and not source.get("github"):
@@ -210,6 +221,9 @@ def build(site, release):
                     base = root if doc["version"] == 2 else inside(root, release["manifest"]).parent
                     path = inside(base, item["build"])
                     flags = ["-f", str(inside(root, item["dockerfile"]))] if "dockerfile" in item else []
+                    pinned = release.get("base_image")
+                    if pinned:
+                        require(image_id(pinned["tag"]) == pinned["image"], "image_changed")
                     tag = "loom-managed:" + digest([release["digest"], release["project"],
                                                     release["manifest"], name, item])[:32]
                     docker(
@@ -223,6 +237,8 @@ def build(site, release):
                         str(path),
                         timeout=600,
                     )
+                    if pinned:
+                        require(image_id(pinned["tag"]) == pinned["image"], "image_changed")
                     artifacts[name] = image_id(tag)
                 else:
                     key = item["image"] + ":" + item["version"]
@@ -336,7 +352,13 @@ def config_for(env, ref, release):
             unit=name,
         )
         checks.update(unit.get("ready", []))
-        if unit["provider"] == "docker" and "members" in conf:
+        if "managed_compose" in conf:
+            from providers import managed_compose
+            require(unit["provider"] == "docker" and set(conf) == {"provider", "managed_compose"}
+                    and spec["sequence"] == [name] and list(slot["units"]) == [name]
+                    and doc["artifacts"][unit["artifact"]]["kind"] == "image", "topology_changed")
+            managed_compose.validate(conf["managed_compose"], name)
+        elif unit["provider"] == "docker" and "members" in conf:
             from providers import replicas
             replicas.validate(conf, _shape(doc, name))
         elif unit["provider"] == "docker" and "observation" in conf:
@@ -447,7 +469,13 @@ def action(site, slot, dep, release, name, intent, key):
     require("observation" not in conf, "adoption_blocked")
     files = slot.get("_binding_files", {}).get(name, {})
     artifact = release["artifacts"][unit["artifact"]]
-    if unit["provider"] == "docker" and "members" in conf:
+    if "managed_compose" in conf:
+        from providers import managed_compose
+        require(unit["provider"] == "docker" and set(conf) == {"provider", "managed_compose"}
+                and spec["sequence"] == [name] and dep.get("replicas", 1) == 1
+                and not files, "topology_changed")
+        managed_compose.action(conf["managed_compose"], name, artifact, intent, key)
+    elif unit["provider"] == "docker" and "members" in conf:
         from providers import replicas
         replicas.action(site, dep, name, conf, intent, artifact, _shape(spec["document"], name))
     elif unit["provider"] == "docker":

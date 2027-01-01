@@ -266,6 +266,26 @@ def _bound_file(value, mounts):
     return value
 
 
+def _container_evidence(row, peer, source_files, details=None):
+    """Bind the same instance, files and attachments for observation and promotion."""
+    paths = [] if source_files is None else source_files
+    require(isinstance(paths, list) and len(set(paths)) == len(paths), "invalid_path")
+    mounts = {m["Destination"]: m for m in row["mounts"]}
+    require(len(mounts) == len(row["mounts"]), "invalid_mount")
+    files = [_bound_file(path, mounts) for path in paths]
+    networks = {name: [net.get("NetworkID"), sorted(net.get("Aliases") or [])]
+                for name, net in (row["networks"] or {}).items()}
+    identity = digest([row["project"], row["service"], row["id"], row["name"], row["hash"], row["image"],
+                       row["ports"], row["mode"], networks, mounts, peer, paths, files])
+    if details is not None:
+        # Only the explicit host CLI receives this review summary, never the API or journal.
+        details.update(id=row["id"], config_hash=row["hash"], networks=sorted(networks),
+                       ports=sorted((row["ports"] or {}).keys()), mounts=sorted(mounts), peer=peer)
+    # The name alone can be re-used by a different container. Keep only the private proof.
+    container = dict(target=digest(row["name"].removeprefix("/")), instance=digest(row["id"]))
+    return dict(identity=identity, files=files, container=container)
+
+
 def capture_container(project, service, *, peer=None, source_files=None, local=None, details=None):
     """Observe an existing Compose service. Its identity alone cannot authorize a rebuild."""
     try:
@@ -288,24 +308,8 @@ def capture_container(project, service, *, peer=None, source_files=None, local=N
             local_oic._check_status(local_oic._cli(local, "status"), local)
         else:
             require(row["health"] == "healthy", "health_failed")
-        paths = [] if source_files is None else source_files
-        require(isinstance(paths, list) and len(set(paths)) == len(paths), "invalid_path")
-        mounts = {m["Destination"]: m for m in row["mounts"]}
-        require(len(mounts) == len(row["mounts"]), "invalid_mount")
-        files = [_bound_file(path, mounts) for path in paths]
-        networks = {name: [net.get("NetworkID"), sorted(net.get("Aliases") or [])]
-                    for name, net in (row["networks"] or {}).items()}
-        identity = digest([project, service, row["id"], row["name"], row["hash"], row["image"],
-                           row["ports"], mode, networks, mounts, peer, paths, files])
-        if details is not None:
-            # Only the explicit host CLI receives this review summary, never the API or journal.
-            details.update(id=row["id"], config_hash=row["hash"], networks=sorted(networks),
-                           ports=sorted((row["ports"] or {}).keys()), mounts=sorted(mounts), peer=peer)
-        # The name alone can be re-used by a different container. Only the private
-        # receipt keeps this pair; neither identifier belongs in an API result.
-        container = dict(target=digest(row["name"].removeprefix("/")), instance=digest(row["id"]))
-        return _result("match", "verified", ready=True, digest=row["image"], identity=identity,
-                       files=files, container=container)
+        return _result("match", "verified", ready=True, digest=row["image"],
+                       **_container_evidence(row, peer, source_files, details))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         raise Refusal("provider_unavailable") from None
 
@@ -472,6 +476,11 @@ def observe(site, deployment, release):
             if unit["provider"] == "oic" and conf.get("local"):
                 package = doc["artifacts"][unit["artifact"]]["package"]
                 result[name] = _local_app(conf, package, pins[name], deployment.get("replicas", 1))
+            elif unit["provider"] == "docker" and "managed_compose" in conf:
+                from providers import managed_compose
+                require(set(conf) == {"provider", "managed_compose"} and names == [name]
+                        and deployment.get("replicas", 1) == 1, "topology_changed")
+                result[name] = managed_compose.observe(conf["managed_compose"], name, pins[name])
             elif unit["provider"] == "docker" and "observation" in conf:
                 require("members" not in conf and deployment.get("replicas", 1) == 1, "topology_changed")
                 result[name] = _observed_container(name, conf["observation"], pins[name])

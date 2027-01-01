@@ -121,6 +121,12 @@ class Catalog:
                 or kind in RUNTIME and not self.grant.has("intents", kind)):
             info["readonly"] = True
         dep = self.deps.get(info.get("deployment"), {})
+        if dep and kind in ("update", "rollback", "reuse", "restart", "stop", "start", "undeploy"):
+            slot = self.site["environments"].get(dep["environment"], {}).get("slots", {}).get(dep["name"], {})
+            if any("managed_compose" in u for u in slot.get("units", {}).values()):
+                info.update(runtime="compose", strategy="in_place")
+                info["hint"] = (info.get("hint", "") + " Compose 单实例仅操作当前服务，保留原挂载。"
+                                "重启或换版时会短暂断开。").strip()
         if dep and kind in ("update", "rollback", "reuse", "restart", "scale", "stop", "start", "restore", "undeploy"):
             from manager.adoption import describe
             view = describe(self.db, self.site, self.grant, dep, summary=True)

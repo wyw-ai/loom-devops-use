@@ -245,10 +245,11 @@ def run(db, op):
             if code == "outcome_unknown":
                 raise
             routing.restore(db, site, op)
-            if (
-                deployed["policy"].get("on_failure", policy.get("on_failure", "pause"))
-                == "rollback"
-            ):
+            # A single in-place service cannot leave the old image serving on
+            # another replica while an operator investigates a failed switch.
+            default = ("rollback" if any("managed_compose" in u for u in slot.get("units", {}).values())
+                       else "pause")
+            if deployed["policy"].get("on_failure", policy.get("on_failure", default)) == "rollback":
                 return recover(db, site, op, old, deployed, code)
             finish(db, op, "waiting", code=code, recovery="paused")
             return

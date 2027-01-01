@@ -1939,6 +1939,7 @@ function showPlan(pre,a,input){
     '版本编号':input.release_id,'清单路径':input.manifest,'依赖':pre.assembly?.length?undefined:input.bindings&&Object.entries(input.bindings).map(([key,b])=>key+' → '+b.ref).join('、'),
     '版本':nextVersion&&[oldVersion,nextVersion].filter(Boolean).join(' → '),'执行顺序':pre.sequence,'变更意图':({scale:'调整副本数',stop:'停止',start:'启动',restart:'重启'})[intent],'副本数':input.replicas&&[detail.replicas,input.replicas].filter(Boolean).join(' → '),
     '自更新':pre.strategy==='owner_last'?(pre.replicas+' 个节点 · 管理端与执行端逐一核对 · 负责人最后更新'):undefined,
+    'Compose 单实例':pre.strategy==='in_place'?'仅操作当前服务，保留原挂载。重启或换版时会短暂断开。':undefined,
     '滚动策略':pre.rolling&&('至少 '+pre.min_ready+' 个就绪，临时新增上限 '+pre.rolling.max_surge+'，观察 '+pre.rolling.min_ready_seconds+' 秒，排空 '+pre.rolling.drain_timeout+' 秒'),
     '应用来源':[input.previous_source,input.source].filter(Boolean).join(' → '),'恢复目标':input.destination==='replace'?'覆盖原数据':input.destination==='new'?'新位置':'','数据':input.data,
     '新增地址':!pre.ingress&&input.domain||input.add?.map(x=>x.domain+(x.path||'/')).join('、'),
