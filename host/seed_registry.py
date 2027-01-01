@@ -109,9 +109,12 @@ def before_upgrade(root, site, runtime, configure):
     missing = site.get("standard_oi", {}).get("unavailable", {})
     recipes = SimpleNamespace(missing=missing,
         packages={k:v for k,v in runtime.recipes.packages.items() if k not in missing})
-    require(not runtime.recipes.missing.keys() - missing.keys()
-            and configure(root, runtime.cfg, runtime.realm, identities, recipes) == site,
-            "standard_site_changed")
+    require(not runtime.recipes.missing.keys() - missing.keys(), "standard_site_changed")
+    expected = configure(root, runtime.cfg, runtime.realm, identities, recipes)
+    if "distributions" in site:
+        from host import registry_service
+        registry_service.configure(expected, runtime.registry, profiles=False)
+    require(expected == site, "standard_site_changed")
     return identities
 
 
@@ -127,7 +130,7 @@ def migrate_site(db, runtime, site, previous, configure, registration):
                     (registration(receipt["before"]), registration(site)), "seed_upgrade_changed")
         previous = receipt["before"]
     else:
-        require("distributions" not in previous and "distributions" in site,
+        require("distributions" in site and previous.get("distributions") != site["distributions"],
                 "unexpected_registry")
         require(loads((root / "registered.json").read_bytes()) == registration(previous),
                 "unverified_seed")
@@ -166,4 +169,8 @@ def migrate_site(db, runtime, site, previous, configure, registration):
             db.put("migration", stamp, dict(at=now(), before=digest(previous), after=digest(site)))
     save(root / "site.json", site)
     save(root / "registered.json", registration(site))
-    original.replace(root / "before-registry.json")
+    # Preserve the original pre-Registry recovery record when adding profiles.
+    backup = root / "before-registry.json"
+    if backup.exists():
+        backup = root / "before-registry-profiles.json"
+    original.replace(backup)

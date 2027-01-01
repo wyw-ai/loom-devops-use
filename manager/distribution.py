@@ -49,12 +49,14 @@ def applications(site, grant):
     return sorted({p.split("/", 1)[1] for c in scope(site, grant).values() for p in c["packages"]})
 
 
-def remote(cfg, action, **params):
+def remote(cfg, action, *, archive=None, **params):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(90 if action == "plan" else 15)
+            sock.settimeout(90 if action == "plan" or archive is not None else 15)
             sock.connect(cfg["socket"])
             sock.sendall((compact(dict(action=action, **params)) + "\n").encode())
+            if archive is not None:
+                sock.sendall(archive)
             with sock.makefile("rb") as stream:
                 response = loads(stream.readline(4 << 20))
     except (OSError, ValueError, AttributeError) as error:

@@ -18,7 +18,9 @@ DEV = Path(__file__).resolve().parents[1]
 def approved_repositories(channels, recipes=None):
     from catalog import build
     repos = {}
-    for url, packages in (recipes or registry_recipes.read(registry_recipes.BUNDLED)).items():
+    if recipes is None:
+        recipes = registry_recipes.read(registry_recipes.BUNDLED)
+    for url, packages in recipes.items():
         repo = url.rsplit("/", 1)[1]
         require(repo not in repos, "ambiguous_registry_repository")
         rule = dict(repository=url.removeprefix("https://github.com/"), managed=packages, channels=channels,
@@ -26,10 +28,14 @@ def approved_repositories(channels, recipes=None):
         for package in packages:
             kind, name = package.split("/")
             keys = [key for key, spec in build.APPS.items() if spec.repo == repo
+                    and (not spec.repository or spec.repository == rule["repository"])
                     and ("bundle" if spec.worker == "bundle" else "app") == kind
                     and {"workspace-bundle": "workspace", "computer-use-linux": "computer-use"}.get(key, key) == name]
             require(len(keys) == 1, "unsupported_registry_recipe")
-            platforms = sorted(build.APPS[keys[0]].platforms)
+            profile = build.APPS[keys[0]]
+            if profile.repository:
+                rule.update(visibility="private", github_app=True)
+            platforms = sorted(profile.platforms)
             rule[kind].append(name)
             rule["platforms"][name] = platforms
             rule["required_platforms"][package] = platforms
@@ -37,9 +43,46 @@ def approved_repositories(channels, recipes=None):
     return repos
 
 
+def assemble_profiles(policy, cfg, channels):
+    """Project trusted recipes only. Neither a catalog nor a subscriber can add commands or channels."""
+    from catalog.worker_profiles import PROFILES
+    require(isinstance(channels, (list, tuple)) and channels and all(c != "*" and label(c) for c in channels),
+            "invalid_registry_channel")
+    channels = list(dict.fromkeys(channels))
+    recipes, sources = {}, {}
+    for name, profile in sorted(PROFILES.items()):
+        require(profile.repository and profile.worker in ("go", "python"), "unsupported_registry_recipe")
+        url = "https://github.com/" + profile.repository
+        package = "app/" + label(name)
+        recipes.setdefault(url, []).append(package)
+        sources[package] = url
+    additions = approved_repositories(channels, recipes)
+    repositories = policy["repositories"]
+    named = {c for rule in repositories.values() for c in rule.get("channels", []) if c != "*"}
+    if repositories:
+        require(set(channels) <= named, "invalid_registry_channel")
+    # Validate the whole projection before mutating either side. In particular,
+    # never replace a private checkout, a different owner or a narrower policy.
+    for repo, rule in repositories.items():
+        if repo in additions:
+            require(rule == additions[repo], "registry_binding_changed")
+        else:
+            require(not sources.keys() & set(rule.get("managed", ())), "ambiguous_registry_repository")
+    if cfg is not None:
+        previous = cfg.get("github_app_sources", {})
+        require(all(previous.get(pkg, url) == url for pkg, url in sources.items()), "registry_binding_changed")
+    repositories.update(additions)
+    builds = policy.setdefault("source_build", {})
+    builds["repositories"] = list(dict.fromkeys([*builds.get("repositories", []), *additions]))
+    if cfg is not None and sources:
+        cfg["packages"] = list(dict.fromkeys([*cfg.get("packages", []), *sources]))
+        cfg["github_app_sources"] = {**previous, **sources}
+    return policy
+
+
 def enable_build(policy, executor, script=DEV / "catalog/build_socket.py", python=sys.executable):
     """Extend an operator-owned publisher without changing any CI or device policy."""
-    # Private sources require a site-provided verified checkout or a CI candidate.
+    # Owner-bound private recipes are projected separately by assemble_profiles.
     sources = sorted(k for k, rule in policy["repositories"].items()
                      if rule.get("managed") and rule.get("visibility") == "public" and not rule.get("source_path"))
     policy.setdefault("source_build", dict(
@@ -47,7 +90,7 @@ def enable_build(policy, executor, script=DEV / "catalog/build_socket.py", pytho
     return policy
 
 
-def policy_for(lane):
+def policy_for(lane, cfg=None, *, profiles=True):
     require(lane.is_absolute() and lane.resolve() == lane, "invalid_registry_root")
     path = lane / "connection.json"
     require(path.is_file() and not path.is_symlink(), "registry_connection_missing")
@@ -61,23 +104,27 @@ def policy_for(lane):
     channels = policy.pop("channels", [policy["channel"]])
     require(channels and all(label(c) and c != "*" for c in channels), "invalid_registry_channel")
     policy["repositories"] = approved_repositories(channels)
-    return enable_build(policy, EXECUTOR)
+    enable_build(policy, EXECUTOR)
+    if cfg is not None:
+        cfg["packages"] = sorted({pkg for rule in policy["repositories"].values() for pkg in rule["managed"]})
+    if profiles:
+        assemble_profiles(policy, cfg, channels)
+    return policy
 
 
-def configure(site, lane):
+def configure(site, lane, *, profiles=True):
     """Pure projection. Only a standard site's two original roles are provisioned here."""
-    policy = policy_for(lane)
     require(site.get("standard_oi"), "standard_site_required")
-    rid = label(policy["publisher"])
-    packages = sorted({pkg for rule in policy["repositories"].values() for pkg in rule["managed"]})
-    cfg = dict(socket=str(lane / SOCKET), packages=packages, title="OI Registry",
+    cfg = dict(socket=str(lane / SOCKET), title="OI Registry",
                recipe_sources={"loom": store_sources.OFFICIAL})
+    policy = policy_for(lane, cfg, profiles=profiles)
+    rid = label(policy["publisher"])
     require(site.setdefault("distributions", {}).setdefault(rid, cfg) == cfg, "registry_binding_changed")
     for name in ("agent", "console"):
         grant = site["grants"][name]
         for field, values in (("actions", ["distribution_read", "distribute", "build"]),
                               ("approvals", ["distribute", "build"]),
-                              ("registries", [rid]), ("packages", packages)):
+                              ("registries", [rid]), ("packages", cfg["packages"])):
             grant[field] = list(dict.fromkeys([*grant.get(field, []), *values]))
     return site
 

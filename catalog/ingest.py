@@ -9,12 +9,19 @@ import sys
 import time
 import urllib.error
 
-from publish import checked, publish
-import candidates
+if __package__:
+    from .publish import checked, publish
+    from . import candidates
+else:
+    from publish import checked, publish
+    import candidates
 
 
 def authorize(policy, entry, claims):
     rule = checked(entry, policy)
+    # Subscribing to a build recipe never authorizes repository CI uploads.
+    if not rule.get("id"):
+        raise PermissionError("repository CI is not enabled")
     repo = rule["repository"]
     # A public source may own its build job. This is a per-source choice
     # made on the receiving site, never inferred from the incoming token.
@@ -26,8 +33,7 @@ def authorize(policy, entry, claims):
             or claims.get("sha") != entry["commit"] or claims.get("ref") != "refs/heads/main"
             or claims.get("event_name") not in ("push", "workflow_dispatch")
             or claims.get("workflow_ref") != caller or claims.get("job_workflow_ref", caller) != flow
-            or claims.get("runner_environment") != "github-hosted"
-            or (rule["visibility"] == "private" and "*" in rule["channels"])):
+            or claims.get("runner_environment") != "github-hosted"):
         raise PermissionError("unexpected workflow identity")
 
 

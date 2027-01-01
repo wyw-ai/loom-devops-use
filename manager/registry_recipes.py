@@ -43,22 +43,40 @@ def subscribe(source, root):
 
 
 def materialize(site, sources):
-    # Operator config pins each catalog URL. A subscription cannot introduce a
-    # different publisher, an executable or a grant. Private source visibility
-    # remains bounded by the site's explicit package scopes.
+    # A subscription cannot introduce a different publisher, executable or grant.
     for cfg in site.get("distributions", {}).values():
-        if "recipe_sources" not in cfg:
+        if "recipe_sources" not in cfg and not cfg.get("github_app_sources"):
             continue
         mapping = {}
-        for sid, url in cfg["recipe_sources"].items():
-            source = sources.get(sid)
-            if not source or source.get("removed") or not source["enabled"] or source["url"] != url:
+        # A reviewed private worker pins the exact package/repository pair
+        # independently of the catalog's local alias. A feed can't repoint it.
+        bound = cfg.get("github_app_sources", {})
+        for sid, source in sources.items():
+            if source.get("removed") or not source["enabled"]:
+                continue
+            pinned = bool(source.get("url") and cfg.get("recipe_sources", {}).get(sid) == source["url"])
+            if not pinned and not bound:
                 continue
             rows = source.get("_registry")
             if rows is None and source.get("official"):
                 rows = read(BUNDLED)
             for repo, packages in (rows or {}).items():
                 for name in packages:
-                    if name in cfg["packages"]:
+                    permitted = bound[name] == repo if name in bound else pinned
+                    if permitted and name in cfg["packages"]:
                         mapping.setdefault(name, set()).add(repo)
-        cfg["build_sources"] = {key: sorted(values) for key, values in mapping.items()}
+        if "recipe_sources" in cfg:
+            cfg["build_sources"] = {key: sorted(values) for key, values in mapping.items()}
+        elif bound:
+            cfg["bound_subscriptions"] = sorted(mapping)
+
+
+def subscribed(cfg, package, repository=None):
+    # Standalone publishers may have a mix of fixed and subscription-owned recipes.
+    if "recipe_sources" not in cfg and package in cfg.get("github_app_sources", {}):
+        if package not in cfg.get("bound_subscriptions", ()):
+            return False
+    if "build_sources" not in cfg:
+        return True
+    sources = cfg.get("build_sources", {}).get(package, ())
+    return bool(sources) if repository is None else repository in sources

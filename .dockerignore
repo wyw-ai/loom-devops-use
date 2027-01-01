@@ -13,6 +13,7 @@ catalog/*
 !catalog/official.json
 !catalog/registry.json
 !catalog/build.py
+!catalog/worker_profiles.py
 !docs/
 docs/*
 !docs/agent-guide.md

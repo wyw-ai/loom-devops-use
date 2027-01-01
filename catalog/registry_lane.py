@@ -429,10 +429,10 @@ class Publisher:
             from registry_build import SourceBuild
         return SourceBuild(self)
 
-    def request(self,msg):
+    def request(self,msg,stream=None):
         action=msg["action"]
         if action in ("build_catalog", "build_options", "build_submit", "build_status"):
-            return self.builder().request(msg)
+            return self.builder().request(msg, stream)
         if action=="inventory":
             return self.inventory()[0]
         if action=="versions":
@@ -465,8 +465,10 @@ class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         self.request.settimeout(15)
         try:
-            msg=json.loads(self.rfile.readline(8193))
-            reply=dict(ok=True,result=self.server.publisher.request(msg))
+            line = self.rfile.readline(8193)
+            check(len(line) <= 8192 and line.endswith(b"\n"))
+            msg=json.loads(line)
+            reply=dict(ok=True,result=self.server.publisher.request(msg, self.rfile))
         except Exception as exc:
             code=str(exc) if str(exc) in {"not_accepted","plan_expired","stale_plan","stale_option",
                                            "immutable_conflict","unpublished_dependency","unmanaged_dependency",

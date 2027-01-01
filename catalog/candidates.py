@@ -18,13 +18,15 @@ def permit(policy, entry, claims):
     rule = publish.checked(entry, policy)
     builder = claims["repository"]
     spec = policy.get("candidate_builds", {}).get(builder, {})
+    if not spec or rule["visibility"] != "public":
+        raise PermissionError("unapproved candidate build")
     flow = builder + "/.github/workflows/registry-build.yml@" + claims["ref"]
     m = entry["manifest"]
     if not (claims["event_name"]=="workflow_dispatch" and claims["runner_environment"]=="github-hosted"
             and claims["repository_id"]==str(spec["id"]) and claims["repository_visibility"]==spec["visibility"]
             and claims["workflow_ref"]==flow and claims.get("job_workflow_ref",flow)==flow
             and claims["sha"]==spec["builder"] and claims["ref"]==spec["ref"]
-            and rule["repository"]==spec["source"] and rule["visibility"]=="public"
+            and rule["repository"]==spec["source"]
             and entry["commit"]==spec["commit"] and m["version"]==spec["version"]
             and entry["kind"]+"/"+m["name"] in spec["packages"] and m["platform"] in spec["platforms"]):
         raise PermissionError("unapproved candidate build")

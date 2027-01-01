@@ -26,6 +26,7 @@ FILE = "registry-release.tar"
 def package(recipe, publisher, *platforms):
     root = Path.cwd()
     task = dict(recipe=recipe, publisher=publisher, platforms=platforms, source_path=str(root),
+                source=build.bound_source(root, build.APPS[recipe]),
                 version=os.environ["LOOM_BUILD_VERSION"], commit=build.git(root, "rev-parse", "HEAD"))
     with (root / FILE).open("xb") as archive:
         registry_build.execute(task, archive)

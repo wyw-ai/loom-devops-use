@@ -18,6 +18,9 @@ import zipfile
 def checked(entry, policy):
     """Release identity, source scope and ACL come from the operator, never from CI."""
     rule = policy["repositories"][entry["repo"]]
+    # Local builds must respect the same private-channel boundary as CI.
+    if rule.get("visibility") == "private" and "*" in rule["channels"]:
+        raise PermissionError("private releases require named channels")
     m, kind, digest = entry["manifest"], entry["kind"], entry["sha256"]
     if (kind not in ("app", "bundle") or m["name"] not in rule.get(kind, [])
             or m["platform"] not in rule.get("platforms", {}).get(m["name"], ("windows", "linux")) or m["arch"] != "amd64"

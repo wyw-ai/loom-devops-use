@@ -1,9 +1,11 @@
 """Source builds stop at private candidate intake. Publication has its own plan."""
 
+import hashlib
 import re
 
 from manager import distribution as dist, package_versions, registry_recipes, store_sources
 from manager.state import Grant, now
+from providers import github_access, github_app, github_managed
 from sdk.contract import Refusal, digest, fields, label, new, require
 
 REF = "reg-build-ref-"
@@ -12,6 +14,8 @@ OP = "reg-build-op-"
 HINT = {
     "build_unavailable": "此 Registry 暂无可用的源码构建服务。可检查站点构建配方，已签收的 CI 候选仍可分发。",
     "source_unavailable": "无法解析获准仓库的最新提交。请检查软件源和仓库授权。",
+    "github_app_scope": "请在设置的 GitHub App 绑定中确认站点已获准读取这个仓库，然后重新查询构建选项。",
+    "github_source_too_large": "源码归档超过 64 MiB。请改用已授权的 CI 候选。",
     "build_busy": "构建节点忙，请稍后重新查询构建选项。",
     "stale_option": "源码或构建范围已变化，请重新查询构建选项并预览。",
     "invalid_candidate": "制品未通过校验，不能分发。请检查配方、平台和版本。",
@@ -39,9 +43,13 @@ def build_scope(db, actor):
     # deployment authority shared by the Manager and the supervisor unchanged.
     site = db.site()
     configs = site.get("distributions", {})
-    if any("recipe_sources" in cfg for cfg in configs.values()):
+    if any("recipe_sources" in cfg or cfg.get("github_app_sources") for cfg in configs.values()):
         site = dict(site, distributions={rid: dict(cfg) for rid, cfg in configs.items()})
-        registry_recipes.materialize(site, store_sources.sources(db, site))
+        grant = Grant(site, actor)
+        registry_recipes.materialize(site, {
+            sid: source for sid, source in store_sources.sources(db, site).items()
+            if store_sources.visible(source, grant)
+        })
     grant = Grant(site, actor)
     return grant, dist.scope(site, grant)
 
@@ -50,7 +58,30 @@ def prefix(rid, package):
     return REF + digest(rid)[:16] + digest(package)[:16]
 
 
-def options(configs, grant, args, *, lookup=None):
+def private_source(db, actor, url, commit=None):
+    """Only the Manager can read a site binding. Never forward a token or checkout path."""
+    slug = url.removeprefix("https://github.com/")
+    try:
+        scope = github_managed.read_scope(db, db.base_site(), actor)
+        reader = github_app.reader(actor, slug, scope=scope)
+        require(reader, "github_app_scope")
+        if commit is None:
+            head = github_access.metadata(reader, "resolve", dict(repository=slug, ref="main"))
+            require(head.get("repository", "").lower() == slug.lower()
+                    and re.fullmatch("[0-9a-f]{40}", head.get("commit", "")), "source_unavailable")
+            return dict(source_repository=slug, source_commit=head["commit"])
+        data, _ = github_access.invoke(reader, "archive", dict(repository=slug, commit=commit), limit=64 << 20)
+        return dict(source_repository=slug, source_commit=commit, archive=data,
+                    archive_size=len(data), archive_sha256=hashlib.sha256(data).hexdigest())
+    except Refusal as exc:
+        if exc.code in ("github_app_scope", "github_source_too_large"):
+            raise
+        if exc.code in ("github_access_denied", "github_login_required", "github_not_found"):
+            raise Refusal("github_app_scope") from None
+        raise Refusal("source_unavailable") from None
+
+
+def options(configs, grant, args, *, db=None, lookup=None):
     fields(args, "intent target", "application package_kind registry limit cursor query area")
     require(grant.has("actions", "distribution_read"), "denied")
     require(args.get("package_kind", "app") in ("app", "bundle")
@@ -62,15 +93,21 @@ def options(configs, grant, args, *, lookup=None):
     app = label(args["application"]) if "application" in args else None
     rows, errors = [], []
     for rid, cfg in configs.items():
-        if app and not any(
-            pkg.partition("/")[2] == app and ("package_kind" not in args or pkg.startswith(args["package_kind"] + "/"))
-            and ("build_sources" not in cfg or cfg["build_sources"].get(pkg))
-            for pkg in cfg["packages"]
-        ):
+        packages = [pkg for pkg in cfg["packages"]
+                    if pkg.partition("/")[2] == app
+                    and ("package_kind" not in args or pkg.startswith(args["package_kind"] + "/"))
+                    and registry_recipes.subscribed(cfg, pkg)] if app else []
+        if app and not packages:
             continue
+        bound = cfg.get("github_app_sources", {})
+        pin = {}
         try:
             if app:
-                result = dist.remote(cfg, "build_options", application=app, package_kind=args.get("package_kind", ""))
+                if any(pkg in bound for pkg in packages):
+                    require(len(packages) == 1, "ambiguous_package_kind")
+                    pin = private_source(db, grant.actor, bound[packages[0]])
+                result = dist.remote(cfg, "build_options", application=app,
+                                     package_kind=args.get("package_kind", ""), **pin)
             else:
                 result = dist.remote(cfg, "build_catalog")
         except Refusal as exc:
@@ -82,13 +119,15 @@ def options(configs, grant, args, *, lookup=None):
             errors.append(dict(registry=rid, code=result["code"]))
         for offer in result["items"]:
             item = dict(offer, registry=rid, target="registry", intent="build")
-            if "build_sources" in cfg and any(
-                item["repository"] not in cfg["build_sources"].get(pkg, ()) for pkg in item["packages"]
-            ):
+            if not all(registry_recipes.subscribed(cfg, pkg, item["repository"]) for pkg in item["packages"]):
                 continue
             if not dist.matches(args, item) or not visible(cfg, item):
                 continue
+            source = bound.get(dist.identity(item))
+            if bool(source) != bool(item.get("github_app")) or source and source != item["repository"]:
+                continue
             if app:
+                require(not source or item["commit"] == pin.get("source_commit"), "invalid_candidate")
                 require(re.fullmatch("[0-9a-f]{64}", item["key"])
                         and re.fullmatch("[0-9a-f]{40}", item["commit"]) and item["platforms"],
                         "invalid_candidate")
@@ -115,7 +154,7 @@ def preview(db, configs, grant, args):
             if ref.startswith(prefix(rid, package)):
                 kind, app = package.split("/", 1)
                 query = dict(intent="build", target="registry", registry=rid, package_kind=kind, application=app)
-                result = options({rid: cfg}, grant, query, lookup=ref)
+                result = options({rid: cfg}, grant, query, db=db, lookup=ref)
                 require(result["items"], "stale_option", hint=HINT["stale_option"])
                 item, = result["items"]
                 key = item.pop("key")
@@ -154,6 +193,22 @@ def distribution_options(row, items):
     ]
 
 
+def request_build(db, actor, cfg, plan, writing, retry):
+    job = dict(operation_id=plan["operation_id"], key=plan["key"])
+    if not writing or retry:
+        # A lost acknowledgement must not cause a second download or turn
+        # accepted work into a failure after the binding has changed.
+        try:
+            return dist.remote(cfg, "build_status", **job)
+        except Refusal as exc:
+            if not writing or exc.code != "not_accepted":
+                raise
+    item = plan["summary"]
+    if item.get("github_app"):
+        job.update(private_source(db, actor, item["repository"], item["commit"]))
+    return dist.remote(cfg, "build_submit", **job)
+
+
 def command(db, actor, action, args):
     writing = action == "apply"
     if writing:
@@ -176,6 +231,7 @@ def command(db, actor, action, args):
             require(plan["actor"] == actor and dist.allowed(grant), "denied")
         oid = plan["operation_id"]
         row = db.get("registry_build_operation", oid, False)
+        retry = bool(row and writing and item.get("github_app"))
         if row and row["status"] in dist.TERMINAL:
             return row
         require(digest(cfg) == plan["policy"], "stale_plan")
@@ -185,10 +241,11 @@ def command(db, actor, action, args):
             row = dict(item, operation_id=oid, action="build", plan_ref=ref, created=now(), status="queued", items=[])
             db.put("registry_build_operation", oid, row)
     try:
-        result = dist.remote(cfg, "build_submit" if writing else "build_status", operation_id=oid, key=plan["key"])
+        result = request_build(db, actor, cfg, plan, writing, retry)
     except Refusal as exc:
         # A transport failure does not prove the job failed. Keep the ID queryable.
-        if exc.code not in {"build_unavailable", "source_unavailable", "stale_option", "build_busy", "invalid_candidate"}:
+        if exc.code not in {"build_unavailable", "source_unavailable", "stale_option", "build_busy",
+                            "invalid_candidate", "github_app_scope", "github_source_too_large"}:
             raise
         result = dict(status="failed", code=exc.code)
     with db.atomic():
@@ -223,4 +280,4 @@ def interact(db, actor, action, args):
     grant, configs = build_scope(db, actor)
     if action == "preview":
         return preview(db, configs, grant, args)
-    return options(configs, grant, args)
+    return options(configs, grant, args, db=db)

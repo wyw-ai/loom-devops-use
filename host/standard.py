@@ -467,9 +467,18 @@ def serve(root, cfg, stopping):
             def registration(profile):
                 return dict(site_id=str(db.site_id), site=digest(profile),
                             console=digest(os.environ["LOOM_DEVOPS_LOCAL_CONSOLE"]))
-            if runtime.registry and ((root / "registry-upgrade.json").exists() or "distributions" not in saved):
-                seed_registry.migrate_site(db, runtime, site, saved, configure, registration)
-                saved = site
+            if runtime.registry and ((root / "registry-upgrade.json").exists()
+                                     or saved.get("distributions") != site["distributions"]):
+                try:
+                    seed_registry.migrate_site(db, runtime, site, saved, configure, registration)
+                except Refusal as exc:
+                    # A customized Registry remains operator-owned. Preserve the
+                    # existing site and report drift without replacing its grants.
+                    if (exc.code != "standard_site_changed" or "distributions" not in saved
+                            or (root / "registry-upgrade.json").exists()):
+                        raise
+                else:
+                    saved = site
             if not registered.exists():
                 save(registered, registration(saved))
             require(json.loads(read(registered)) == registration(saved), "binding_changed")

@@ -101,6 +101,36 @@ class TestRegistrySeed(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, "seed_source_changed"):
             seed_registry.before_upgrade(self.root, old, runtime, standard.configure)
 
+    def test_existing_registry_extends_only_the_original_projection(self):
+        ids, old, runtime, site = self.profiles()
+        runtime.registry = self.lane
+        registry_service.configure(old, self.lane, profiles=False)
+        self.assertNotIn("github_app_sources", old["distributions"]["local"])
+        self.assertTrue(site["distributions"]["local"]["github_app_sources"])
+        self.assertEqual(seed_registry.before_upgrade(self.root, old, runtime, standard.configure), ids)
+        db = Mock(site_id="local")
+        db.pending.return_value = db.store_pending.return_value = {}
+        db.atomic.side_effect = nullcontext
+        db.get.return_value = None
+        def registration(profile):
+            return dict(site_id=db.site_id, site=digest(profile), console="same")
+        for field, value in (("grants", dict(old["grants"], custom={})),
+                             ("standard_oi", dict(old["standard_oi"], custom=True)),
+                             ("distributions", dict(old["distributions"], custom={}))):
+            edited = dict(old, **{field:value})
+            save(self.root / "registered.json", registration(edited))
+            with self.assertRaisesRegex(Refusal, "standard_site_changed"):
+                seed_registry.migrate_site(db, runtime, site, edited, standard.configure, registration)
+            self.assertFalse((self.root / "registry-upgrade.json").exists())
+        db.put.assert_not_called()
+        save(self.root / "before-registry.json", {"original": True})
+        save(self.root / "registered.json", registration(old))
+        save(self.root / "site.json", old)
+        seed_registry.migrate_site(db, runtime, site, old, standard.configure, registration)
+        self.assertEqual(loads((self.root / "registered.json").read_bytes()), registration(site))
+        self.assertEqual(loads((self.root / "before-registry.json").read_bytes()), {"original":True})
+        self.assertEqual(loads((self.root / "before-registry-profiles.json").read_bytes())["before"], old)
+
     def test_interrupted_registration_continues_without_replacing_original_release(self):
         ids, old, runtime, site = self.profiles()
         source = "standard-devops"

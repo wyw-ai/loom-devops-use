@@ -1,5 +1,6 @@
 """Console and OI use the same Registry build plans, visibility and receipts."""
 
+import hashlib
 import time
 import unittest
 from unittest.mock import patch
@@ -58,6 +59,66 @@ class RegistrySourceBuild(unittest.TestCase):
 
     def preview(self):
         return self.call("preview", ref=self.choice())["plan_ref"]
+
+    def subscribe_private(self, url=None, enabled=True):
+        self.config.update(recipe_sources={}, github_app_sources={"app/files": self.package["repository"]})
+        self.grant["store_sources"] = ["custom"]
+        self.t.write()
+        self.package["github_app"] = self.option["github_app"] = True
+        with self.t.db.atomic():
+            self.t.db.put("store_source", "custom", dict(
+                id="custom", private=True, enabled=enabled, url="https://github.com/vendor/store",
+                _registry={url or self.package["repository"]: ["app/files"]}))
+
+    def test_site_reader_private_source(self):
+        self.subscribe_private()
+        head = dict(repository="example/packages", commit=self.option["commit"])
+        with patch("providers.github_app.reader", return_value="only-in-broker") as reader, \
+                patch("providers.github_access.metadata", return_value=head), \
+                patch("providers.github_access.invoke", return_value=(b"archive-body", {})) as download:
+            self.assertTrue(self.build()["items"])
+            reader.assert_not_called()
+            plan = self.preview()
+            download.assert_not_called()
+            self.assertEqual(self.requests.call_args.kwargs["source_commit"], head["commit"])
+            row = self.call("apply", plan_ref=plan, confirm=True)
+            self.assertEqual(row["status"], "queued")
+            payload = self.requests.call_args.kwargs
+            self.assertEqual(payload["archive_size"], 12)
+            self.assertEqual(payload["archive_sha256"], hashlib.sha256(b"archive-body").hexdigest())
+            self.assertEqual(payload["source_repository"], head["repository"])
+            self.assertEqual(download.call_args.args[2], head)
+            self.assertNotIn("only-in-broker", str(payload))
+            self.assertNotIn("archive-body", str(self.t.db.all("registry_build_operation")))
+            retried = self.call("apply", plan_ref=plan, confirm=True)
+            self.assertEqual(retried["operation_id"], row["operation_id"])
+            self.assertEqual(retried["status"], "succeeded")
+            download.assert_called_once()
+
+    def test_requires_visible_subscription_and_exact_worker_identity(self):
+        with patch("providers.github_app.reader", return_value=None) as reader:
+            self.subscribe_private("https://github.com/other/packages")
+            self.assertFalse(self.build(application="files")["items"])
+            self.subscribe_private(enabled=False)
+            self.assertFalse(self.build(application="files")["items"])
+            self.subscribe_private()
+            self.assertFalse(self.call("options", "second", intent="build", target="registry",
+                                       application="files")["items"])
+            reader.assert_not_called()
+            self.assertEqual(self.build(application="files")["errors"][0]["code"], "github_app_scope")
+            self.assertEqual(reader.call_args.args[1], "example/packages")
+
+    def test_revoked_binding_does_not_submit_or_leave_queued_operation(self):
+        self.subscribe_private()
+        head = dict(repository="example/packages", commit=self.option["commit"])
+        with patch("providers.github_app.reader", return_value="reader") as reader, \
+                patch("providers.github_access.metadata", return_value=head):
+            plan = self.preview()
+            reader.return_value = None
+            self.requests.reset_mock()
+            row = self.call("apply", plan_ref=plan, confirm=True)
+            self.assertEqual((row["status"], row["code"]), ("failed", "github_app_scope"))
+            self.requests.assert_not_called()
 
     def test_receipt_build_without_publication(self):
         before = self.t.db.all("deployment")

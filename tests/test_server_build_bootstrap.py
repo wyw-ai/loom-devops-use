@@ -91,7 +91,7 @@ class Bootstrap(TestCase):
         with ZipFile(self.dist("docs") / "devops-host-linux-amd64.zip") as archive:
             archive.extractall(kit)
             rules = archive.read(".dockerignore").decode().splitlines()
-            for name in ("catalog/build.py", "catalog/official.json", "catalog/registry.json"):
+            for name in ("catalog/build.py", "catalog/worker_profiles.py", "catalog/official.json", "catalog/registry.json"):
                 self.assertIn(name, archive.namelist())
                 self.assertIn("!" + name, rules)
         result = subprocess.run(

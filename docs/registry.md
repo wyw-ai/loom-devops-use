@@ -2,6 +2,14 @@
 
 ## 标准 OI 与独立站点
 
+### 订阅有构建配方的私有软件源
+
+软件源在 `registry.json` 中声明 GitHub 仓库和包名。站点在 [Worker 配方](../catalog/worker_profiles.py) 中审核所有者、项目、Worker 类型、目录、平台和额外输入。多个包可共享仓库。标准站点自动生成包与仓库的固定对应关系、构建范围及具名发布渠道。独立部署在装配站点策略时调用 `host.registry_service.assemble_profiles(policy, cfg, channels)`，传入发布器策略、对应的 `distributions` 项和已有渠道，同时保存两侧配置。保留已有发布身份和授权范围。软件源不能自行提供脚本、添加发布凭据或使用通配渠道。
+
+在「分发仓库」选择「从源码构建」。确认前核对仓库、提交和平台。管理器使用该站点已有的 GitHub App 读取私有仓库，执行器只接收固定提交的 ZIP（最多 64 MiB）。没有该仓库权限时，在「设置 → GitHub App 绑定」检查组织或个人的授权。无需为执行器配置访问令牌。之后单独确认上架，安装或更新设备另行操作。
+
+### 连接发布器与构建执行器
+
 新装标准 OI 或用包含该功能的种子更新已有标准环境时，由种子维护专用发布授权、只读目录与下载入口。标准站点复用原来的卷、站点和 OIS 身份。确认 Registry 已就绪后，在分发仓库选择源码构建，预览并确认。构建成功后再确认分发。已有 CI 候选可以直接预览分发。
 
 独立部署沿用下方的站点策略。可参考 [构建 socket](../catalog/registry-executor.socket) 和 [执行服务](../catalog/registry-executor@.service)，使用独立构建账号。发布器策略的 source_build.repositories 列出已有策略中的仓库键，source_build.argv 指向 Python、catalog/build_socket.py、forward 和套接字路径。执行器读写隔离缓存，通过固定提交取得源码。私有仓库应使用获准的签收通道或可信镜像，禁止把发布身份交给构建器。站点可在 distributions 的具体目标下设置 recipe_sources，将软件源 ID 绑定到已审核的软件源 URL。构建时会取有效订阅和发布策略的交集。

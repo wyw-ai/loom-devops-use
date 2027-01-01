@@ -19,11 +19,17 @@ import tarfile
 import tempfile
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 import yaml
+
+if __package__:
+    from . import worker_profiles
+else:
+    import worker_profiles
+
+App = worker_profiles.App
 
 
 class ManifestLoader(yaml.SafeLoader):
@@ -58,17 +64,6 @@ LINUX = ("linux",)
 SDK = "shared/protocol/python/oiapp.py"
 MEMORY_LIB = ("__init__", "coverage", "experience", "maintenance", "match", "policy", "query",
               "recall", "retention", "routes", "semantic", "spontaneous", "store", "types")
-
-
-@dataclass(frozen=True)
-class App:
-    repo: str
-    folder: str
-    worker: str = "go"
-    files: tuple = ()
-    platforms: tuple = PLATFORMS
-    # Extra source files outside the app directory are flattened beside the script.
-    shared: tuple = ()
 
 
 # Explicit recipes only. A new app.yaml or a newly tracked config/fixture must
@@ -115,6 +110,9 @@ APPS.update({
     **{name: App(KIT, f"apps/{name}", "python", ("worker.py",), LINUX, (SDK,))
        for name in ("file-kit", "dockerctl", "docker-use")},
 })
+if APPS.keys() & worker_profiles.PROFILES.keys():
+    raise ValueError("Ambiguous OIApp recipe")
+APPS.update(worker_profiles.PROFILES)
 EXCLUDED = {
     "loom-oi/docs": "Reference manifests only.",
     "loom-oi-apps-internal": "Internal repository, no distributable app manifest.",
@@ -132,6 +130,22 @@ EXCLUDED = {
 def git(repo, *args):
     return subprocess.check_output(["git", "-C", str(repo), "-c", "core.autocrlf=false", *args],
                                    text=True, encoding="utf-8").strip()
+
+
+def bound_source(repo, recipe):
+    """Local CLI and detached OI builds have no publisher to attest the owner."""
+    if not recipe.repository:
+        return None
+    try:
+        origin = git(repo, "config", "--get", "remote.origin.url")
+    except subprocess.CalledProcessError:
+        raise ValueError("Missing repository origin") from None
+    if origin.rstrip("/").removesuffix(".git").lower() not in {
+        prefix + recipe.repository.lower()
+        for prefix in ("https://github.com/", "git@github.com:", "ssh://git@github.com/")
+    }:
+        raise ValueError("Unexpected repository origin")
+    return recipe.repository
 
 
 def snapshot(repo, ref, dest, paths):
@@ -309,6 +323,14 @@ def package(src, name, recipe, platform, version, commit):
     app.update(version=version, platform=platform, arch="amd64")
     files = {}
     command = doc["runtime"]["command"]
+    if recipe.repository:
+        if recipe.worker == "go":
+            valid = command in ([f"./runtime/oiapp-{name}{suffix}"], [f"runtime/oiapp-{name}{suffix}"])
+        else:
+            valid = (recipe.worker == "python" and command[0] in ("python", "python3")
+                     and command[1:] in ([recipe.files[0]], ["-B", recipe.files[0]]))
+        if not valid:
+            raise ValueError(f"Unexpected worker command for {name}")
     if recipe.worker in ("go", "rust"):
         worker = command[0].removeprefix("./").removesuffix(".exe") + suffix
         if worker not in ("runtime/oiapp-" + name + suffix, "loom-code-mode" + suffix):
@@ -323,9 +345,15 @@ def package(src, name, recipe, platform, version, commit):
             if arg.removeprefix("./") not in files:
                 raise ValueError(f"Missing browser runtime: {arg}")
     else:
-        root = src.parents[len(PurePosixPath(recipe.folder).parts) - 1] if recipe.shared else src
+        root = src
+        for _ in PurePosixPath(recipe.folder).parts:
+            root = root.parent
         items = {item: src / item for item in recipe.files}
         items.update({PurePosixPath(item).name: root / item for item in recipe.shared})
+        for source, dest in recipe.mapped:
+            if dest in items or dest == "app.yaml":
+                raise ValueError(f"Conflicting shared file: {dest}")
+            items[dest] = root / source
         if name == "diagram-use":
             # This upstream renderer includes templates referenced by the example action.
             for asset in (src / "core/archify").rglob("*"):
@@ -469,9 +497,10 @@ def save_zip(out, kind, manifest, files):
 
 def select_recipes(args, platforms, native_platform, exclusions):
     requested = {key.strip() for key in args.only.split(",")} if args.only else set()
-    selected = set(requested or APPS)
-    if selected - APPS.keys():
-        raise ValueError(f"Unknown apps: {sorted(selected - APPS.keys())}")
+    available = {key for key, app in APPS.items() if not app.owner or app.repo in (args.repo or ())}
+    selected = set(requested or available)
+    if selected - available:
+        raise ValueError(f"Unknown apps: {sorted(selected - available)}")
     if "workspace-bundle" in selected:
         selected.update(CHILDREN)
     if KIT in selected:
@@ -501,9 +530,11 @@ def source_paths(repo, recipes):
     for name, app in recipes.items():
         if app.repo != repo:
             continue
+        paths.update(app.inputs)
         if app.worker == "python":
             paths.update((PurePosixPath(app.folder) / f).as_posix() for f in ("app.yaml", *app.files))
             paths.update(app.shared)
+            paths.update(src for src, _ in app.mapped)
         else:
             paths.add(app.folder)
         if name == "diagram-use":
@@ -523,6 +554,9 @@ def snapshot_sources(args, work, recipes):
         raise ValueError("Unknown source repository in --ref")
     sources = {}
     for repo in sorted({app.repo for app in recipes.values()}):
+        for app in recipes.values():
+            if app.repo == repo and app.repository:
+                bound_source(args.root / repo, app)
         commit = snapshot(args.root / repo, refs.get(repo, "HEAD"), work / repo, source_paths(repo, recipes))
         timestamp = int(git(args.root / repo, "show", "-s", "--format=%ct", commit))
         date = datetime.fromtimestamp(timestamp, tz=timezone.utc)

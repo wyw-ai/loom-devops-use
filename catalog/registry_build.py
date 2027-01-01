@@ -1,12 +1,14 @@
 """Operator-owned source builds. Only verified candidate ZIPs cross the executor boundary.
 
-The publisher resolves main and pins the job. The executor receives a single JSON
-line and replies with a tar stream. It receives no policy, release directory,
+The publisher pins main, using the Manager's GitHub App for private repositories.
+The executor receives a JSON line, optionally followed by a commit ZIP, and
+replies with a tar stream. It receives no policy, release directory,
 OIS credential, or user-supplied path/command. Invoke this module as a script
 under the site's isolated build account, not the publication service account.
 """
 import contextlib
 from datetime import datetime, timedelta, timezone
+import hashlib
 import io
 import json
 import os
@@ -52,6 +54,47 @@ def _github(repo):
     return bool(re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*", repo))
 
 
+def _private(rule):
+    return (rule.get("visibility") == "private" and rule.get("github_app") is True
+            and not rule.get("source_path"))
+
+
+def _receive_archive(stream, dest, header, commit):
+    """Read exactly one bounded ZIP. Never persist a path or GitHub credential."""
+    remaining, sha = header.get("archive_size"), header.get("archive_sha256")
+    check(stream is not None and type(remaining) is int and 0 < remaining <= 64 << 20
+          and isinstance(sha, str) and re.fullmatch("[a-f0-9]{64}", sha))
+    digest = hashlib.sha256()
+    while remaining:
+        chunk = stream.read(min(remaining, 1 << 20))
+        check(chunk)
+        remaining -= len(chunk)
+        digest.update(chunk)
+        dest.write(chunk)
+    check(digest.hexdigest() == sha)
+    dest.seek(0)
+    with zipfile.ZipFile(dest) as z:
+        # GitHub's zipball root can contain an abbreviated SHA. Only the
+        # git-archive end-record comment denotes the complete commit.
+        check(z.comment == commit.encode("ascii") and 0 < len(z.filelist) <= 50000
+              and sum(i.file_size for i in z.filelist) <= 256 << 20)
+        root, seen = None, set()
+        for item in z.filelist:
+            name = item.filename.removesuffix("/")
+            parts = name.split("/")
+            root = root or parts[0]
+            check(item.filename == item.orig_filename and len(name) <= 1024
+                  and root == parts[0] and (len(parts) > 1 or item.is_dir())
+                  and not re.search(r'[\\:*?"<>|\x00-\x1f\x7f]', name)
+                  and all(p and not p.endswith((".", " ")) and p.casefold() != ".git" for p in parts)
+                  and name.casefold() not in seen and not item.flag_bits & 1
+                  and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFDIR if item.is_dir() else stat.S_IFREG)
+                  and item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED))
+            seen.add(name.casefold())
+    dest.seek(0)
+    return root + "/"
+
+
 def _read_head(rule):
     try:
         if rule.get("source_path"):
@@ -83,6 +126,10 @@ def _snapshot(repo, commit, work, dest, paths):
         while chunk := source.read(1 << 20):
             check(target.tell() + len(chunk) <= 1 << 30)
             target.write(chunk)
+    _extract(archive, prefix, dest, paths)
+
+
+def _extract(archive, prefix, dest, paths):
     with zipfile.ZipFile(archive) as z:
         check(len(z.filelist) < 200000 and sum(i.file_size for i in z.filelist) < 2 << 30)
         paths = build.with_documentation(paths, lambda name: z.read(prefix + name))
@@ -103,10 +150,12 @@ def _snapshot(repo, commit, work, dest, paths):
                 shutil.copyfileobj(src, dst)
 
 
-def execute(task, out):
+def execute(task, out, stream=None):
     """The executor only builds a compiled-in recipe from the pinned tree."""
     recipe, commit = task["recipe"], task["commit"]
-    repo = build.APPS[recipe].repo
+    app = build.APPS[recipe]
+    repo = app.repo
+    check(not app.repository or task.get("source") == app.repository)
     check(build.TAG.fullmatch(task["publisher"]) and build.RELEASE.fullmatch(task["version"])
           and re.fullmatch("[a-f0-9]{40}", commit)
           and task["platforms"] and set(task["platforms"]) <= set(build.APPS[recipe].platforms))
@@ -117,7 +166,12 @@ def execute(task, out):
         args.out.mkdir()
         recipes = build.select_recipes(args, args.platform, sys.platform.replace("win32", "windows"), {})
         paths = build.source_paths(repo, recipes)
-        if task.get("source_path"):
+        if "archive_size" in task or "archive_sha256" in task:
+            check(_github(task["source"]) and not task.get("source_path"))
+            with tempfile.TemporaryFile(dir=work) as archive:
+                prefix = _receive_archive(stream, archive, task, commit)
+                _extract(archive, prefix, work / repo, paths)
+        elif task.get("source_path"):
             path = Path(task["source_path"])
             check(path.is_absolute() and build.snapshot(path, commit, work / repo, paths) == commit)
         else:
@@ -208,15 +262,26 @@ def _reuse_members(rows, target, spec, publisher):
     return result
 
 
-def _outputs(policy, spec, work):
+def _outputs(policy, spec, work, archive=None, metadata=None):
     """Do not forward the publisher's environment or CLI arguments to the builder."""
     cfg = policy["source_build"]
     task = {k: spec[k] for k in ("publisher", "version", "commit", "platforms", "recipe")}
     rule = policy["repositories"][spec["repo"]]
-    task.update(source=rule["repository"], source_path=rule.get("source_path"))
+    task.update(source=rule["repository"])
     env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TMPDIR", "TMP", "TEMP", "LANG") if k in os.environ}
-    with tempfile.TemporaryFile(dir=work) as stream:
-        subprocess.run(cfg["argv"], input=encode(task) + b"\n", env=env, stdout=stream,
+    with tempfile.TemporaryFile(dir=work) as stream, contextlib.ExitStack() as stack:
+        if _private(rule):
+            check(archive is not None, "source_unavailable")
+            # stdin carries only the fixed build task and an opaque ZIP body.
+            payload = stack.enter_context(tempfile.TemporaryFile(dir=work))
+            payload.write(encode(dict(task, **metadata)) + b"\n")
+            shutil.copyfileobj(archive, payload, 1 << 20)
+            payload.seek(0)
+            data = dict(stdin=payload)
+        else:
+            task.update(source_path=rule.get("source_path"))
+            data = dict(input=encode(task) + b"\n")
+        subprocess.run(cfg["argv"], **data, env=env, stdout=stream,
                        stderr=subprocess.DEVNULL, timeout=cfg.get("timeout", 900), check=True)
         stream.seek(0)
         return _read_output(stream, work, spec, policy)
@@ -243,7 +308,9 @@ class SourceBuild:
             rule = self.policy["repositories"].get(recipe.repo)
             if not rule or not _github(rule["repository"]):
                 continue
-            if rule.get("visibility") != "public" and not rule.get("source_path"):
+            if recipe.repository and rule["repository"] != recipe.repository:
+                continue
+            if rule.get("visibility") != "public" and not rule.get("source_path") and not _private(rule):
                 continue
             platforms = set(recipe.platforms)
             packages = []
@@ -263,13 +330,22 @@ class SourceBuild:
                 if recipe.worker in ("rust", "browser") and len(platforms) > 1:
                     continue
                 if platforms and required <= platforms:
-                    yield dict(application=_name(key), kind=_kind(key), recipe=key, repo=recipe.repo,
-                               repository="https://github.com/" + rule["repository"],
-                               publisher=self.policy["publisher"], packages=packages, platforms=sorted(platforms))
+                    item = dict(application=_name(key), kind=_kind(key), recipe=key, repo=recipe.repo,
+                                repository="https://github.com/" + rule["repository"],
+                                publisher=self.policy["publisher"], packages=packages, platforms=sorted(platforms))
+                    if _private(rule):
+                        item["github_app"] = True
+                    yield item
 
-    def option(self, recipe):
+    def option(self, recipe, msg):
         rule = self.policy["repositories"][recipe["repo"]]
-        commit = _read_head(rule)
+        if _private(rule):
+            commit = msg.get("source_commit")
+            check(msg.get("source_repository") == rule["repository"]
+                  and isinstance(commit, str) and re.fullmatch("[a-f0-9]{40}", commit), "source_unavailable")
+        else:
+            check(not {"source_commit", "source_repository"}.intersection(msg))
+            commit = _read_head(rule)
         released = self.publisher.released()
         active, _ = self.publisher.recommendations(released)
         pins = {}
@@ -292,7 +368,7 @@ class SourceBuild:
         save(path, spec)
         return dict(_public(spec), key=key)
 
-    def request(self, msg):
+    def request(self, msg, stream=None):
         action = msg["action"]
         if action == "build_catalog":
             return dict(items=[_public(r) for r in self.catalog()])
@@ -303,30 +379,64 @@ class SourceBuild:
             for plan in self.work.glob("*.plan"):
                 if plan.stat().st_mtime < time.time() - 86400:
                     plan.unlink(missing_ok=True)
-            options = [self.option(r) for r in self.catalog() if r["application"] == msg["application"]
+            options = [self.option(r, msg) for r in self.catalog() if r["application"] == msg["application"]
                        and (not msg.get("package_kind") or msg["package_kind"] == r["kind"])]
             return dict(items=options)
         key, oid = msg["key"], msg["operation_id"]
         check(re.fullmatch(r"reg-build-op-[a-f0-9]{32}", oid) and re.fullmatch("[a-f0-9]{64}", key))
         path = self.work / (oid + ".json")
+        with contextlib.ExitStack() as stack:
+            archive, metadata = None, {}
+            if action == "build_submit" and {"archive_size", "archive_sha256", "source_commit",
+                                              "source_repository"}.intersection(msg):
+                check(set(msg) == {"action", "operation_id", "key", "source_commit", "source_repository",
+                                   "archive_size", "archive_sha256"})
+                commit = msg["source_commit"]
+                check(isinstance(commit, str) and re.fullmatch("[a-f0-9]{40}", commit))
+                # Read before taking the publication mutex. Unlinked private
+                # scratch cannot become a candidate or survive process exit.
+                archive = stack.enter_context(tempfile.TemporaryFile(dir=self.work))
+                _receive_archive(stream, archive, msg, commit)
+                metadata = {k: msg[k] for k in ("archive_size", "archive_sha256")}
+            return self._submit(msg, path, archive, metadata, stack)
+
+    def _submit(self, msg, path, archive, metadata, stack):
+        key, action = msg["key"], msg["action"]
         with self.publisher.mutex:
             if path.exists():
                 job = json.loads(path.read_bytes())
                 check(job["key"] == key)
+                spec = job["spec"]
             else:
                 check(action == "build_submit", "not_accepted")
                 plan = self.work / (key + ".plan")
                 check(plan.exists() and plan.stat().st_mtime >= time.time() - 600, "stale_option")
                 spec = json.loads(plan.read_bytes())
                 check(key == digest(spec) and spec["policy"] == digest(self.policy), "stale_option")
+                job = None
+            if action == "build_submit":
+                if spec.get("github_app"):
+                    check(archive is not None, "source_unavailable")
+                    check(msg["source_commit"] == spec["commit"] and
+                          "https://github.com/" + msg["source_repository"] == spec["repository"], "stale_option")
+                    check(not job or job["archive"] == metadata, "stale_option")
+                else:
+                    check(archive is None)
+            if job is None:
                 job = dict(key=key, spec=spec, status="queued")
+                if metadata:
+                    job["archive"] = metadata
                 save(path, job)
-                threading.Thread(target=self.run, args=(path,)).start()
+                threading.Thread(target=self.run, args=(path, archive)).start()
+                stack.pop_all()  # The worker now owns the one-use file handle.
             return {k: job[k] for k in ("status", "code", "items") if k in job}
 
-    def run(self, path):
+    def run(self, path, archive=None):
         # A separate build lock avoids blocking Registry inventory/publication while compiling.
-        with publish.publish_lock(self.work / ".build.lock"):
+        with contextlib.ExitStack() as stack:
+            if archive is not None:
+                stack.enter_context(archive)
+            stack.enter_context(publish.publish_lock(self.work / ".build.lock"))
             job = json.loads(path.read_bytes())
             if job["status"] not in ("queued", "running"):
                 return
@@ -337,7 +447,7 @@ class SourceBuild:
                 save(path, job)
                 with tempfile.TemporaryDirectory(dir=self.work) as tmp:
                     scratch = Path(tmp)
-                    rows = _outputs(self.policy, spec, scratch)
+                    rows = _outputs(self.policy, spec, scratch, archive, job.get("archive"))
                     rows = _reuse_members(rows, scratch, spec, self.publisher)
                     items = []
                     for row in rows:
@@ -347,7 +457,8 @@ class SourceBuild:
                                           version=m["version"], sha256=row["sha256"]))
                     job.update(status="succeeded", items=items)
             except Exception as exc:
-                code = str(exc) if str(exc) in ("stale_option", "invalid_candidate", "immutable_conflict") else "build_failed"
+                code = str(exc) if str(exc) in ("stale_option", "invalid_candidate", "immutable_conflict",
+                                                "source_unavailable") else "build_failed"
                 job.update(status="failed", code=code)
                 print(path.stem, type(exc).__name__, code, file=sys.stderr, flush=True)
             save(path, job)
@@ -363,4 +474,6 @@ if __name__ == "__main__":
     # for the response so their progress logs never corrupt the tar stream.
     with os.fdopen(os.dup(sys.stdout.fileno()), "wb") as response:
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-        execute(json.loads(sys.stdin.buffer.readline(8192)), response)
+        line = sys.stdin.buffer.readline(8193)
+        check(len(line) <= 8192 and line.endswith(b"\n"))
+        execute(json.loads(line), response, sys.stdin.buffer)
