@@ -1006,12 +1006,17 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
 .store-panel .dist-source{margin-block:8px}
 .store-panel .guidance.danger{color:var(--red)}
 .store-steps{list-style:none;border:1px solid var(--line);border-radius:14px;padding:0 14px;margin:0}
-.store-steps li{padding-block:12px;font-size:13px;flex-wrap:wrap;row-gap:8px}
+.store-steps li{padding-block:12px;font-size:13px;align-items:flex-start;flex-wrap:wrap;row-gap:8px}
 .store-steps .grow{overflow-wrap:anywhere}
 .store-steps select{flex:0 0 100%;font-size:13px;text-overflow:ellipsis}
 .store-steps li+li{border-top:1px solid var(--line)}
 .store-steps small{margin-top:5px;line-height:1.55}
 .store-steps .badge{font-size:12px}
+.store-delivery{color:var(--purple);font-weight:550}
+.store-inputs{flex:0 0 100%;min-width:0;overflow-wrap:anywhere}
+.store-inputs label{display:block}
+.store-inputs label+label{margin-top:8px}
+.store-inputs input:user-invalid{border-color:var(--red)}
 .store-origin .actions:last-child{border-top:1px solid var(--line);margin-top:12px;padding-top:8px}
 .store-origin .danger{margin-left:auto}
 .store-origin .ico{width:16px;height:16px;color:var(--purple)}

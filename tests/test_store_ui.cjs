@@ -26,7 +26,30 @@ const duplicate={...rows.find(x=>x.id==='ra'),key:'other/ra',source_id:'other',d
   source:{repository:'https://github.com/example/agent'}};
 const lookup=key=>key===duplicate.key?duplicate:rows.find(x=>x.key===key);
 const updates=[],options=[],previews=[],errors=[],operationLog=[];
-let selection,offer,op,denyPreview=false;
+let selection,offer,op,denyPreview=false,checkingOIS=false;
+const addon={package_kind:'app',registry:'internal',application:'notifier'};
+const mixed=[
+  {id:'db',kind:'app',name:'数据服务',source:{image:'postgres:17'}},
+  {id:'api',kind:'app',name:'接口服务',source:{image:'example/api:2'}},
+  {id:'notify',kind:'app',name:'通知工具',source:{...addon,repository:'https://github.com/example/notifier'},
+    requires:['api','db'],inputs:{agent_id:'目标 Agent'}},
+  {id:'combined',kind:'suite',name:'通知套件',members:['api','notify']}
+].map(x=>({...x,key:'other/'+x.id,source_id:'other',category:'扩展',platforms:['linux'],version:'1',description:x.name,installed:[]}));
+function mixedPlan(changes){
+  const value=changes.inputs?.notify?.agent_id;
+  const selected=changes.selections?.db;
+  const action=value?'install':changes.allow_partial?'skipped':'blocked';
+  const steps=[
+    {id:'db',name:'数据服务',kind:'app',action:'reuse',selected,candidates:[{ref:'pool1',name:'主库'},{ref:'pool2',name:'备用库'}]},
+    {id:'api',name:'接口服务',kind:'app',action:'install',status:'waiting',image:'example/api:2',requires:['db'],
+      assembly:[{action:'reuse',dependency:'data',provider_name:'主库'}]},
+    {id:'registry/notify',name:'通知工具',kind:'registry',...addon,action:value?'build':action,status:action,publisher:'example'},
+    {id:'notify',name:'通知工具',kind:'oiapp',...addon,action,selected:'oic1',
+      requires:['api','db'],node:'desktop',inputs:[{key:'agent_id',label:'目标 Agent',value}]}
+  ];
+  if(!value&&!changes.allow_partial)return {state:'blocked',steps,hint:'请补充 changes.inputs。'};
+  return {state:'ready',approval:'approved',plan_ref:'mixed-plan-ref',steps,partial:!value};
+}
 async function mock(route){
   const req=route.request();
   if(req.url()===origin+'/'&&req.method()==='GET')
@@ -54,6 +77,10 @@ async function mock(route){
     if(changes.url==='https://github.com/example/locked')
       return reply({state:'blocked',code:'github_app_required',hint:'请先核对来源。'});
     if(selection.intent==='install'){
+      if(selection.item==='other/combined'){
+        offer={...selection,...mixedPlan(changes),source:second};
+        return reply(offer);
+      }
       if(selection.item===duplicate.key){
         return reply({...selection,state:'blocked',source:second,steps:[{id:duplicate.id,name:duplicate.name,
           state:'blocked',code:'github_app_scope',hint:'请先核对来源。',repository:duplicate.source.repository}]});
@@ -104,6 +131,13 @@ async function mock(route){
     updates.push(selection);
     if(selection.intent==='install'){
       op={...selection,...success,operation_id:'receipt-'+updates.length,steps:offer.steps,partial:offer.partial};
+      if(selection.item==='other/combined'){
+        assert.deepEqual(input,{plan_ref:'mixed-plan-ref',confirm:true});
+        checkingOIS=true;
+        op.steps=op.steps.map(s=>({...s,status:s.action==='reuse'?'reuse':'succeeded',
+          ...(s.kind==='oiapp'?{instance_ref:'inst-example',registered:true}:{}),
+          ...(s.kind==='registry'?{distribution_version:'v1.2.3',release_id:'release-r23'}:{})}));
+      }
       operationLog.push(op);
       const x=lookup(selection.item);
       x.installed=[{environment,node:selection.node,version:x.version,status:offer.partial?'partial':'succeeded',operation_id:op.operation_id}];
@@ -115,6 +149,10 @@ async function mock(route){
   }
   if(action==='interaction.get_operation'){
     const item=operationLog.find(op=>op.operation_id===input.operation_id);
+    if(item?.item==='other/combined'&&checkingOIS){
+      checkingOIS=false;
+      return reply({...item,status:'running',steps:item.steps.map(s=>s.kind==='oiapp'?{...s,status:'running',registered:false}:s)});
+    }
     return item?reply(item):fail('unexpected operation');
   }
   if(action==='interaction.history'&&input.view==='store')return reply({items:operationLog});
@@ -304,6 +342,69 @@ async function mock(route){
     assert.deepEqual(previews.at(-1).changes,{allow_partial:true});
     await click('确认部分安装');await dialog.getByText('receipt-3').waitFor();
     await dialog.getByText('部分安装',{exact:true}).waitFor();await close();
+    // A dependency outside the explicit suite and a Registry package share a single preview.
+    rows.push(...mixed);
+    await page.reload();
+    await el('.store-tabs [data-kind=app]').click();
+    await item('other/notify').getByText(/Registry OIApp/).waitFor();
+    await item('other/notify').locator('.store-title').click();
+    await dialog.getByText('Registry OIApp',{exact:true}).waitFor();
+    await dialog.getByText('接口服务、数据服务',{exact:true}).waitFor();
+    await dialog.getByText('目标 Agent',{exact:true}).waitFor();
+    await dialog.getByText('internal',{exact:true}).waitFor();await close();
+    await el('.store-tabs [data-kind=suite]').click();
+    await item('other/combined').locator('.store-title').click();
+    await dialog.getByText(/通知工具（Registry OIApp）/).waitFor();
+    await click('预览安装');
+    const agent=dialog.getByLabel('目标 Agent');
+    await agent.waitFor();
+    assert.equal(await dialog.getByText(/changes.inputs/).count(),0);
+    assert.ok(await btn('重新预览',dialog).isDisabled());
+    assert.equal(await btn('确认安装',dialog).count(),0);
+    await dialog.getByText('部署 · 等待依赖').waitFor();
+    await dialog.getByText('依赖 数据服务').waitFor();
+    await dialog.getByText('复用 · data · 主库').waitFor();
+    await dialog.getByText('发布者 example').waitFor();
+    await dialog.getByText('目标节点 desktop').waitFor();
+    await dialog.getByText('依赖 接口服务、数据服务').waitFor();
+    await dialog.getByText('OIC 安装、绑定与 OIS 验证').waitFor();
+    await fits();await snapshot('mixed');
+    await click('仅预览可安装项');await btn('确认部分安装',dialog).waitFor();
+    assert.deepEqual(previews.at(-1).changes,{allow_partial:true,selections:{notify:'oic1'}});
+    await click('返回修改');await click('预览安装');
+    await dialog.getByLabel('选择 数据服务 的目标').selectOption('pool1');
+    for(const invalid of ['-starts-with-dash','a b','a'.repeat(97)]){
+      await agent.fill(invalid);
+      assert.ok(await btn('重新预览',dialog).isDisabled());
+    }
+    await agent.fill('runner_a-1.0');
+    await click('重新预览');await btn('确认安装',dialog).waitFor();
+    await dialog.getByText('构建并上架',{exact:true}).waitFor();
+    assert.deepEqual(previews.at(-1).changes,{inputs:{notify:{agent_id:'runner_a-1.0'}},selections:{db:'pool1',notify:'oic1'}});
+    assert.equal(await agent.inputValue(),'runner_a-1.0');
+    await agent.fill('runner2');
+    assert.equal(await btn('确认安装',dialog).count(),0);
+    await click('重新预览');await btn('确认安装',dialog).waitFor();
+    assert.deepEqual(previews.at(-1).changes,{inputs:{notify:{agent_id:'runner2'}},selections:{db:'pool1',notify:'oic1'}});
+    assert.equal(updates.length,3);
+    await click('确认安装');
+    await dialog.getByText('构建并上架 · 已完成').waitFor();
+    await dialog.getByText('安装 · 执行中').waitFor();
+    assert.equal(await dialog.getByText(/OIS 验证通过/).count(),0);
+    await dialog.getByText('已安装并绑定，OIS 验证通过').waitFor();
+    await dialog.getByText('实例 inst-example').waitFor();
+    await dialog.getByText('Registry internal · OIApp · v1.2.3').waitFor();
+    await dialog.getByText('发布编号 release-r23').waitFor();
+    await dialog.getByText('目标 Agent · runner2').waitFor();
+    assert.equal(await agent.count(),0);
+    await fits();await snapshot('mixed-done');await close();
+    await btn('安装记录').click();await dialog.getByText('other/combined').click();
+    await dialog.getByText('已安装并绑定，OIS 验证通过').waitFor();await close();
+    await btn('核对安装',item('other/combined')).click();
+    await btn('预览安装',dialog).waitFor();
+    assert.equal(await btn('预览升级',dialog).count(),0);
+    await close();
+    rows.splice(-mixed.length);
     // A standard installation may also mount an operator-supplied delivery.
     const delivery={id:'delivery',name:'本机交付包',url:'',commit:'',revision:'',synced_at:0,
       local_delivery:true,private:true,official:false,enabled:true,count:1};
@@ -357,7 +458,7 @@ async function mock(route){
     }
     await btn('添加软件源',dialog).waitFor();
     assert.equal(await added.count(),0);
-    assert.deepEqual(updates.map(i=>i.intent),['install','install','install','store_add','store_sync','store_disable','store_enable','store_remove']);
+    assert.deepEqual(updates.map(i=>i.intent),['install','install','install','install','store_add','store_sync','store_disable','store_enable','store_remove']);
     await close();
     state.can_manage=false;
     await btn('软件源管理').click();
@@ -380,7 +481,7 @@ async function mock(route){
     await el('.store').getByText('查看软件源').click();
     await dialog.getByText(/仅可查看已获授权的软件源/).waitFor();
     assert.equal(await btn('启用',dialog).count(),0);
-    assert.equal(updates.length,8);
+    assert.equal(updates.length,9);
     assert.deepEqual(errors,[]);
   }finally{await browser.close()}
 })().catch(e=>{console.error(e.stack,errors);process.exitCode=1});

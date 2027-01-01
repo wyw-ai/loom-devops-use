@@ -6,7 +6,8 @@ const appCenter=(()=>{
   const kinds={app:'应用',toolkit:'工具包',suite:'套件'};
   const tabs={all:'推荐',...kinds,installed:'已安装'};
   const sourceActions={store_add:'添加',store_sync:'同步',store_enable:'启用',store_disable:'停用',store_remove:'移除'};
-  const actionNames={reuse:'复用',install:'安装',update:'更新',blocked:'受阻',repair:'修复',verify:'核验',skipped:'跳过',waiting:'等待依赖'};
+  const actionNames={reuse:'复用',install:'安装',build:'构建并上架',distribute:'上架',update:'更新',blocked:'受阻',repair:'修复',verify:'核验',skipped:'跳过',waiting:'等待依赖'};
+  const packageName=source=>({app:'OIApp',bundle:'Bundle'})[source?.package_kind];
   const active=panel=>panel.isConnected&&$('picker').open;
   const pending=status=>['queued','pending','running'].includes(status);
   const details=(title,...parts)=>node('details','dist-proof',node('summary','',title),...parts);
@@ -21,6 +22,7 @@ const appCenter=(()=>{
     store_adapter_offline:'无法连接节点，请检查节点状态和安装适配器。',store_target_busy:'此环境已有安装任务，请查看安装记录。',
     store_platform_mismatch:'节点的实际平台与条目要求不匹配。',store_capability_denied:'此节点未授权安装该能力。',
     store_node_required:'请先为此环境接入可用的节点。',store_adapter_required:'此节点缺少安装适配器。',
+    store_oic_select:'有多个可用 OIC，请选择目标节点。',store_input_required:'请填写所需标识后重新预览。',
     store_binding_required:'请先为此软件源条目绑定已核准的应用来源。',deployment_review_required:'请先核对已有部署的实际状态。',
     source_or_slot_required:'请先接入应用来源并分配部署位置。',select_source_or_slot:'有多个来源或位置，请先指定一个。',
     dependency_blocked:'请先处理受阻的依赖。',invalid_catalog:'软件源无效，请检查仓库根目录的 catalog.json。',denied:'当前账号没有相应权限。'
@@ -77,8 +79,10 @@ const appCenter=(()=>{
   }
   function card(entry,open,featured=false){
     const {item,origin,state,installed}=entry;
+    const delivery=packageName(item.source);
     const title=button(node('span','grow',node('b','',item.name),
-      node('small','',origin.label+' · '+(entry.duplicate?item.key:item.category||kinds[item.kind]))),open,'store-title');
+      node('small','',[origin.label,entry.duplicate?item.key:item.category||kinds[item.kind],
+        delivery&&'Registry '+delivery].filter(Boolean).join(' · '))),open,'store-title');
     title.prepend(icon(item));title.append(svg('right'));
     const root=node('article','service-card store-card',title,node('p','',state?.launchNote||item.description));
     root.dataset.item=item.key;
@@ -91,7 +95,7 @@ const appCenter=(()=>{
       const different=installed.some(d=>d.version!==item.version);
       const incomplete=installed.some(d=>d.status==='partial');
       const row=stepsBar(badge(incomplete?'部分安装':different?'版本有变化':'已安装',different||incomplete?'warn':'ok'),
-        node('span','spacer'),button(incomplete?'继续安装':'检查更新与修复',open,'text'));
+        node('span','spacer'),button(incomplete?'继续安装':delivery||item.kind==='suite'?'核对安装':'检查更新与修复',open,'text'));
       root.append(row);
     }
     if(state){
@@ -164,14 +168,15 @@ const appCenter=(()=>{
       for(const item of data.items){
         const origin=origins.get(item.source_id);
         if(!origin?.enabled)continue;
-        const state=item.kind==='app'&&origin.official&&Object.hasOwn(services,item.id)?serviceState(item.id):null;
+        const delivery=packageName(item.source);
+        const state=item.kind==='app'&&!delivery&&origin.official&&Object.hasOwn(services,item.id)?serviceState(item.id):null;
         // A free slot doesn't imply that creating a second instance is appropriate.
         // Require a store preview when the site already links this service.
         if(state?.links.length&&!state.installed.length)
           Object.assign(state,{launches:[],available:[],launchNote:null,ready:false});
         const installed=(item.installed||[]).filter(row=>row.environment===targetEnv);
         const terms=[item.key,item.name,item.category,item.description,origin.name,platforms(item),...(item.requires||[]),
-          ...(item.members||[]),state?.launchNote,...(state?.sources||[]).map(s=>s.project),
+          ...(item.members||[]),delivery&&'Registry '+delivery,item.source?.application,state?.launchNote,...(state?.sources||[]).map(s=>s.project),
           ...(state?.installed||[]).map(nameOf),...(state?.links||[]).map(l=>l.name)];
         const entry={item,origin,state,installed,terms:terms.join(' ').toLowerCase()};
         const other=names.get(item.name);
@@ -274,18 +279,23 @@ const appCenter=(()=>{
   function detail(data,entry,environment,selected=''){
     const {item,origin}=entry;
     const panel=modal(item.name,[origin.label,kinds[item.kind],entry.duplicate&&item.key].filter(Boolean).join(' · '));
-    const source=item.source;
+    const source=item.source,delivery=packageName(source);
     const byId=new Map(data.items.filter(i=>i.source_id===item.source_id).map(i=>[i.id,i]));
     const visited=new Set(),tools=[];
+    let registry=false;
     function visit(row){
       if(!row||visited.has(row.id))return;
       visited.add(row.id);
+      if(packageName(row.source))registry=true;
       if(row.kind==='toolkit')tools.push(row);
       for(const id of row.members||[])visit(byId.get(id));
     }
     visit(item);
     const machine=tools.length>0;
-    const members=(item.members||[]).map(id=>byId.get(id)?.name||id);
+    function memberName(id){
+      const member=byId.get(id),delivery=packageName(member?.source);
+      return delivery?member.name+'（Registry '+delivery+'）':member?.name||id;
+    }
     const envSelect=environmentSelect('安装环境',data,environment);
     const envHint=node('small','store-env-hint');
     envHint.setAttribute('role','status');
@@ -294,7 +304,13 @@ const appCenter=(()=>{
       machine?node('label','','目标节点',nodeSelect):null);
     const receipts=node('div','store-log'),footer=node('div','dist-bottom');
     panel.append(stepsBar(icon(item),node('p','grow',item.description)),target,envHint,
-      pairs({'运行平台':platforms(item),'包含成员':members.join('、'),'所需能力':(item.requires||[]).join('、')}),
+      pairs({'运行平台':platforms(item),'交付方式':delivery&&'Registry '+delivery,
+        '目标 Registry':source?.registry,'应用标识':delivery&&(source.application||item.id),
+        '包含成员':(item.members||[]).map(memberName).join('、'),
+        '依赖应用':item.kind==='app'?item.requires?.map(memberName).join('、'):null,
+        '应用绑定':Object.entries(item.bindings||{}).map(([key,id])=>key+' → '+memberName(id)).join('、'),
+        '所需标识':Object.values(item.inputs||{}).join('、'),
+        '所需能力':item.kind==='toolkit'?item.requires?.join('、'):null}),
       ...(item.requirements?[node('p','dist-notice',item.requirements)]:[]),
       details('来源与版本',pairs({'软件源':repositoryLink(origin.url,origin.commit)||origin.name,
         '软件源提交':origin.local_delivery?'本机交付快照':origin.commit||'随管理台发布','条目':item.key,'条目版本':item.version,
@@ -326,7 +342,7 @@ const appCenter=(()=>{
             operation(ctx,{operation_id:row.operation_id}),'text','clock'):null));
       }
       if(busy)footer.append(node('p','grow','有任务正在执行，请跟进原操作。'));
-      else if(matching.some(r=>r.status==='succeeded'))footer.append(
+      else if(!registry&&matching.some(r=>r.status==='succeeded'))footer.append(
         button('预览修复',()=>preview({...ctx,label:'修复',changes:{mode:'repair'}}),'normal','hammer'),
         button('预览升级',()=>preview({...ctx,label:'升级',changes:{mode:'update'}}),'primary','arrow'));
       else footer.append(button('预览安装',()=>preview({...ctx,label:'安装'}),'primary','arrow'));
@@ -337,39 +353,75 @@ const appCenter=(()=>{
 
   function stepHint(row){
     // API hints can include instructions for the agent's next tool call.
-    if(['github_app_required','github_app_scope'].includes(row.code))return explain(row.code);
+    if(['github_app_required','github_app_scope','store_oic_select','store_input_required'].includes(row.code))return explain(row.code);
     const hint=row.hint;
     if(hint&&hint!==row.code&&!/\b(?:changes|operation_id|plan_ref|allow_partial|inspect\(|preview\(|options\()/.test(hint))
       return hint;
     return row.code&&explain(row.code);
   }
-  const stepAction=s=>s.action||s.state;
+  const stepAction=s=>['blocked','skipped'].includes(s.status)?s.status:s.action||s.state;
   const needsChoice=s=>s.candidates?.length&&stepAction(s)==='blocked';
-  const stepLabel=s=>needsChoice(s)&&!s.selected?'待选择':actionNames[stepAction(s)]||stepAction(s);
-  function stepList(rows=[],change,sharedHint){
+  function stepLabel(s){
+    const action=stepAction(s);
+    if(needsChoice(s)&&!s.selected)return '待选择';
+    if(action==='blocked'&&s.inputs?.some(i=>!i.value))return '待补充';
+    if(action==='install'&&s.kind==='app')return '部署';
+    return actionNames[action]||action;
+  }
+  function inputFields(s,edit){
+    const group=node('div','store-inputs');
+    for(const {key,label,value} of s.inputs){
+      const input=node('input');
+      input.value=value||'';input.required=stepAction(s)!=='skipped';
+      input.autocomplete='off';input.autocapitalize='off';input.spellcheck=false;
+      input.pattern='[A-Za-z0-9][A-Za-z0-9._\\-]{0,95}';
+      input.oninput=()=>edit.change();
+      edit.fields.push({id:s.id,key,input});
+      group.append(node('label','',label,input));
+    }
+    group.append(node('small','','标识为 1–96 位，以英文字母或数字开头，可含点、下划线和连字符。请勿填写密钥。'));
+    return group;
+  }
+  function stepList(rows=[],edit,sharedHint){
     const list=node('ol','store-steps');
+    const names=new Map(rows.map(s=>[s.id,s.name||s.id]));
     for(const s of rows){
       const action=stepAction(s),status=s.status||s.state;
       const text=stepLabel(s);
-      const state=status!==action&&(results[status]||actionNames[status]||status);
+      const state=status!==action&&status!=='install'&&(results[status]||actionNames[status]||status);
       const warn=[action,status].some(value=>['blocked','failed','skipped'].includes(value));
       const hint=stepHint(s),name=s.name||s.id;
-      const target=[s.application,s.slot].filter(Boolean).join(' / ');
+      const target=[s.application,s.slot||s.deployment].filter(Boolean).join(' / ');
+      const delivery=[s.registry?'Registry '+s.registry:s.kind==='registry'?'Registry':'',packageName(s),s.distribution_version].filter(Boolean).join(' · ');
+      const verified=s.registered===true&&['succeeded','reuse'].includes(status);
       const source=s.image||s.repository;
       const info=node('div','grow',node('b','',name),
+        delivery?node('small','store-delivery',delivery):null,
+        s.kind==='oiapp'?node('small','',verified?'已安装并绑定，OIS 验证通过':'OIC 安装、绑定与 OIS 验证'):null,
         hint&&hint!==sharedHint?node('small','',hint):null,
-        target&&!hint?node('small','',target):null,
+        target&&!hint?.includes(target)?node('small','',target):null,
+        s.publisher?node('small','','发布者 '+s.publisher):null,
+        s.node?node('small','','目标节点 '+s.node):null,
+        s.instance_ref?node('small','','实例 '+s.instance_ref):null,
+        s.requires?.length?node('small','','依赖 '+s.requires.map(id=>names.get(id)||id).join('、')):null,
+        ...(s.assembly||[]).map(a=>node('small','',[bindingActions[a.action]||a.action,a.dependency,
+          a.provider_name||a.share].filter(Boolean).join(' · '))),
         source?node('small','',s.image?'镜像 ':'仓库 ',source):null,
         s.revision?node('small','','版本 '+shortVersion(s.revision)):null,
+        s.release_id?node('small','','发布编号 '+s.release_id):null,
         s.missing?.length?node('small','','待补充 '+s.missing.join('、')):null);
       const row=node('li','',info,badge([...new Set([text,state].filter(Boolean))].join(' · ')||'待确认',
         warn?'warn':status==='succeeded'||action==='reuse'?'ok':''));
-      if(change&&s.candidates?.length){
+      if(edit&&s.candidates?.length){
         const choices=s.candidates.map(c=>[c.ref,c.name]);
-        const empty=action==='reuse'&&!s.deployment?'核对全部关联服务':'请选择';
+        const empty=action==='reuse'&&!s.deployment&&s.kind!=='oiapp'?'核对全部关联服务':'请选择';
         const pick=select('选择 '+name+' 的目标',[['',empty],...choices],s.selected);
-        pick.onchange=()=>change(s.id,pick.value);
+        pick.onchange=()=>edit.change(s.id,pick.value);
         row.append(pick);
+      }
+      if(s.inputs?.length){
+        if(edit)row.append(inputFields(s,edit));
+        else for(const i of s.inputs)info.append(node('small','',i.label+' · '+(i.value||'未填写')));
       }
       list.append(row);
     }
@@ -385,7 +437,7 @@ const appCenter=(()=>{
   }
   // The plan and operation are server-owned. Never turn a failed response
   // into a second apply, even if the first request timed out.
-  async function preview(ctx,partial=false,selections={}){
+  async function preview(ctx,partial=false,selections={},inputs={}){
     const panel=modal('预览'+ctx.label+' · '+ctx.title,ctx.scope);
     panel.append(node('p','hint','正在核对来源、权限和影响范围…'));
     const back=button('返回修改',ctx.back,'normal');
@@ -398,41 +450,52 @@ const appCenter=(()=>{
       if(Object.entries(ctx.args).some(([key,value])=>choice[key]!==value)||
         (ctx.version&&choice.version!==ctx.version))throw Error('stale_option');
       const changes={...ctx.changes,...(partial?{allow_partial:true}:{}),
-        ...(Object.keys(selections).length?{selections}:{})};
+        ...(Object.keys(selections).length?{selections}:{}),...(Object.keys(inputs).length?{inputs}:{})};
       const p=await request('preview',{ref:choice.ref,...(Object.keys(changes).length?{changes}:{})});
       if(!active(panel))return;
       if(ctx.origin&&p.source&&['id','commit','fingerprint'].some(k=>p.source[k]!==ctx.origin[k]))
         throw Error('软件源已变化，请刷新商店后重新预览。');
       if(ctx.origin&&['environment','item','node'].some(k=>ctx.args[k]&&p[k]&&p[k]!==ctx.args[k]))
         throw Error('stale_option');
-      const steps=p.steps||[],picked=new Map();
+      const steps=p.steps||[],picked=new Map(),fields=[];
       for(const s of steps)if(s.selected)picked.set(s.id,s.selected);
-      const unresolved=steps.some(s=>needsChoice(s)&&!s.selected);
       const noChange=p.state==='no_change';
       const blocked=steps.filter(s=>stepAction(s)==='blocked');
-      const ready=!blocked.length&&p.state==='ready'&&p.approval==='approved'&&p.plan_ref;
+      const shared=blocked.length>1&&blocked.every(s=>stepHint(s)===stepHint(blocked[0]))?stepHint(blocked[0]):null;
+      const list=stepList(steps,{fields,change:changeTarget},shared);
+      const needsTarget=()=>steps.some(s=>needsChoice(s)&&!picked.has(s.id));
+      const needsInput=()=>fields.some(f=>!f.input.validity.valid);
+      const ready=!blocked.length&&!needsInput()&&p.state==='ready'&&p.approval==='approved'&&p.plan_ref;
       const skipped=steps.some(s=>stepAction(s)==='skipped');
       const footer=node('div','dist-bottom',back);
       const summary=stepsBar(node('strong','grow',steps.length?stepSummary(steps):ctx.scope),
-        badge(ready?'可执行':noChange?'无需变更':unresolved?'请选择目标':'暂不能执行',ready||noChange?'ok':'warn'));
+        badge(ready?'可执行':noChange?'无需变更':needsTarget()?'请选择目标':needsInput()?'请补充输入':'暂不能执行',ready||noChange?'ok':'warn'));
       panel.replaceChildren(summary);
       if(p.source)panel.append(steps.length?details('软件源与版本',sourceInfo(p.source)):sourceInfo(p.source));
       if(ctx.source&&ready)panel.append(node('p','dist-notice',ctx.args.intent==='store_remove'?'移除后无法继续从这个软件源获取新版本。已安装内容保持不变。':
         '仅更新软件源目录，不会安装或升级任何应用。'));
       const hint=!steps.length&&stepHint(p);
-      const shared=blocked.length>1&&blocked.every(s=>stepHint(s)===stepHint(blocked[0]))?stepHint(blocked[0]):null;
       if(shared)panel.append(node('p','',shared));
       else if(hint)panel.append(node('p','',hint));
       if(skipped)panel.append(node('p','guidance','本次只执行可安装的部分。跳过的组件不会安装，整套环境仍有缺项。'));
-      const recheck=button('重新预览',()=>preview(ctx,partial,Object.fromEntries(picked)),'primary','refresh');
-      recheck.disabled=unresolved;
+      function retry(allowPartial){
+        const values=Object.create(null);
+        for(const {id,key,input} of fields){
+          if(input.value)(values[id]??=Object.create(null))[key]=input.value;
+        }
+        return preview(ctx,allowPartial,Object.fromEntries(picked),values);
+      }
+      const recheck=button('重新预览',()=>retry(partial),'primary','refresh');
+      recheck.disabled=needsTarget()||needsInput();
       function changeTarget(id,value){
-        if(value)picked.set(id,value);else picked.delete(id);
-        summary.replaceChildren(node('strong','grow','目标已变更'),badge('请重新预览','warn'));
-        recheck.disabled=steps.some(s=>needsChoice(s)&&!picked.has(s.id));
+        if(id){
+          if(value)picked.set(id,value);else picked.delete(id);
+        }
+        summary.replaceChildren(node('strong','grow','安装信息已变更'),badge('请重新预览','warn'));
+        recheck.disabled=needsTarget()||needsInput();
         footer.replaceChildren(back,recheck);
       }
-      if(steps.length)panel.append(stepList(steps,changeTarget,shared));
+      if(steps.length)panel.append(list);
       if(ready&&(!skipped||partial)){
         const confirm=button(skipped?'确认部分安装':ctx.source&&p.source?.local_recipes?.length&&['store_add','store_sync'].includes(ctx.args.intent)?'确认并信任本机配方':'确认'+ctx.label,async()=>{
           if(!active(panel)||!confirm.isConnected||confirm.disabled)return;
@@ -448,10 +511,13 @@ const appCenter=(()=>{
           }
         },'primary','check');
         footer.append(confirm);
-      }else if(unresolved)footer.append(recheck);
-      else if(!partial&&ctx.partial&&(p.state==='blocked'||skipped)&&steps.some(s=>['install','update','repair'].includes(stepAction(s)))){
-        footer.append(button('仅预览可安装项',()=>preview(ctx,true,Object.fromEntries(picked)),'normal'));
-      }else if(!noChange&&!hint&&!steps.length)panel.append(problem('计划未获准执行，请核对目标和权限。'));
+      }else{
+        if(!needsTarget()&&!partial&&ctx.partial&&(p.state==='blocked'||skipped)&&
+          steps.some(s=>['install','update','repair','build','distribute'].includes(stepAction(s))))
+          footer.append(button('仅预览可安装项',()=>retry(true),'normal'));
+        if(needsTarget()||needsInput())footer.append(recheck);
+        if(!noChange&&!hint&&!steps.length)panel.append(problem('计划未获准执行，请核对目标和权限。'));
+      }
       panel.append(footer);
     }catch(e){
       if(e!==stale&&active(panel))panel.replaceChildren(problem(explain(e.message)),back);
