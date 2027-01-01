@@ -94,11 +94,11 @@ class Recovery(unittest.TestCase):
         for changes in (
             dict(deployment=dict(release_id="rel-new")),
             dict(deployment=dict(state="stopped")),
-            dict(pending={"op-2": dict(status="running")}),
+            dict(pending={"op-2": dict(status="running", environment="team")}),
         ):
             with self.subTest(changes=changes):
                 db = self.database(
-                    operation=dict(touched=["app"]),
+                    operation=dict(touched=["app"], environment="team"),
                     **changes,
                 )
                 with patch.object(devops, "recover") as recover, self.assertRaises(Refusal):

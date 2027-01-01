@@ -74,7 +74,13 @@ def recover_operation(db, operation_id):
     old = db.get("deployment", job["deployment"], False)
     if old and old["state"] == "removed":
         old = None
-    require(not [key for key in db.pending() if key != operation_id], "busy")
+    for key, prior in db.pending().items():
+        if key != operation_id and (
+            prior.get("network_change")
+            or prior.get("project") == job.get("project")
+            or prior.get("environment") == job.get("environment")
+        ):
+            require(False, "busy")
     bound = plan["bound"]["deployed"]
     require(
         old
