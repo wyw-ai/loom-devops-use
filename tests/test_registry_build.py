@@ -7,11 +7,13 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import yaml
 
 from catalog import build
+from manager import registry_recipes
 
 
 class RegistryBuild(unittest.TestCase):
@@ -53,6 +55,27 @@ class RegistryBuild(unittest.TestCase):
         for release in releases:
             with zipfile.ZipFile(self.out / release["path"]) as z:
                 self.assertEqual(set(z.namelist()), {"app.yaml", "worker.py", "builds.py"})
+
+    def test_browser_plus_is_an_explicit_native_recipe(self):
+        recipe = build.APPS["browser-plus"]
+        self.assertEqual(
+            (recipe.repo, recipe.folder, recipe.worker, recipe.platforms),
+            ("loom-browser-plus", ".", "browser", ("linux",)),
+        )
+        args = SimpleNamespace(only="browser-plus", browser=False, repo=["loom-browser-plus"])
+        recipes = build.select_recipes(args, ["linux"], "linux", {})
+        self.assertEqual(set(recipes), {"browser-plus"})
+        self.assertEqual(
+            build.browser_archive_name("browser-plus", "linux"),
+            "browser-plus-linux-x64",
+        )
+
+    def test_bundled_registry_includes_browser_plus(self):
+        rows = registry_recipes.read(registry_recipes.BUNDLED)
+        self.assertIn(
+            "app/browser-plus",
+            rows["https://github.com/wyw-ai/loom-browser-plus"],
+        )
 
     def test_documentation_is_explicit_and_read_from_the_pinned_tree(self):
         self.source("loom-oi-apps", {
