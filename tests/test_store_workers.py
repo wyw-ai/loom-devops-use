@@ -75,6 +75,52 @@ class MixedStore(unittest.TestCase):
         self.assertEqual(self.workers["alert"]["recipient"], "test")
         self.assertEqual(self.preview()["state"], "no_change")
 
+    def test_isolated_package_source(self):
+        from pathlib import Path
+        import hashlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            source, cache = (Path(tmp).resolve() / part for part in ("registry", "private"))
+            source.mkdir()
+            cache.mkdir()
+            (source / "access.json").write_text("unrelated")
+            target = dict(local={}, directory=str(source), cache_dir=str(cache))
+            sha = hashlib.sha256(b"verified").hexdigest()
+            artifact = source / (sha + ".zip")
+            artifact.write_bytes(b"verified")
+            path = store_workers._local_archive(target, sha)
+            self.assertEqual(path, cache / artifact.name)
+            self.assertEqual(path.read_bytes(), b"verified")
+            artifact.write_bytes(b"corrupt")
+            with self.assertRaises(Refusal):
+                store_workers._local_archive(target, sha)
+            with self.assertRaises(Refusal):
+                store_workers._cache(dict(target, cache_dir=str(source)))
+            self.assertEqual(list(cache.iterdir()), [path])
+            self.assertEqual(path.read_bytes(), b"verified")
+
+    def test_build_missing_packages_before_install(self):
+        steps = self.preview()["steps"]
+        for step in steps:
+            if step["kind"] == "registry":
+                step.update(state="install", delivery_action="build")
+        built = []
+
+        def build(db, actor, step, key):
+            self.assertNotIn(step["application"], self.workers)
+            built.append(step["application"])
+            step.update(state="succeeded")
+
+        with patch.object(store_workers.store_delivery, "advance", build):
+            for _ in range(12):
+                result = self.t.advance(steps)
+                if result["status"] != "running":
+                    break
+                drain(self.t.db)
+        self.assertEqual(result["status"], "succeeded", result)
+        self.assertEqual(built, ["listener", "alert"])
+        self.assertEqual(list(self.workers), built)
+
     def test_no_click_does_not_apply_and_inputs_are_scoped(self):
         p = self.t.preview("alert")
         self.assertEqual(p["state"], "blocked")

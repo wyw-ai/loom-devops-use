@@ -3,7 +3,10 @@
 A catalog describes relationships. Local configuration and executable paths
 always come from the environment. Neither crosses the public receipt boundary.
 """
+import hashlib
+import os
 import re
+import tempfile
 from pathlib import Path
 import platform
 import subprocess
@@ -15,6 +18,7 @@ from sdk.contract import Refusal, digest, label, require
 
 HINTS = {
     **store_delivery.HINTS,
+    "store_cache_required": "请检查该 OIC 的独立制品目录，确保管理器可写、OIC 可读取制品。",
     "store_oic_required": "此环境尚无可安装该包的 OIC，请检查运行主机、软件源和包绑定。",
     "store_oic_select": "有多个可用 OIC，请在 changes.selections 中选择目标。",
     "store_input_required": "请按 inputs 填写所需标识后重新预览，无需提供密钥。",
@@ -161,6 +165,59 @@ def _artifact(target, delivery):
     return choices[0]["sha256"]
 
 
+def _cache(target):
+    # An isolated OIC user must not need access to Registry credentials.
+    root = Path(target["cache_dir"])
+    require(root.is_absolute() and root.resolve() == root and root.is_dir()
+            and root != Path(target["directory"]).resolve()
+            and os.access(root, os.W_OK | os.X_OK), "store_cache_required")
+    if target["local"].get("user"):
+        account = local_oic._execution(target["local"])
+        mode = root.stat()
+        if "user" in account:
+            require(mode.st_uid == os.geteuid() and mode.st_gid == account["group"]
+                    and (mode.st_mode & 0o777) in (0o710, 0o750), "store_cache_required")
+        require(subprocess.run(["/usr/bin/test", "-x", str(root)], timeout=3,
+                               stdin=subprocess.DEVNULL, **account).returncode == 0, "store_cache_required")
+    return root
+
+
+def _local_archive(target, sha):
+    require(local_oic._hex(sha), "store_package_mismatch")
+    source = Path(target["directory"]) / (sha + ".zip")
+    require(source.is_absolute() and source.resolve() == source and source.is_file(), "store_package_mismatch")
+    root = _cache(target) if "cache_dir" in target else None
+    hashed = hashlib.sha256()
+    # Keep the source stable across dry-run, apply and future revalidation.
+    pending = None
+    try:
+        if root:
+            pending = tempfile.NamedTemporaryFile(dir=root, delete=False)
+        with source.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                hashed.update(chunk)
+                if pending:
+                    pending.write(chunk)
+        require(hashed.hexdigest() == sha, "store_package_mismatch")
+        if not pending:
+            return source
+        pending.close()
+        path = Path(pending.name)
+        if target["local"].get("user"):
+            os.chown(path, -1, root.stat().st_gid)
+        path.chmod(0o440 if target["local"].get("user") else 0o400)
+        final = root / source.name
+        os.replace(path, final)
+        pending = None
+        return final
+    except OSError:
+        raise Refusal("store_cache_required") from None
+    finally:
+        if pending:
+            pending.close()
+            Path(pending.name).unlink(missing_ok=True)
+
+
 def _inventory(target, step, settings, delivery):
     local, package = target["local"], step["application"]
     status = local_oic._cli(local, "status")
@@ -169,6 +226,8 @@ def _inventory(target, step, settings, delivery):
     item = local_oic._cli(local, "inspect", package)
     row = local_oic._cli(local, "app", "inspect", step["_instance"])
     if item is None and row is None:
+        if "directory" in target and "cache_dir" in target:
+            _cache(target)
         return False
     require(item and row and delivery.get("artifacts")
             and item["sha256"] == _artifact(target, delivery)
@@ -259,16 +318,7 @@ def _prepare(target, step, delivery, settings):
     package, instance = step["application"], step["_instance"]
     sha, version = _artifact(target, delivery), delivery["distribution_version"]
     if "directory" in target:
-        root = Path(target["directory"])
-        path = root / (sha + ".zip")
-        require(root.is_absolute() and path.resolve() == path and path.is_file(), "store_package_mismatch")
-        import hashlib
-        hashed = hashlib.sha256()
-        with path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                hashed.update(chunk)
-        require(hashed.hexdigest() == sha, "store_package_mismatch")
-        source = str(path)
+        source = str(_local_archive(target, sha))
     else:
         source = "/".join([label(target["reader"]), "app", label(delivery["publisher"]), package])
     args = ["install", source, "--run", "--name", instance, "--version", version, "--sha256", sha]
@@ -316,13 +366,13 @@ def verify(db, grant, environment, step, steps):
 
 
 def advance(db, grant, environment, step, steps, key):
+    site = db.site()
     if step["kind"] == "registry":
         worker = next(s for s in steps if s["kind"] == "oiapp" and "registry/" + s["id"] == step["id"])
         target, rule = _target(db, site, grant, environment, worker, worker["selected"])
         _settings(target, rule, worker, steps)
         store_delivery.advance(db, grant.actor, step, key)
         return
-    site = db.site()
     deps = _dependencies(steps)
     for name in step["requires"]:
         dep = deps[name]

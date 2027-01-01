@@ -84,6 +84,8 @@ Agent 使用正常的 options、preview 和 apply。首次预览会下载并校�
 
 标准 OI 启动后将已核验的本机 OIC 与本机 Registry 交给安装器，无额外配置的独立包可直接使用。带依赖的成员由受托环境声明运行条件。已有环境可在 `environments.<环境>.store_oic.<主机>` 登记已配对的本机 OIC，沿用 `store_nodes` 和部署权限。候选须同时匹配平台、仓库、包、依赖和允许填写的键。切换目标、授权或来源后需重新预览。多个候选按引用选择，不凭显示名决定。
 
+若本机 Registry 的 `directory` 仅管理器可访问，主机可另设固定 `cache_dir`。按 OIC 运行账号分配独立目录，由管理器持有，专用组仅允许进入。安装时核验 SHA-256 后原子写入同名只读 ZIP，预览和安装共用该路径。OIC 无需读取 Registry 的授权文件。源目录和缓存目录必须分开。
+
 下例中 `demo/reporter` 是目录完整键，`collector` 是本源另一 OIApp。运行时 `peer` 由其经核验的实例引用填入。主机的 `resources` 提供本机配置，目录不能指定路径或可执行命令。
 
 ```json
