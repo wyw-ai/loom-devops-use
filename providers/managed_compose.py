@@ -105,11 +105,15 @@ def _recipe(conf):
     name = conf["service"]
     require(_hash(args, name) == conf["baseline"]["hash"], "configuration_changed")
     # Compose excludes replicas and dependencies from its service hash. Do
-    # not recreate a namespace owner or let 'up' create extra instances.
+    # not recreate a namespace owner or let 'up' create extra instances. A
+    # companion joined with "service:<name>" keeps its binding to the replaced
+    # instance after 'up --no-deps', for every shared namespace, not only the
+    # network one.
     services = loads(rt.command([*args, "config", "--format", "json"], timeout=15))["services"]
     spec = services[name]
     require(spec.get("scale", 1) == 1 and spec.get("deploy", {}).get("replicas", 1) == 1
-            and all(s.get("network_mode") != "service:" + name for s in services.values()),
+            and not any(s.get(field) == "service:" + name for s in services.values()
+                        for field in ("network_mode", "pid", "ipc", "uts")),
             "topology_changed")
 
 

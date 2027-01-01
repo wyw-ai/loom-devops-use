@@ -235,6 +235,18 @@ class ManagedCompose(TestCase):
                 self.action(self.candidate)
         self.assertFalse(self.changes)
 
+    def test_namespace_companions_keep_their_owner_under_compose(self):
+        for field in ("network_mode", "pid", "ipc", "uts"):
+            with self.subTest(field=field), patch.dict(self.services["unrelated"], **{field: "service:app"}):
+                with self.assertRaisesRegex(Refusal, "topology_changed"):
+                    self.capture()
+                with self.assertRaisesRegex(Refusal, "topology_changed"):
+                    self.action(self.candidate)
+        self.assertFalse(self.changes)
+        with patch.dict(self.services["unrelated"], pid="service:someone-else", ipc="service:someone-else"):
+            self.action(self.candidate)
+        self.assertEqual(self.changes, [self.candidate])
+
     def test_incompatible_slot_and_missing_images_refused(self):
         with patch.dict(self.slot["units"]["app"], observation=self.observation):
             with self.assertRaisesRegex(Refusal, "topology_changed"):
