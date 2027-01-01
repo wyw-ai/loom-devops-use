@@ -289,6 +289,19 @@ class Intake(unittest.TestCase):
                 self.assertEqual(self.fetch.call_count, 3)
         self.assertEqual(self.db.all("github_preview"), before)
 
+    def test_console_and_agent_return_identical_blocked_dependency_choices(self):
+        ask = self.fixture.ask
+        choice, = ask("options", dict(intent="connect", environment="team"))["items"]
+        args = dict(repository=self.item["repository"], bindings={"db": {"strategy": "reuse"}})
+        error = Refusal("reuse_unavailable", dependency="db",
+                        dependency_choices=[dict(dependency="db", candidates=[], options=["auto", "new"])])
+        with patch.object(intake, "preview", side_effect=error):
+            direct = intake.call(self.db, "operator", "preview_github", dict(args, environment="team"))
+            agent = ask("preview", dict(args, ref=choice["ref"]))
+        self.assertEqual(direct["state"], "blocked")
+        self.assertEqual(direct["dependency_choices"], error.details["dependency_choices"])
+        self.assertEqual(direct, agent)
+
     def test_public_onboarding_uses_common_preview_and_apply(self):
         ask = self.fixture.ask
         options = ask("options", dict(intent="connect", environment="team"))

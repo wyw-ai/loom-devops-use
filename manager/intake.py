@@ -16,7 +16,7 @@ from pathlib import Path
 from manager.ingress import domain, matches
 from manager.plan import deployment_ref, proposal
 from manager.state import Grant, now
-from sdk.contract import check, digest, fields, label, new, require
+from sdk.contract import Refusal, check, digest, fields, label, new, require
 
 ACTIONS = ("preview_github", "publish_github", "configure_environment")
 BUILD_FIELDS = ("build_provider", "branch", "workflow", "artifact")
@@ -437,6 +437,8 @@ def _allocate(db, site, data, actor, key, version, *, slot_index=None):
     reuse = key.get("release_id")
     action = "deploy" if reuse else "publish"
     args = dict(release_id=reuse) if reuse else dict(revision=version["revision"])
+    if "bindings" in key:
+        args["bindings"] = key["bindings"]
     if updating:
         args["deployment"] = ref
     else:
@@ -626,6 +628,7 @@ def _preview(db, site, data, actor, target, version, policy_hash):
                 kind=version["kind"], port=version["port"],
                 updating=updating, entry_routes=plan["effect"].get("entry_routes", []),
                 assembly=plan["effect"].get("assembly", []), discovery=version.get("discovery"),
+                dependency_choices=plan["effect"].get("dependency_choices", []),
                 added_lines=plan["effect"].get("added_lines", []))
 
 
@@ -633,8 +636,11 @@ def preview(db, actor, args, *, expected_revision=None):
     """Connect a remote source, launch a pinned snapshot, or promote an existing Release."""
     from providers import github
 
-    fields(args, "environment", "repository project port domain release_id " + " ".join(BUILD_FIELDS))
+    fields(args, "environment", "repository project port domain release_id bindings " + " ".join(BUILD_FIELDS))
     target = dict(environment=label(args["environment"]))
+    if "bindings" in args:
+        require(type(args["bindings"]) is dict)
+        target["bindings"] = args["bindings"]
     if "domain" in args:
         target["domain"] = domain(args["domain"])
     if "project" in args:
@@ -738,5 +744,11 @@ def release_unused(db, ref):
 
 
 def call(db, actor, action, args):
-    return {"preview_github": preview, "publish_github": publish,
+    if action == "preview_github":
+        from manager.interaction import github_placement_error
+        try:
+            return preview(db, actor, args)
+        except Refusal as error:
+            return github_placement_error(db, actor, args, error)
+    return {"publish_github": publish,
             "configure_environment": configure}[action](db, actor, args)

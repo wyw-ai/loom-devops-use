@@ -417,6 +417,24 @@ def _replicas(site, dep, doc, name, conf, expected):
     )
 
 
+def _private_docker(dep, name, conf, expected):
+    from providers import state_mounts
+    cname = runtime.docker_name(dep["deployment"], name)
+    row = runtime.current(cname)
+    if not row:
+        return _result("absent", "not_installed")
+    if row["Image"] != expected:
+        return _result("drift", "image_changed", digest=row["Image"])
+    runtime.private_ready(conf, cname, row, 0)
+    entries = state_mounts.layout(dep, name, conf, {})
+    if entries:
+        state_mounts.verify(entries, row, {})
+    available = _available(expected)
+    return _result("match", "verified" if available else "rollback_unverified",
+                   digest=expected, ready=True, identity=digest([row["Id"]]),
+                   rollback_verified=available)
+
+
 def observe(site, deployment, release):
     """Take one observation; errors never carry host messages into public results."""
     spec = release.get("spec") or {}
@@ -486,6 +504,8 @@ def observe(site, deployment, release):
                 result[name] = _observed_container(name, conf["observation"], pins[name])
             elif unit["provider"] == "docker" and "members" in conf:
                 result[name] = _replicas(site, deployment, doc, name, conf, pins[name])
+            elif unit["provider"] == "docker" and conf.get("healthcheck") == "docker":
+                result[name] = _private_docker(deployment, name, conf, pins[name])
             else:
                 result[name] = _result("unknown", "unsupported_provider")
         except _ERRORS as exc:
@@ -495,6 +515,7 @@ def observe(site, deployment, release):
                 continue
             reason = {
                 "replica_mount_changed": "mounts_changed",
+                "state_mount_changed": "mounts_changed",
                 "replica_slot_changed": "network_changed",
                 "unexpected_instance": "identity_changed",
                 "unexpected_package": "package_changed",

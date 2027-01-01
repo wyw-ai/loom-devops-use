@@ -97,6 +97,46 @@ provision:
 
 版本、检查名称、能力名和逻辑数据名都按声明精确匹配。`game_ready` 等特有能力由应用提供，管理器仅校验接口和报告结果。主动健康检查只运行无业务写入的探针，`load_test_copy` 之类有写入的验收只可运行在隔离副本中。
 
+<a id="placement"></a>
+## 逐项选择依赖和运行状态
+
+应用预览的 `bindings` 按清单依赖名组织。每项可给 `strategy`。它表达操作意图，下文的 `mode` 描述实际绑定方式。预览返回 `dependency_choices`、可选引用与实际装配结果。管理台和 Agent 用相同候选重新预览。候选必须仍在本环境的可见范围内且能力、版本、健康、容量与共享约定均满足。
+
+| 选择 | 结果 |
+|---|---|
+| 自动 `auto`（省略） | 保留已确认的绑定，有唯一合格结果时复用，多解时让操作者选。供应不足时，商店可把获准提供方列入同一计划，单应用发布可先确认提供方的单独部署。 |
+| 复用已有 `reuse` | 可以指定候选的 `ref` 和 `mode`。没有合格实例时停止。申请既有服务下的独立配额仍遵守清单的 `allocate`。 |
+| 独立新建 `new` | 不接受旧引用。可创建的专属沙盒按模板准备。服务需要独立空位和获准来源，先预览并确认额外部署，待健康后按目标引用绑定。无条件时阻断。 |
+
+已固定的共享角色、保留的分配或在用的部署需要先完成交接，不能用新建绕开。计划和确认按同一来源、版本和目标复核。新建一份数据库服务与在已有服务上分配一个库是两件事。
+
+站点在 Docker 单元的 `state_mounts` 下按逻辑名称登记已核准的持久数据和设备身份。预览使用 `state_mounts[单元名][逻辑名称]` 分别传 `strategy` 与可选 `ref`。只接受站点候选，不接收宿主路径、机器标识或凭据。预览的 `state_choices` 列出适用项。自动选择优先保留当前绑定，无历史且存在可复用状态时要明确确认。选择新建生成独立状态，不能覆盖旧数据。身份包括可验证的主机名、网卡地址和只读标识文件。切换前核对来源和独占使用，镜像回退不回写业务数据。
+
+运行位置的 Docker 单元配置示例如下。候选键供调用者引用，宿主路径和设备标识只在站点维护。两项候选互相独立。身份文件中的机器标识必须为 32 位十六进制。临时目录的大小按 MiB 指定，随进程容器重启清空，不能覆盖持久挂载。
+
+```yaml
+provider: docker
+healthcheck: docker
+network: isolated-bridge
+health_argv: ["/app/check"]
+tmpfs_mib: {"/tmp": 256}
+state_mounts:
+  files:
+    kind: data
+    target: /app/data
+    new: {type: volume}
+    candidates:
+      archive: {name: 已有业务数据, type: volume, source: approved-volume}
+  device:
+    kind: identity
+    targets: [/etc/machine-id, /var/lib/dbus/machine-id]
+    new: {root: /srv/devices}
+    candidates:
+      prior: {name: 已有设备, source: /srv/devices/old-id, hostname: worker-1, mac: "02:11:22:33:44:55"}
+```
+
+有状态单元限定单实例。站点可用已批准的目录作为数据来源，既有目录用 `type: bind` 和 `source`，新目录用 `type: bind` 和 `root`。复用前核对旧容器、挂载、设备及占用情况。当前支持受管 Docker 单元。普通 Compose 的外部卷、未知机器标识不可隐式导入。单实例无端口服务使用 Docker 健康检查及镜像探针或站点指定的 `health_argv`，显式网络限内部 bridge 或 `none`。使用 MAC 身份时需有效网卡。
+
 <a id="bindings"></a>
 
 ## 谁提供环境，谁能改变它

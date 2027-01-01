@@ -444,7 +444,9 @@ class SourceBuild:
             try:
                 check(digest(spec) == job["key"] and spec["policy"] == digest(self.policy), "stale_option")
                 job["status"] = "running"
-                save(path, job)
+                # Serialize only the replacement with build_status, never compilation.
+                with self.publisher.mutex:
+                    save(path, job)
                 with tempfile.TemporaryDirectory(dir=self.work) as tmp:
                     scratch = Path(tmp)
                     rows = _outputs(self.policy, spec, scratch, archive, job.get("archive"))
@@ -461,7 +463,8 @@ class SourceBuild:
                                                 "source_unavailable") else "build_failed"
                 job.update(status="failed", code=code)
                 print(path.stem, type(exc).__name__, code, file=sys.stderr, flush=True)
-            save(path, job)
+            with self.publisher.mutex:
+                save(path, job)
 
     def recover(self):
         for path in self.work.glob("reg-build-op-*.json"):

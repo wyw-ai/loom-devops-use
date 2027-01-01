@@ -377,7 +377,10 @@ class Publisher:
                 i["status"]="succeeded"
 
     def checkpoint(self,job):
-        save(self.work/(job["operation_id"]+".json"),job)
+        # Status polling holds the same lock. On Windows an open reader can
+        # prevent atomic replacement of the job file, even for a short read.
+        with self.mutex:
+            save(self.work/(job["operation_id"]+".json"),job)
 
     def execute(self,job):
         with self.serial:
@@ -455,7 +458,7 @@ class Publisher:
                 check(data["summary"]["key"]==key and data["summary"]["fingerprint"]==fp)
                 job=dict(operation_id=oid,key=key,fingerprint=fp,plan=data,
                          status="queued",items=data["summary"]["items"])
-                self.checkpoint(job)
+                save(path, job)  # Submission already owns the status lock.
                 threading.Thread(target=self.execute,args=(job,)).start()
                 return dict(status="queued",items=data["summary"]["items"])
             return {k:job[k] for k in ("status","items","code") if k in job}

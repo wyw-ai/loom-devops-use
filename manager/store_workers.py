@@ -23,6 +23,7 @@ HINTS = {
     "store_oic_select": "有多个可用 OIC，请在 changes.selections 中选择目标。",
     "store_input_required": "请按 inputs 填写所需标识后重新预览，无需提供密钥。",
     "store_binding_required": "请在运行主机补齐列出的依赖绑定，再重新预览。",
+    "store_binding_unconfirmed": "此设备的安装配置未绑定所选服务实例。请核对依赖绑定，或改选与设备匹配的实例。",
     "store_dependency_failed": "请先核对上游组件的状态和缺项。",
     "store_oic_conflict": "设备已存在不同版本、配置或未就绪实例。请先在设备详情核对，不会覆盖。",
     "store_oic_offline": "目标 OIC 未连接，或无法确认主机和通道。",
@@ -124,6 +125,12 @@ def _settings(target, rule, step, steps):
         require(upstream.get("_expected"), "store_dependency_failed")
         config[field] = upstream["_expected"]
     missing = []
+    for name in step["requires"]:
+        parent = deps[name]
+        if (parent.get("placement", {}).get("strategy") in ("reuse", "new")
+                or parent.get("selected", "").startswith("reuse-")):
+            require(parent.get("deployment") and rule.get("services", {}).get(name, {}).get("deployment")
+                    == parent["deployment"], "store_binding_unconfirmed")
     for name, binding in rule.get("services", {}).items():
         require(name in step["requires"], "store_binding_required")
         parent = deps[name]

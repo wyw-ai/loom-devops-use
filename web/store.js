@@ -412,7 +412,52 @@ const appCenter=(()=>{
         s.missing?.length?node('small','','待补充 '+s.missing.join('、')):null);
       const row=node('li','',info,badge([...new Set([text,state].filter(Boolean))].join(' · ')||'待确认',
         warn?'warn':status==='succeeded'||action==='reuse'?'ok':''));
-      if(edit&&s.candidates?.length){
+      const placement=s.placement;
+      if(edit&&placement){
+        const strategies=[['auto','自动装配']];
+        if(placement.options.includes('reuse')){
+          for(const c of placement.candidates)strategies.push(['reuse:'+c.ref,'复用已有 · '+c.name]);
+        }
+        if(placement.options.includes('new'))strategies.push(['new','独立新建 · 保留已有服务']);
+        const current=placement.strategy==='reuse'&&placement.ref?'reuse:'+placement.ref:placement.strategy;
+        const pick=select(name+' 的装配方式',strategies,current,'store-strategy');
+        pick.onchange=()=>{
+          const [strategy,ref]=pick.value.split(':');
+          if(strategy==='auto')edit.placement.delete(s.id);
+          else edit.placement.set(s.id,{strategy,...(ref?{ref}:{})});
+          edit.changed.add(s.id);
+          edit.change(s.id,'');
+          row.querySelector('.state-choices')?.remove();
+          for(const other of row.querySelectorAll('select:not(.store-strategy)'))other.remove();
+        };
+        row.append(pick);
+        if(placement.state_choices?.length){
+          const group=node('div','state-choices');
+          for(const c of placement.state_choices){
+            const title=(c.kind==='identity'?'设备身份':'数据卷')+' · '+c.unit+' / '+c.key;
+            const prior=edit.placement.get(s.id)?.state_mounts?.[c.unit]?.[c.key];
+            const opts=[['',c.retained?'沿用当前状态':c.candidates.length?'请选择来源':'自动 · 独立新建']];
+            if(c.options.includes('new'))opts.push(['new','独立新建']);
+            if(c.options.includes('reuse'))for(const alt of c.candidates)opts.push(['reuse:'+alt.ref,'复用已有 · '+alt.name]);
+            const value=prior?.ref?'reuse:'+prior.ref:prior?.strategy||'';
+            const sel=select(name+' 的'+title,opts,value);
+            sel.disabled=!!c.retained;
+            sel.onchange=()=>{
+              const item=edit.placement.get(s.id)||{strategy:placement.strategy};
+              const mounts=(item.state_mounts??=Object.create(null));
+              const keys=(mounts[c.unit]??=Object.create(null));
+              const [strategy,ref]=sel.value.split(':');
+              if(strategy)keys[c.key]={strategy,...(ref?{ref}:{})};
+              else delete keys[c.key];
+              edit.placement.set(s.id,item);
+              edit.change();
+            };
+            group.append(node('label','',title,sel));
+          }
+          row.append(group);
+        }
+      }
+      if(edit&&s.candidates?.length&&!(placement&&s.candidates.every(c=>placement.candidates.some(t=>c.ref===t.ref)))){
         const choices=s.candidates.map(c=>[c.ref,c.name]);
         const empty=action==='reuse'&&!s.deployment&&s.kind!=='oiapp'?'核对全部关联服务':'请选择';
         const pick=select('选择 '+name+' 的目标',[['',empty],...choices],s.selected);
@@ -437,7 +482,7 @@ const appCenter=(()=>{
   }
   // The plan and operation are server-owned. Never turn a failed response
   // into a second apply, even if the first request timed out.
-  async function preview(ctx,partial=false,selections={},inputs={}){
+  async function preview(ctx,partial=false,selections={},inputs={},placement={}){
     const panel=modal('预览'+ctx.label+' · '+ctx.title,ctx.scope);
     panel.append(node('p','hint','正在核对来源、权限和影响范围…'));
     const back=button('返回修改',ctx.back,'normal');
@@ -450,6 +495,7 @@ const appCenter=(()=>{
       if(Object.entries(ctx.args).some(([key,value])=>choice[key]!==value)||
         (ctx.version&&choice.version!==ctx.version))throw Error('stale_option');
       const changes={...ctx.changes,...(partial?{allow_partial:true}:{}),
+        ...(Object.keys(placement).length?{placement}:{}),
         ...(Object.keys(selections).length?{selections}:{}),...(Object.keys(inputs).length?{inputs}:{})};
       const p=await request('preview',{ref:choice.ref,...(Object.keys(changes).length?{changes}:{})});
       if(!active(panel))return;
@@ -462,8 +508,9 @@ const appCenter=(()=>{
       const noChange=p.state==='no_change';
       const blocked=steps.filter(s=>stepAction(s)==='blocked');
       const shared=blocked.length>1&&blocked.every(s=>stepHint(s)===stepHint(blocked[0]))?stepHint(blocked[0]):null;
-      const list=stepList(steps,{fields,change:changeTarget},shared);
-      const needsTarget=()=>steps.some(s=>needsChoice(s)&&!picked.has(s.id));
+      const policies=new Map(Object.entries(placement)),changed=new Set();
+      const list=stepList(steps,{fields,change:changeTarget,placement:policies,changed},shared);
+      const needsTarget=()=>steps.some(s=>needsChoice(s)&&!picked.has(s.id)&&!changed.has(s.id));
       const needsInput=()=>fields.some(f=>!f.input.validity.valid);
       const ready=!blocked.length&&!needsInput()&&p.state==='ready'&&p.approval==='approved'&&p.plan_ref;
       const skipped=steps.some(s=>stepAction(s)==='skipped');
@@ -483,7 +530,7 @@ const appCenter=(()=>{
         for(const {id,key,input} of fields){
           if(input.value)(values[id]??=Object.create(null))[key]=input.value;
         }
-        return preview(ctx,allowPartial,Object.fromEntries(picked),values);
+        return preview(ctx,allowPartial,Object.fromEntries(picked),values,Object.fromEntries(policies));
       }
       const recheck=button('重新预览',()=>retry(partial),'primary','refresh');
       recheck.disabled=needsTarget()||needsInput();

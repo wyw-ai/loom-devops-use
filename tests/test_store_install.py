@@ -284,6 +284,126 @@ class TestInstall(unittest.TestCase):
         self.assertEqual([s["id"] for s in preview["steps"]], ["reader"])
         self.assertEqual(preview["state"], "ready", preview)
 
+    def finish_placement(self, plan, request_id):
+        self.assertEqual(plan["state"], "ready", plan)
+        for _ in range(10):
+            receipt = self.advance(plan["steps"], request_id)
+            if receipt["status"] != "running":
+                break
+            drain(self.db)
+        self.assertEqual(receipt["status"], "succeeded", receipt)
+
+    def test_explicit_placement_pins_provider_and_new_consumer(self):
+        self.pipeline()
+        self.finish_placement(self.preview("indexer"), "old")
+        original = self.db.all("deployment")
+        self.items["stack"] = suite("editor", "indexer", "sample")
+        self.env["slots"]["green"] = dict(self.env["slots"]["indexer"])
+        self.t.write()
+        result = self.preview("stack", placement=dict(indexer=dict(strategy="new"),
+                                                     sample=dict(strategy="reuse")))
+        self.assertEqual([(s["id"], s["state"]) for s in result["steps"]],
+                         [("sample", "reuse"), ("indexer", "install"), ("editor", "waiting")], result)
+        self.finish_placement(result, "new")
+        for ref, prior in original.items():
+            self.assertEqual(self.db.get("deployment", ref), prior)
+        editor = self.db.get("deployment", deployment_ref("team", "editor"))
+        self.assertEqual(editor["bindings"]["api"]["ref"], deployment_ref("team", "green"))
+        ambiguous = self.preview("stack", placement=dict(indexer=dict(strategy="reuse")))
+        self.assertEqual(ambiguous["code"], "select_existing_service")
+        row = next(s for s in ambiguous["steps"] if s["id"] == "indexer")
+        refs = {c["name"]: c["ref"] for c in row["placement"]["candidates"]}
+        choose = dict(indexer=dict(strategy="reuse", ref=refs["indexer / green"]))
+        self.assertEqual(self.preview("stack", placement=choose)["state"], "no_change")
+        choose["indexer"]["ref"] = refs["indexer / indexer"]
+        self.assertEqual(self.preview("stack", placement=choose)["code"], "store_rebind_required")
+
+    def test_new_allocating_provider_does_not_use_existing_provider_or_data(self):
+        self.pipeline()
+        self.finish_placement(self.preview(), "old")
+        self.items["stack"] = suite("indexer", "sample")
+        self.env["slots"]["second"] = copy.deepcopy(self.t.slot)
+        self.t.write()
+        choice = dict(sample=dict(strategy="new"))
+        self.assertEqual(self.preview("stack", placement=choice)["code"], "store_new_slot_required")
+        self.env["slots"]["second"]["data"] = {}
+        offers = self.env["slots"]["second"].pop("provides")
+        self.t.write()
+        self.assertEqual(self.preview("stack", placement=choice)["code"], "store_binding_unconfirmed")
+        self.env["slots"]["second"]["provides"] = offers
+        self.t.write()
+        self.finish_placement(self.preview("stack", placement=choice), "fresh")
+        indexer = self.db.get("deployment", deployment_ref("team", "indexer"))
+        self.assertEqual(indexer["bindings"]["storage"]["provider"], deployment_ref("team", "second"))
+        self.assertEqual((self.t.data/"file").read_text(), "kept")
+
+    def test_second_instance_updates_only_selected_deployment(self):
+        self.finish_placement(self.preview(), "first")
+        original = self.db.get("deployment", deployment_ref("team", "primary"))
+        self.env["slots"]["second"] = dict(self.t.slot, data={})
+        self.t.write()
+        second = self.preview(placement=dict(sample=dict(strategy="new")))
+        stale = copy.deepcopy(second["steps"])
+        self.finish_placement(second, "second")
+        self.assertEqual(self.advance(stale, "late")["code"], "store_new_slot_required")
+        self.t.site["sources"]["source"]["current"] = "three"
+        self.t.write()
+        options = self.preview(mode="update")
+        self.assertEqual(options["code"], "select_source_or_slot")
+        pick = next(c for c in options["steps"][0]["candidates"] if c["name"] == "second")
+        update = self.preview(mode="update", selections=dict(sample=pick["ref"]))
+        self.finish_placement(update, "update")
+        self.assertEqual(self.db.get("deployment", original["deployment"]), original)
+        latest = self.db.get("deployment", deployment_ref("team", "second"))
+        self.assertEqual(self.db.get("release", latest["release_id"])["revision"], "three")
+
+    def test_service_placement_does_not_choose_data_or_identity(self):
+        from manager import store
+        t = self.t
+        t.doc["artifacts"]["app"] = dict(kind="image", source="offline", image="example/notes", version="1")
+        t.doc["units"]["server"]["provider"] = "docker"
+        root = t.root / "two"
+        (root / "app.json").write_text(compact(t.doc))
+        t.site["sources"]["source"]["revisions"]["two"]["digest"] = snapshot(root)
+        t.site["pins"] = {"example/notes:1": "sha256:" + "b"*64}
+        files = dict(kind="data", target="/data", new=dict(type="volume"),
+                     candidates=dict(history=dict(name="Archive", source="private-volume", type="volume")))
+        identity = dict(kind="identity", targets=["/etc/machine-id"], new=dict(root=str(t.root)),
+                        candidates=dict(old=dict(source=str(t.root/"identity"), hostname="private-host",
+                                                 mac="02:12:22:33:44:55")))
+        t.slot["units"]["server"] = dict(provider="docker", port=8123, container_port=8123,
+                                         url="http://127.0.0.1:8123/", state_mounts=dict(files=files, machine=identity))
+        t.write()
+        for strategy in ("auto", "new"):
+            plan = self.preview(placement=dict(sample=dict(strategy=strategy)))
+            self.assertEqual(plan["code"], "state_selection_required", plan)
+            public, = store._steps(plan["steps"])
+            self.assertEqual({s["kind"] for s in public["placement"]["state_choices"]}, {"data", "identity"})
+            for private in (str(t.root), "private-volume", "private-host", "02:12:22:33:44:55"):
+                self.assertNotIn(private, compact(public))
+        mounts = dict(server=dict(files=dict(strategy="reuse", ref="history"), machine=dict(strategy="new")))
+        ready = self.preview(placement=dict(sample=dict(strategy="new", state_mounts=mounts)))
+        self.assertEqual(ready["state"], "ready", ready)
+        public, = store._steps(ready["steps"])
+        choices = {s["key"]: s["strategy"] for s in public["placement"]["state_choices"]}
+        self.assertEqual(choices, dict(files="reuse", machine="new"))
+        receipt = self.advance(ready["steps"])
+        self.assertEqual(receipt["status"], "running", receipt)
+        op = self.db.get("operation", receipt["steps"][0]["operation_id"])
+        self.assertEqual(self.db.get("plan", op["plan_ref"])["args"]["state_mounts"], mounts)
+
+    def test_select_transitive_dependency_and_reject_injection(self):
+        self.pipeline()
+        for choice in (dict(unrelated=dict(strategy="new")), dict(sample=dict(strategy="other")),
+                       dict(sample=dict(strategy="new", ref="reuse-stale"))):
+            with self.assertRaises(Refusal):
+                self.preview("editor", placement=choice)
+        blocked = self.preview("editor", placement=dict(sample=dict(strategy="reuse")))
+        self.assertEqual(blocked["state"], "blocked", blocked)
+        self.assertFalse(self.db.all("deployment"))
+        self.finish_placement(self.preview("editor", placement=dict(sample=dict(strategy="new"))), "transitive")
+        self.assertEqual(len(self.db.all("deployment")), 3)
+
     def test_ambiguous_missing_and_invisible_providers_block_before_apply(self):
         self.pipeline()
         self.package("another")

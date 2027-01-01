@@ -146,6 +146,42 @@ class StoreImages(unittest.TestCase):
         self.assertEqual(len(self.rows), 1)
         self.assertEqual(len(self.networks), 1)
 
+    def test_choose_reuse_or_create_another_isolated_instance(self):
+        self.source()
+        option, = self.ask("options", intent="install", item="team/notes", environment="team")["items"]
+        self.assertIn("placement", option["optional"])
+
+        def preview(strategy, **params):
+            changes = dict(placement=dict(notes=dict(strategy=strategy, **params)))
+            return self.ask("preview", ref=option["ref"], changes=changes)
+
+        first = preview("reuse")
+        self.assertEqual((first["state"], first["code"]), ("blocked", "store_reuse_required"))
+        self.assertFalse(self.calls)
+        self.finish(self.ready())
+        old, = self.db.all("deployment").values()
+        one = preview("reuse")
+        self.assertEqual(one["state"], "no_change")
+        candidate, = one["steps"][0]["placement"]["candidates"]
+        self.assertEqual(preview("reuse", ref="reuse-stale")["code"], "stale_option")
+        plan = preview("new")
+        self.assertEqual(plan["state"], "ready", plan)
+        step, = plan["steps"]
+        self.assertNotEqual(step["deployment"], old["deployment"])
+        self.assertNotIn("_image", compact(plan))
+        self.assertNotIn(str(self.db.path), compact(plan))
+        operation = self.finish(plan["plan_ref"])
+        self.assertEqual(self.finish(plan["plan_ref"])["operation_id"], operation["operation_id"])
+        self.assertEqual(len(self.rows), 2)
+        self.assertEqual(len(self.networks), 2)
+        self.assertEqual(self.db.get("deployment", old["deployment"]), old)
+        ambiguous = preview("reuse")
+        self.assertEqual(ambiguous["code"], "select_existing_service")
+        self.assertEqual(len(ambiguous["steps"][0]["placement"]["candidates"]), 2)
+        selected = preview("reuse", ref=candidate["ref"])
+        self.assertEqual(selected["state"], "no_change")
+        self.assertEqual(selected["steps"][0]["deployment"], old["deployment"])
+
     def test_remote_image_pins_manifest_then_checks_config(self):
         self.remote = True
         self.source(port=8080)

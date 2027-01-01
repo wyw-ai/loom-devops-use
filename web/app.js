@@ -1494,6 +1494,7 @@ function changeOptions(intent,scope={},match={}){
     if(!current())return;
     const next=response[0]?.cursor;
     const offers=response.flatMap(r=>r.items).filter(c=>{
+      if(match.providerRef)return c.ref===match.providerRef;
       if(match.revision)return c.intent==='update'&&c.deployment===scope.deployment&&
         (!match.source||match.source===c.source)&&(!match.current||c.current_release===match.current)&&
         (c.revisions?.includes(match.revision)||c.revision===match.revision);
@@ -1531,8 +1532,65 @@ function changeOptions(intent,scope={},match={}){
     if(current()&&e!==stale)fields.replaceChildren(node('p','guidance',errorText[e.message]||e.message));
   });
 }
-// Only ask for a resource when preview identifies a missing dependency. If the
-// operator changes the version or the placement, the previous choices expire.
+// A preview can offer alternatives even when automatic placement succeeded.
+// Keep the draft in the form so that changing a choice invalidates confirmation.
+function placementFields(pre,draft){
+  const root=$('fields').querySelector('.modifiers')||$('fields');
+  if(!pre.dependency_choices&&!pre.state_choices)return;
+  for(const old of root.querySelectorAll('.dependency'))old.remove();
+  const group=node('div','dependency placement-fields');
+  function add(row,state){
+    const key=state?row.key:row.dependency;
+    const label=state?(row.kind==='identity'?'设备身份':'数据卷')+' · '+row.unit+' / '+key:'依赖 · '+key;
+    const last=state?draft.state_mounts?.[row.unit]?.[key]:draft.bindings?.[key];
+    const picks=[['',state?(row.retained?'沿用当前状态':row.candidates.length?'请选择数据来源':'自动 · 独立新建'):'自动 · 优先复用']];
+    for(const c of row.options.includes('reuse')?row.candidates:[]){
+      const value={strategy:'reuse',ref:c.ref,...(c.mode?{mode:c.mode}:{})};
+      picks.push([JSON.stringify(value),'复用已有 · '+(state?c.name:bindingLabel(c))]);
+    }
+    if(row.options.includes('new'))picks.push([JSON.stringify({strategy:'new'}),'独立新建']);
+    const selector=node('select');
+    selector.dataset.dependency=key;
+    if(state)selector.dataset.stateUnit=row.unit;
+    const selected=picks.find(([v])=>v&&last&&JSON.parse(v).strategy===last.strategy&&JSON.parse(v).ref===last.ref);
+    options(selector,picks,selected?.[0]||'');
+    selector.required=state&&!row.retained&&!!row.candidates.length;
+    selector.disabled=!!row.retained;
+    if(last&&!selected)selector.setCustomValidity('原选择已失效，请重新选择');
+    selector.onchange=()=>{selector.setCustomValidity('');invalidate();$('preview').disabled=false};
+    group.append(node('label','',label,selector));
+  }
+  for(const row of pre.dependency_choices||[])add(row,false);
+  for(const row of pre.state_choices||[])add(row,true);
+  if(group.childElementCount)root.append(group);
+}
+function placementDraft(){
+  const bindings=Object.create(null),mounts=Object.create(null);
+  for(const b of $('fields').querySelectorAll('select[data-dependency]')){
+    if(!b.reportValidity())throw Error('请重新核对依赖和运行状态。');
+    if(!b.value)continue;
+    const values=b.dataset.stateUnit?(mounts[b.dataset.stateUnit]??=Object.create(null)):bindings;
+    values[b.dataset.dependency]=JSON.parse(b.value);
+  }
+  return {...(Object.keys(bindings).length?{bindings}:{}),...(Object.keys(mounts).length?{state_mounts:mounts}:{})};
+}
+function placementSummary(pre,body){
+  if(!pre.dependency_choices?.length&&!pre.state_choices?.length)return;
+  const section=node('div','allocations');
+  function line(row,state){
+    const title=state?(row.kind==='identity'?'设备身份':'数据卷')+' · '+row.unit+' / '+row.key:row.dependency;
+    const value=row.candidates.find(c=>c.ref===row.ref);
+    const label=value?(state?value.name:bindingLabel(value)):row.ref;
+    const text=row.retained?'沿用当前':row.strategy==='new'?'独立新建':row.strategy==='reuse'?'复用已有':'自动';
+    section.append(node('div','allocation',node('b','grow',title),node('span','',[text,label].filter(Boolean).join(' · '))));
+  }
+  for(const row of pre.dependency_choices||[])line(row,false);
+  for(const row of pre.state_choices||[])line(row,true);
+  body.append(valueBox('依赖、数据与设备身份',section));
+  if(pre.state==='ready'||pre.plan_ref)body.append(button('调整装配方式',()=>{
+    invalidate();$('fields').querySelector('.placement-fields select')?.focus();
+  },'text'));
+}
 function requestBinding(pre){
   const custom=$('fields').querySelector('.modifiers');
   const selector=node('select');
@@ -1557,8 +1615,7 @@ async function previewOption(id){
   if(f.roll_max_surge)params.rolling=Object.fromEntries(Object.entries(f).filter(([key])=>key.startsWith('roll_')).map(([key,el])=>[key.slice(5),Number(el.value)]));
   if(f.manifest?.value.trim())params.manifest=f.manifest.value.trim();
   if(!$('publishField').hidden&&$('publishDomain').value.trim())params.domain=$('publishDomain').value.trim();
-  const bindings=[...$('fields').querySelectorAll('select[data-dependency]')];
-  if(bindings.length)params.bindings=Object.fromEntries(bindings.map(b=>[b.dataset.dependency,JSON.parse(b.value)]));
+  Object.assign(params,placementDraft());
   $('preview').disabled=true;
   try{
     const pre=await call('preview',params);
@@ -1566,7 +1623,8 @@ async function previewOption(id){
     if(c.checkedRevision&&pre.state==='ready'&&(pre.revision!==c.checkedRevision||
         pre.deployment!==c.deployment||pre.current_release!==c.current_release||pre.source!==c.source))
       throw Error('预览版本与已检查的版本不一致。请刷新后重新检查更新。');
-    if(pre.code==='binding_required'&&pre.dependency&&pre.candidates?.length){
+    placementFields(pre,params);
+    if(!pre.dependency_choices&&pre.code==='binding_required'&&pre.dependency&&pre.candidates?.length){
       requestBinding(pre);return;
     }
     const input={...c,...params,project:c.application};
@@ -1897,7 +1955,7 @@ function githubDraft(f){
   if(f.project.value.trim()){checkName(f.project);draft.project=f.project.value.trim()}
   validate(f.port,f.port.checkValidity(),errorText.invalid_port);
   if(f.port.value)draft.port=f.port.valueAsNumber;
-  return draft;
+  return Object.assign(draft,placementDraft());
 }
 function intakeReview(action,input,pre){
   const github=action==='publish_github';
@@ -1908,6 +1966,7 @@ function intakeReview(action,input,pre){
     const existing=catalog.find(d=>d.kind==='deployment'&&d.deployment===pre.deployment);
     const extra=pre.updating&&!existing?.domains?.includes(pre.domain);
     planRoutes(pre,body);
+    placementSummary(pre,body);
     if(pre.kind==='dockerfile')body.append(node('p','guidance','仅部署信任的源码与基础镜像，构建期间 RUN 无网络，运行时使用独立内网。'));
     body.append(pairs({'运行环境':pre.environment,'部署':pre.name||pre.deployment,'访问域名':pre.domain,
       '仓库':pre.repository,'提交':node('code','',pre.commit),'应用':pre.project,
@@ -1936,7 +1995,7 @@ function showPlan(pre,a,input){
   const keep={persistent_data:'持久数据',backups:'备份',history:'历史记录'};
   const intent=pre.intent||input.intent;
   body.append(pairs({'操作':pre.title||$('changeTitle').textContent,'部署':input.name||title?.name||scope.deployment,'应用':pre.application||scope.project||input.application,'环境':scope.environment||input.environment,
-    '版本编号':input.release_id,'清单路径':input.manifest,'依赖':pre.assembly?.length?undefined:input.bindings&&Object.entries(input.bindings).map(([key,b])=>key+' → '+b.ref).join('、'),
+    '版本编号':input.release_id,'清单路径':input.manifest,'依赖':pre.assembly?.length||pre.dependency_choices?.length?undefined:input.bindings&&Object.entries(input.bindings).map(([key,b])=>key+' → '+(b.ref||b.strategy||b.mode)).join('、'),
     '版本':nextVersion&&[oldVersion,nextVersion].filter(Boolean).join(' → '),'执行顺序':pre.sequence,'变更意图':({scale:'调整副本数',stop:'停止',start:'启动',restart:'重启'})[intent],'副本数':input.replicas&&[detail.replicas,input.replicas].filter(Boolean).join(' → '),
     '自更新':pre.strategy==='owner_last'?(pre.replicas+' 个节点 · 管理端与执行端逐一核对 · 负责人最后更新'):undefined,
     'Compose 单实例':pre.strategy==='in_place'?'仅操作当前服务，保留原挂载。重启或换版时会短暂断开。':undefined,
@@ -1948,6 +2007,7 @@ function showPlan(pre,a,input){
     '保留内容':pre.retained?.map(v=>keep[v]||v),'待清理制品':a==='prune'?pre.candidates?.join('、'):undefined,'待绑定资源':pre.dependency,
     '所需能力':pre.missing?.join('、'),'原因':errorText[pre.code]||(!pre.line&&(!ready||!scope.gateway)&&pre.hint)||pre.code,'计划有效期':pre.expires_in_seconds&&pre.expires_in_seconds+' 秒'}));
   planRoutes(pre,body);
+  placementSummary(pre,body);
   if(a!=='interaction.apply'&&pre.candidate_origin?.kind==='github')
     body.append(valueBox('候选版本出处',originView(pre.candidate_origin)));
   if(pre.assembly?.length){
@@ -1969,7 +2029,9 @@ function showPlan(pre,a,input){
     for(const option of pre.supply_options){
       rows.append(node('div','allocation',node('div','grow',
         node('b','',[option.application,option.environment,option.name].join(' / ')),
-        node('small','',[option.source,option.revision,...(option.capabilities||[])].filter(Boolean).join(' · ')))));
+        node('small','',[option.source,option.revision,...(option.capabilities||[])].filter(Boolean).join(' · '))),
+        button('预览独立部署',()=>changeOptions('launch',
+          {environment:option.environment,application:option.application},{providerRef:option.ref}),'normal')));
     }
     body.append(valueBox('可先单独部署以下资源提供方',rows),node('p','','提供方就绪后，请重新预览当前部署。'));
   }
@@ -2006,7 +2068,11 @@ $('preview').onclick=safe(async()=>{
     $('planView').replaceChildren(node('p','hint','正在读取仓库并检查部署条件…'));
     try{
       const pre=await call('preview_github',draft);
-      if(id===formVersion)intakeReview(a,draft,pre);
+      if(id===formVersion){
+        placementFields(pre,draft);
+        if(pre.state==='blocked')showPlan(pre,a,draft);
+        else intakeReview(a,draft,pre);
+      }
     }catch(e){
       if(id===formVersion){$('planView').replaceChildren();throw e}
     }finally{

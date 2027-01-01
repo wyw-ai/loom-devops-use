@@ -25,6 +25,7 @@
 | 如何选 WireGuard、FRP 或直连，怎样验证切换与长连接 | [线路选择](architecture/ingress.md#transport) · [操作参数](reference/ingress.md#transport) · [151 与 Polaris-B 验收](goals/ingress.md#transport) |
 | 怎样声明端点、加域名、覆盖泛域名或切换线路 | [服务入口契约](reference/ingress.md) |
 | 如何发现同仓应用、推断清单并跨仓共享依赖 | [当前目标](../goal-shaping/current/loom-devops-use/design.md) · [v2 应用清单和运行契约](reference/runtime.md) · [组合约定](../../catalog/loom.yaml) |
+| 如何指定复用或新建，保留数据与设备身份 | [逐项选择](reference/runtime.md#placement) · [商店预览](reference/app-center.md) · [验收](goals/acceptance.md) |
 | 如何验证部署后能玩、换会话还能继续、维护失败能恢复 | [Minecraft 全流程验收](goals/minecraft.md) |
 | 谁掌握部署状态，谁能动容器或应用实例 | [部署对象、拓扑与执行权](architecture/deployment.md) |
 | 应用如何自带维护办法，怎样升级独立的上游依赖 | [应用接入与维护](reference/projects.md) |
