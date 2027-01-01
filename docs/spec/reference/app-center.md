@@ -71,3 +71,32 @@ Agent 使用正常的 options、preview 和 apply。首次预览会下载并校�
 可信应用可使用 `process` 驱动。在管理员维护的配方文件里，`process` 的键是单元名称。每项提供与清单内 native.file 一致的 Python 脚本路径、可选参数数组和绑定别名到环境变量的映射。参数可引用 `{port}` 与 `{data}`。HTTP 端口和探活路径从单元对应的唯一端点读取。分配凭据通过明确的 `*_FILE` 传递。进程与其他原生应用共享部署账号，只能对可信源码开放。商店条目和 Agent 输入均不能指定可执行程序。
 
 单应用和套件均按部署清单解析依赖、确定顺序及复用条件。资源共享按 share 与能力匹配，指定 allocate 时保留独立分配。依次按 options、preview、apply、get_operation、inspect 核对。预览中有阻塞项时不请求部分安装，除非用户明确选择。构建编译可能需要数分钟，按原操作号跟踪，无需重复提交。
+
+## 容器与 OIApp 混合安装
+
+应用条目通过 `source.package_kind: app` 标记 Registry 交付，包名默认是条目 ID。仓库及包须与同源 registry.json 对应。条目 `requires` 只引用同源应用，按依赖排序并去重。普通服务沿用部署和复用流程。工具包仍描述主机能力。禁止跨源、循环引用和从目录执行命令。
+
+`inspect(view="store")` 查看条目，`options(intent="install",item=完整键,environment=环境)` 后预览。按步骤 `inputs` 中的 key 填入非敏感短标识，例如 `changes.inputs={"notifier":{"agent_id":"assistant-1"}}`。多目标时用 `changes.selections` 选择返回的 ref。安装前可检查目标和来源，无发布、部署或授权副作用。
+
+`registry` 步骤复用推荐版本或构建并上架。独立的 `oiapp` 步骤按平台和摘要安装并核对配置、运行及登记。缺主机绑定、输入、权限或依赖时不启动相应成员。已安装但来源或配置不一致时保留现场。重新预览可复用已成功的步骤，不顺带卸载公共依赖。消费端的授权及业务登录单独验证。
+
+### 安装目标
+
+标准 OI 启动后将已核验的本机 OIC 与本机 Registry 交给安装器，无额外配置的独立包可直接使用。带依赖的成员由受托环境声明运行条件。已有环境可在 `environments.<环境>.store_oic.<主机>` 登记已配对的本机 OIC，沿用 `store_nodes` 和部署权限。候选须同时匹配平台、仓库、包、依赖和允许填写的键。切换目标、授权或来源后需重新预览。多个候选按引用选择，不凭显示名决定。
+
+下例中 `demo/reporter` 是目录完整键，`collector` 是本源另一 OIApp。运行时 `peer` 由其经核验的实例引用填入。主机的 `resources` 提供本机配置，目录不能指定路径或可执行命令。
+
+```json
+{
+  "local": {"host":"box","channel":"worker","binary":"/opt/oi/oic","config":"/etc/oi/oic.yaml"},
+  "platform":"linux","arch":"amd64","reader":"company",
+  "packages":{"demo/reporter":{
+    "package":"reporter","registry":"stable","repository":"https://github.com/example/reporter",
+    "requires":["collector"],"bindings":{"peer":"collector"},"inputs":["recipient"],
+    "resources":{"本地状态":"ledger"}
+  }},
+  "resources":{"ledger":{"state_dir":"/var/lib/reporter"}}
+}
+```
+
+`reader` 对应 OIC 配置的 Registry 读通道；共享本机 Registry 时也可提供受托的绝对 `directory`，以 SHA-256 命名 ZIP。可用 `services.<依赖条目>.deployment` 固定服务部署，并从同级 `config` 注入连接信息。用 `sockets` 将需检查的套接字配置键映射到可公开的提示。选择器只返回节点名、短标识、回执和缺项。配置仅经本机标准输入交付。客户端支持时同时校对安装计划 ID。目标安装后复核摘要、实例修订与 OIS 登记，失败不覆盖其他实例。

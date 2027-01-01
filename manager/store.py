@@ -184,6 +184,7 @@ def search(db, actor, args):
                       "不同软件源的套件各自独立，按返回的完整 key 选择，同名时核对来源，不自动增加其他源的应用。"
                       "整套安装优先选 suite，节点工具选 toolkit。用 options(intent=install,item=条目 key,environment=目标环境)，"
                       "工具包可指定 node。preview 会列出缺失依赖的唯一已授权提供方，多个候选或无法交付时请核对缺项。"
+                      "混合套件按步骤识别普通部署、Registry 上架和 OIC 安装。缺少 inputs 时，在 changes.inputs[条目 ID] 提供所列短标识后重新预览。"
                       "同一环境的安装须逐项执行，等上一个操作结束再提交下一个。")
     if "standard_oi" in result:
         result["hint"] += ("标准 OI 在 standard_oi.environment，可直接选择目标应用，RA 和全家桶另有 agent_item、suite_item 快捷入口。"
@@ -244,7 +245,7 @@ def options(db, actor, args):
                                             environment=target, source_id=src["id"], version=item["version"],
                                             parameter="changes", optional=["mode"] + (["allow_partial"] if item["kind"] == "suite" else [])
                                             + (["node"] if item["kind"] != "app" and not node else [])
-                                            + (["selections"] if item["kind"] != "toolkit" else []),
+                                            + (["selections", "inputs"] if item["kind"] != "toolkit" else []),
                                             **({"node":node} if node else {})))
         if intent == "install":
             choices.sort(key=_install_order)
@@ -256,7 +257,7 @@ def options(db, actor, args):
             db.put("store_choice", choice["ref"], dict(choice, actor=actor, scope=scope, expires=now()+TTL))
     result.update(**recommendation, next="preview" if choices else "stop", hint=(
         "核对环境后用 preview(ref)。同一环境可并行预览，安装请串行提交。默认复用，no_change 时无需提交。"
-        "有歧义时按步骤 candidates 选，重试 preview(ref,changes={selections:{条目id:候选ref}})。明确升级或修复时传 changes.mode=update 或 repair。"
+        "有歧义时按步骤 candidates 选，重试 preview(ref,changes={selections:{条目id:候选ref}})。缺少标识时补 changes.inputs[条目id]。明确升级或修复时传 changes.mode=update 或 repair。"
         "缺少必要输入时停止。仅对套件且用户允许跳过缺项时传 changes.allow_partial=true。工具包和单应用省略该字段。"
         if choices and intent=="install" else "添加用 changes.url，固定分支或完整提交用 changes.revision。"
         if choices else "请用 inspect(view=store) 核对软件源、条目和目标环境。"))
@@ -269,7 +270,8 @@ def _steps(steps):
         out = {k: row[k] for k in ("id","kind","name","state","code","application","deployment",
                                    "revision","operation_id","requires","missing","node","release_id",
                                    "source","slot","assembly","hint","candidates","selected","image","repository",
-                                   "management") if k in row}
+                                   "management","inputs","registry","package_kind","distribution_version",
+                                   "publisher","instance_ref","delivery_action","delivery_stage","registered","delivery") if k in row}
         state = row["state"]
         out["action"] = row.get("planned_action", state if state != "waiting" else "install")
         out["status"] = state
@@ -299,7 +301,7 @@ def preview(db, actor, args):
         if source.get("local_recipes") and choice["intent"] in ("store_add", "store_sync"):
             result["hint"] = "确认即信任所列固定源码在本机运行。仅在安装时按需构建，不会自动安装或改动现有部署。"
     else:
-        fields(changes, "", "mode node allow_partial selections")
+        fields(changes, "", "mode node allow_partial selections inputs")
         env = choice["environment"]
         require(env in envs, "denied")
         grant.check("preflight", {"environment":env})
@@ -314,14 +316,14 @@ def preview(db, actor, args):
         require(mode in ("install","update","repair") and type(partial) is bool
                 and (not partial or item["kind"]=="suite"), "invalid_install_mode")
         result = store_install.preview(db, actor, item, items, env, node, mode=mode, allow_partial=partial,
-                                       subscription=source,
+                                       subscription=source, inputs=changes.get("inputs"),
                                        selections=changes.get("selections", {}))
         if pending := result.pop("_native", {}):
             plan["_native"] = pending
         steps = result.pop("steps")
         for step in steps:
-            step["planned_action"] = mode if step["state"] in ("waiting", "install") else step["state"]
-            if step["kind"] == "app":
+            step.setdefault("planned_action", mode if step["state"] in ("waiting", "install") else step["state"])
+            if step["kind"] in ("app","oiapp"):
                 step["catalog_version"] = items[step["id"]]["version"]
         node = result.get("node") or node or next((s.get("node") for s in steps if s.get("node")), None)
         plan.update(item=item["key"], version=item["version"], environment=env, node=node, steps=steps,
@@ -459,6 +461,8 @@ def tick(db):
                 _access(grant, row)
                 source = sources.get(row["choice"]["source_id"])
                 require(source and source["enabled"], "catalog_disabled")
+                if any(s["kind"] == "oiapp" for s in row["steps"]):
+                    require(source["fingerprint"] == row["fingerprint"], "stale_plan")
                 result = store_install.advance(db, row["actor"], row["environment"], row["node"],
                                                row["steps"], op_id)
             except Refusal as exc:
@@ -473,7 +477,7 @@ def tick(db):
                 db.put("store_op", op_id, row)
                 if row["status"] == "succeeded":
                     for step in row["steps"]:
-                        if step["kind"] != "app" or step["state"] not in ("succeeded", "reuse"):
+                        if step["kind"] not in ("app", "oiapp") or step["state"] not in ("succeeded", "reuse"):
                             continue
                         member = row["choice"]["source_id"] + "/" + step["id"]
                         if member != row["item"]:

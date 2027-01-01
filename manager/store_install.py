@@ -97,6 +97,9 @@ def _flatten(root, items):
                 caps[label(cap)] = caps.get(cap, permitted) & permitted
         else:
             require(kind == "app", "invalid_store_kind")
+            for dependency in entry.get("requires", []):
+                require(dependency in items and items[dependency]["kind"] == "app", "store_member_missing")
+                walk(items[dependency])
             apps.append(entry)
         visiting.remove(key)
         done.add(key)
@@ -298,7 +301,7 @@ def _providers(catalog, environment, entries, items, options):
     active = {d["project"] for d in catalog.deps.values() if d["environment"] == environment}
     sources = {}
     for entry in items.values():
-        if entry["kind"] != "app" or entry["id"] in requested:
+        if entry["kind"] != "app" or entry["id"] in requested or entry.get("source", {}).get("package_kind"):
             continue
         try:
             source = _source(catalog, environment, entry, {}, None)
@@ -441,7 +444,7 @@ def _apps(db, site, grant, environment, entries, mode, selections, items, issues
     return output
 
 
-def preview(db, actor, item, items, environment, node=None, *, allow_partial=False, mode="install", selections=None, subscription=None):
+def preview(db, actor, item, items, environment, node=None, *, allow_partial=False, mode="install", selections=None, subscription=None, inputs=None):
     require(type(allow_partial) is bool and mode in ("install", "update", "repair"), "invalid_input")
     site = db.site()
     grant = Grant(site, actor)
@@ -455,6 +458,8 @@ def preview(db, actor, item, items, environment, node=None, *, allow_partial=Fal
         selections = {}
     require(isinstance(selections, dict) and selections.keys() <= {e["id"] for e in apps}
             and all(isinstance(v, str) and 0 < len(v) <= 127 for v in selections.values()), "invalid_input")
+    workers = [e for e in apps if e.get("source", {}).get("package_kind")]
+    apps = [e for e in apps if e not in workers]
     bindings, issues = {}, {}
     if subscription and subscription.get("_profiles"):
         from manager import store_native
@@ -478,6 +483,9 @@ def preview(db, actor, item, items, environment, node=None, *, allow_partial=Fal
     else:
         planned = _apps(db, site, grant, environment, apps, mode, selections, items, issues)
     steps.extend(planned)
+    if workers or inputs is not None:
+        from manager import store_workers
+        store_workers.plan(db, grant, environment, workers, steps, selections, inputs, mode)
     require(steps, "invalid_store_item")
     blocked = [s for s in steps if s["state"] == "blocked"]
     pending = [s for s in steps if s["state"] in ("install", "waiting")]
@@ -551,7 +559,10 @@ def _verify(db, grant, site, environment, node, steps):
     for step in steps:
         if step["state"] == "skipped":
             continue
-        if step.get("_reuse"):
+        if step["kind"] in ("registry", "oiapp"):
+            from manager import store_workers
+            store_workers.verify(db, grant, environment, step, steps)
+        elif step.get("_reuse"):
             store_reuse.verify(db, site, grant, environment, step, cache=cache)
         elif step["kind"] == "capability":
             profile = _profile(site, grant, environment, node, step)
@@ -585,7 +596,10 @@ def advance(db, actor, environment, node, steps, request_id):
                     if row.get("_reuse") and row["state"] == "reuse":
                         store_reuse.verify(db, site, grant, environment, row, cache=cache)
             key = digest([str(db.site_id), actor, request_id, environment, current["kind"], current["id"]])
-            if current["kind"] == "capability":
+            if current["kind"] in ("registry", "oiapp"):
+                from manager import store_workers
+                store_workers.advance(db, grant, environment, current, steps, key)
+            elif current["kind"] == "capability":
                 _install(db, actor, environment, node, current, key)
             else:
                 _publish(db, actor, environment, current, key)
@@ -600,4 +614,7 @@ def advance(db, actor, environment, node, steps, request_id):
         status = "unknown" if exc.code == "outcome_unknown" else "failed"
         if current:
             current.update(state=status, code=exc.code)
+            if current["kind"] in ("registry", "oiapp"):
+                from manager.store_workers import hint
+                current["hint"] = hint(exc.code)
         return dict(status=status, code=exc.code, steps=steps)

@@ -37,7 +37,7 @@ def validate(data, url):
     by_id = {}
     for item in data["items"]:
         common = "id kind name version description category platforms"
-        fields(item, common, "icon requirements group source launch members requires")
+        fields(item, common, "icon requirements group source launch members requires inputs bindings")
         key = label(item["id"])
         require(key not in by_id and key == key.lower(), "duplicate_catalog_item")
         by_id[key] = item
@@ -47,10 +47,26 @@ def validate(data, url):
         label(item.get("icon", "box"))
         _list(item["platforms"])
         if item["kind"] == "app":
-            fields(item, common + " source", "icon requirements group launch")
+            fields(item, common + " source", "icon requirements group launch requires inputs bindings")
             require(item.get("group", "infra") in ("loom", "infra"), "invalid_catalog")
             source = item["source"]
-            fields(source, "", "official repository manifest image port")
+            fields(source, "", "official repository manifest image port package_kind application registry")
+            if {"package_kind", "application", "registry"} & source.keys() or {"inputs", "bindings", "requires"} & item.keys():
+                require(source.get("package_kind") == "app" and "repository" in source
+                        and "image" not in source, "invalid_catalog")
+                for field in ("application", "registry"):
+                    if field in source:
+                        label(source[field])
+                if "requires" in item:
+                    _list(item["requires"])
+                for k in ("inputs", "bindings"):
+                    if k in item:
+                        require(isinstance(item[k], dict) and 0 < len(item[k]) <= 32, "invalid_catalog")
+                        for name, value in item[k].items():
+                            label(name)
+                            _text(value, 80)
+                require(not (item.get("bindings", {}).keys() & item.get("inputs", {}).keys())
+                        and set(item.get("bindings", {}).values()) <= set(item.get("requires", [])), "invalid_catalog")
             if "port" in source:
                 require("image" in source and type(source["port"]) is int and
                         0 < source["port"] <= 65535, "invalid_catalog")
@@ -79,7 +95,14 @@ def validate(data, url):
         require(key in by_id, "unknown_catalog_member")
         require(key not in path and len(path) < 12, "catalog_cycle")
         if key not in visited:
-            visited[key] = 1 + max((depth(k, path | {key}) for k in by_id[key].get("members", [])), default=0)
+            row = by_id[key]
+            edges = row.get("members", [])
+            if row["kind"] == "app":
+                edges = row.get("requires", [])
+                require(all(by_id.get(k, {}).get("kind") == "app" for k in edges), "unknown_catalog_member")
+                require(all(by_id[k]["source"].get("package_kind") == "app"
+                            for k in row.get("bindings", {}).values()), "invalid_catalog")
+            visited[key] = 1 + max((depth(k, path | {key}) for k in edges), default=0)
         require(visited[key] + len(path) <= 12, "catalog_cycle")
         return visited[key]
     for key in by_id:
@@ -152,6 +175,12 @@ def fetch(db, actor, url, revision):
             store_native.subscribe(source, data, root, db.base_site(), actor)
         from manager import registry_recipes
         registry_recipes.subscribe(source, root)
+        for item in data["items"]:
+            descriptor = item.get("source", {})
+            if descriptor.get("package_kind"):
+                name = descriptor.get("application", item["id"])
+                packages = source.get("_registry", {}).get(github.canonical(descriptor["repository"]), ())
+                require("app/" + name in packages, "invalid_registry_recipes")
         return source
 
 

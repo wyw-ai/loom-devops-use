@@ -505,6 +505,9 @@ def serve(root, cfg, stopping):
                 runtime.issues["delivery"] = "standard_site_changed"
             if runtime.registry and not runtime.issues:
                 services.callback(registry_service.start(runtime.registry).close)
+                from manager import store_workers
+                store_workers.bind_seed(db.site_id, cfg, runtime.registry)
+                services.callback(store_workers._SEEDS.pop, str(db.site_id), None)
             from manager import store_native
             runtime.reopen = db.reopen
             for app, record in db.all(store_native.KIND).items():
