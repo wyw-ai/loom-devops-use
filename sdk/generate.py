@@ -75,8 +75,8 @@ TOOLS = {
         length={"type": "integer", "minimum": 1, "maximum": 4000, "description": "仅连续阅读，本次最多字数，按 next_offset 或 cursor 续读"}),
     "options": action(
         "先 inspect(view=hosts)。接入用 intent=host_join，可带 environment。已有机器加 query=主机 host，选 connections 中 can_adopt=true 的连接，预览传 changes.source=ois 与 changes.oi_host=连接的 host。机器就绪后指定应用扩容用 host_scale，加 node=主机标识、deployment=部署标识。"
-        "应用商店安装工具包、应用或套件用 intent=install，item 填 inspect(view=store) 的 key，"
-        "environment 选环境，node 选机器。订阅软件源用 store_add，管理用 store_sync/store_enable/store_disable/store_remove 和 source_id。"
+        "商店应用、工具包或容器与 OIApp 混合套件用 intent=install，item 填 inspect(view=store) 的 key，"
+        "environment 选环境，工具包可用 node 选机器。预览会核对依赖和可复用服务。订阅软件源用 store_add，管理用 store_sync/store_enable/store_disable/store_remove 和 source_id。"
         "已构建服务上线用 intent=reuse 并传 release_id，避免重新构建。构建安装包或下载文件用 intent=build, target=download。名称不确定时用 query 搜索，application 只填目录中的准确标识。"
         "文件默认私有。用户要求发布下载时用 distribute，撤销用 withdraw，均传 target=download 和本次 release_id。"
         "编写部署清单或查询依赖约定用 docs(doc='guide')。"
@@ -97,6 +97,7 @@ TOOLS = {
                       "复用 reuse，回滚 rollback，扩容缩容 scale，单副本操作 replica，重启 restart，停机 stop，下线 undeploy。其他任务可按 area 查。")),
     "preview": action(
         "预览变更，使用 options 的 ref。通常只传 ref，省略即沿用原清单。blocked 时按提示处理。"
+        "商店按 steps 的 id 补 changes.selections 和 changes.inputs 后重新预览。核对部署、复用、Registry 上架和 OIC 安装范围。"
         "GitHub 仓库按地址自动匹配当前身份可用的个人或组织 GitHub App 授权，无需选择账号或查询仓库列表。勿传令牌、安装编号或设备码。"
         "用户要求实际执行且 ready、approval=approved 时才用 apply(plan_ref, confirm=true) 提交一次，仅预览则停止。",
         "ref", ref=string("候选引用，非部署 ID"), domain=string("需要新增的域名"),
@@ -116,7 +117,18 @@ TOOLS = {
                      additionalProperties=False),
         replicas=dict(type="integer", minimum=1, description="scale 使用 preview(ref,replicas=目标总数)，不要传 changes"), ingress=LIST, add=LIST, update=LIST, remove=LIST,
         data=string("数据键"), backup_id=string(), destination=string("", "new", "replace"),
-        changes=dict(type="object", description="host_join 可传 name、capabilities 数组（默认 docker）、source（script/ois/offline）、oi_host；host_scale 用 changes.replicas 指定总数。商店软件源添加传 url，可选 revision 为分支或完整提交。安装默认复用，明确要求升级或修复时传 mode=update 或 repair。仅套件且明确同意跳过缺项才传 allow_partial=true。仅候选注明 parameter=changes 或维护策略时填写。github_register 只需填 repository，GitHub 应用的 app_edit 沿用已登记的仓库地址。按候选选填 branch、build_provider、workflow、artifact。gateway_attach 传 resources 数组，空数组只关联。gateway_adopt 和 gateway_release 只选候选列出的资源键，gateway_detach 传空对象。edge_add 关联环境、line_bind 建立或切换线路时，transport 按候选选择，省略则沿用已有方式或站点默认。")),
+        changes=dict(
+            type="object", additionalProperties=True,
+            description="host_join 可传 name、capabilities 数组（默认 docker）、source（script/ois/offline）、oi_host；host_scale 用 changes.replicas 指定总数。"
+                        "商店软件源添加传 url，可选 revision 为分支或完整提交。安装默认复用，明确要求升级或修复时传 mode=update 或 repair。仅套件且明确同意跳过缺项才传 allow_partial=true。"
+                        "仅候选注明 parameter=changes 或维护策略时填写。github_register 只需填 repository，GitHub 应用的 app_edit 沿用已登记的仓库地址。按候选选填 branch、build_provider、workflow、artifact。"
+                        "gateway_attach 传 resources 数组，空数组只关联。gateway_adopt 和 gateway_release 只选候选列出的资源键，gateway_detach 传空对象。edge_add 关联环境、line_bind 建立或切换线路时，transport 按候选选择，省略则沿用已有方式或站点默认。",
+            properties=dict(
+                selections=dict(type="object", description="商店安装按步骤 id 选择该步骤 candidates 中的 ref。",
+                                additionalProperties=dict(type="string", minLength=1, maxLength=127)),
+                inputs=dict(type="object", description='商店安装按步骤 id 和 inputs 中的 key 填非敏感标识，如 {"notify":{"agent_id":"runner-1"}}。勿传凭据。',
+                            additionalProperties=dict(type="object", additionalProperties=dict(
+                                type="string", minLength=1, maxLength=96, pattern="^[A-Za-z0-9][A-Za-z0-9._-]*$")))))),
     "apply": action(
         "主机接入若有 command，按 hint 原样交给用户在目标设备执行，然后结束本轮。带 follow_up 的操作会自动唤醒原会话，勿等待或反复轮询。"
         "执行已获准的部署或变更。确认用户要求执行且预览已批准，同时传原 plan_ref 和 confirm=true，只提交一次。"
@@ -125,7 +137,7 @@ TOOLS = {
     "get_operation": action(
         "仅传 operation_id 或 plan_ref 之一。已有 follow_up 的任务等待自动续接。其余查询超时时用原号重查，勿追加参数。仍 queued/running 时继续用原号等待，"
         "每轮只调用一次，不写轮询循环、不重提。失败看 code。构建成功看制品，用户要求公开才继续分享本次文件；"
-        "部署成功还需确认 deployed 不为 false 和运行状态。", **REF),
+        "部署成功还需确认 deployed 不为 false 和运行状态。商店混合安装分步核对 registry 和 oiapp，确认安装、绑定及 OIS 验证结果，列出跳过项。", **REF),
     "inspect": action(
         "查主机用 view=hosts，items 按实际主机归并，instances 含已有部署。传 query=主机 host 精确查详情及 connections 中的 OIC 连接。managed=false 只读，confirmed=false 归属待核实。"
         "找应用商店、软件源、机器工具包、全家桶或套件用 view=store，可传 query，选择后 options(intent=install,item=key,environment=环境)。每页至多 50 条。"

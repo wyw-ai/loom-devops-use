@@ -19,11 +19,11 @@ dependencies:
 - HTTP 服务加顶层 `endpoints: {public: {unit: worker, protocol: http, port: 8080, health: /health, default: true}}`，按实际服务修改。
 - bindings 左侧是运行位置定义的输入槽，右侧是 dependencies 的别名。顶层 inputs 另列环境输入名。凭据由环境注入。
 - 复用资源按 capabilities 匹配，每项各写依赖和绑定。需专属分配时加 allocate: true，直接复用时省略。依赖另一应用用 kind: deployment。普通复用省略 share。只有多个消费者须绑定同一契约角色才指定 share。
-- 单元、入口和依赖明确就开始写。用 preview 检查具体缺项，再针对缺项查约定。文件名、槽名、环境变量和端口由项目与环境定义，文档查不到现场取值。
+- 明确单元、入口和依赖后写清单。用 preview 查缺项，按需查约定。文件名、槽名、环境变量和端口以项目与环境为准。
 
 ## 来源与发布顺序
 
-- 本地工作区须有站点接入的来源。如果站点自动采集快照，先保存源码和清单，等采集后才有完整候选。普通目录不会自动上传。
+- 本地工作区来源须接入站点。自动采集快照时，保存源码和清单，等采集完成再选候选。普通目录不会自动上传。
 - GitHub 先用 inspect(query=仓库地址) 查来源。只登记选 github_register，同时上线选 connect。默认省略应用名和端口。
 - 已有来源首次发布用 options(intent="launch",environment=环境,query=应用) 取候选。preview 核对快照、分配与缺项。获批后 apply，用 get_operation 核实。发布后改源码要再次发布才生效。
 
@@ -31,7 +31,7 @@ dependencies:
 
 ## 商店与依赖
 
-工具包与套件见 inspect(view="store")、docs(doc="store")。依赖看 inspect(view="assembly",environment=环境)，按依赖顺序发布。遇到 shared_binding_conflict 先核对共享组和迁移影响。
+inspect(view="store") 选工具包或套件，按步骤 id 补 changes.inputs、changes.selections 再预览，见 docs(doc="store")。依赖顺序查 inspect(view="assembly",environment=环境)。shared_binding_conflict 核对共享组和迁移影响。
 
 ## 构建与下载
 

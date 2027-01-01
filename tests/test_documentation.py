@@ -51,6 +51,7 @@ class Documentation(TestCase):
 
     def test_workflows_have_direct_lookups_without_project_identifiers(self):
         for terms, doc in (("本地 工作区 快照 来源", "guide"),
+                           ("changes.inputs changes.selections", "guide"),
                            ("native 输入槽 bindings", "guide"),
                            ("Compose 同仓多应用 示例", "deployment"),
                            ("共享依赖 契约 示例", "deployment"),

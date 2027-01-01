@@ -10,6 +10,36 @@ from app import worker
 
 
 class WorkerScope(unittest.TestCase):
+    def test_store_preview_forwards_declared_inputs_and_selections(self):
+        from sdk.generate import TOOLS
+
+        self.assertEqual(worker.ACTIONS["preview"], TOOLS["preview"])
+        changes = worker.ACTIONS["preview"]["input_schema"]["properties"]["changes"]
+        self.assertTrue(changes["additionalProperties"])  # Shared by other intents.
+        fields = changes["properties"]
+        self.assertEqual(fields["selections"]["additionalProperties"]["type"], "string")
+        value = fields["inputs"]["additionalProperties"]["additionalProperties"]
+        self.assertEqual((value["type"], value["maxLength"]), ("string", 96))
+        self.assertRegex("runner-1", value["pattern"])
+        self.assertNotRegex("not an id", value["pattern"])
+
+        args = dict(ref="store-choice-example", changes=dict(
+            selections={"db": "reuse-1"}, inputs={"notify": {"agent_id": "runner-1"}}))
+        frame = dict(context=dict(access_identity="trusted", instance_ref="example"), handler="preview",
+                     input=args, call_id="preview-1")
+        grant = dict(identity="trusted", instance_ref="example", actions=["preview"], grant_file="/unused")
+        plan = dict(state="ready", steps=[dict(id="db", kind="app", action="reuse"),
+                                          dict(id="registry/notify", kind="registry", action="build"),
+                                          dict(id="notify", kind="oiapp", action="install", requires=["db"])])
+        with patch("app.worker.Path") as path, patch("app.worker.urllib.request.build_opener") as client:
+            path.return_value.is_symlink.return_value = False
+            path.return_value.read_text.return_value = "test"
+            client.return_value.open.return_value = io.BytesIO(json.dumps(plan).encode())
+            self.assertEqual(worker.invoke(dict(allowed_callers=[grant], port=8850), frame), plan)
+            request = client.return_value.open.call_args.args[0]
+            self.assertEqual(json.loads(request.data), dict(action="interaction.preview", input=args,
+                                                          request_id="preview-1"))
+
     def test_field_hints_on_blocked_and_http_error_never_echo_input(self):
         ctx = dict(access_identity="trusted", instance_ref="example")
         grant = dict(identity="trusted", instance_ref="example", actions=["preview"], grant_file="/unused")
