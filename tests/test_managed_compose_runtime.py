@@ -230,10 +230,26 @@ class ManagedCompose(TestCase):
         with patch.dict(self.services["app"], scale=2):
             with self.assertRaisesRegex(Refusal, "topology_changed"):
                 self.capture()
-        with patch.dict(self.services["unrelated"], network_mode="service:app"):
-            with self.assertRaisesRegex(Refusal, "topology_changed"):
-                self.action(self.candidate)
         self.assertFalse(self.changes)
+
+    def test_shared_service_namespaces_prevent_capture_and_update(self):
+        for field in ("network_mode", "pid", "ipc", "uts"):
+            for consumer, owner in (("unrelated", "app"), ("app", "unrelated")):
+                with self.subTest(field=field, consumer=consumer), \
+                        patch.dict(self.services[consumer], {field: "service:" + owner}):
+                    with self.assertRaisesRegex(Refusal, "topology_changed"):
+                        self.capture()
+                    with self.assertRaisesRegex(Refusal, "topology_changed"):
+                        self.action(self.candidate)
+                    self.assertFalse(self.state.exists())
+                    self.assertFalse(self.changes)
+
+    def test_other_services_can_share_namespaces(self):
+        self.services["app-worker"] = {}
+        self.services["unrelated"] = {k: "service:app-worker" for k in ("network_mode", "pid", "ipc", "uts")}
+        self.assertEqual(self.capture(), self.conf)
+        self.action(self.candidate)
+        self.assertEqual(self.changes, [self.candidate])
 
     def test_incompatible_slot_and_missing_images_refused(self):
         with patch.dict(self.slot["units"]["app"], observation=self.observation):

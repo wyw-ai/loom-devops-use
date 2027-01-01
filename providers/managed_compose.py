@@ -104,13 +104,17 @@ def _recipe(conf):
     args = _args(conf)
     name = conf["service"]
     require(_hash(args, name) == conf["baseline"]["hash"], "configuration_changed")
-    # Compose excludes replicas and dependencies from its service hash. Do
-    # not recreate a namespace owner or let 'up' create extra instances.
+    # Compose excludes replicas and dependencies from its service hash.
     services = loads(rt.command([*args, "config", "--format", "json"], timeout=15))["services"]
     spec = services[name]
-    require(spec.get("scale", 1) == 1 and spec.get("deploy", {}).get("replicas", 1) == 1
-            and all(s.get("network_mode") != "service:" + name for s in services.values()),
+    require(spec.get("scale", 1) == 1 and spec.get("deploy", {}).get("replicas", 1) == 1,
             "topology_changed")
+    # A single-service replacement cannot preserve both ends of a shared namespace.
+    for consumer, service in services.items():
+        for field in ("network_mode", "pid", "ipc", "uts"):
+            mode = service.get(field) or ""
+            if mode.startswith("service:"):
+                require(consumer != name and mode != "service:" + name, "topology_changed")
 
 
 def _healthy(conf, row):
