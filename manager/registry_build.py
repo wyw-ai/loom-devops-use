@@ -81,7 +81,7 @@ def private_source(db, actor, url, commit=None):
         raise Refusal("source_unavailable") from None
 
 
-def options(configs, grant, args, *, db=None, lookup=None):
+def options(configs, grant, args):
     fields(args, "intent target", "application package_kind registry limit cursor query area")
     require(grant.has("actions", "distribution_read"), "denied")
     require(args.get("package_kind", "app") in ("app", "bundle")
@@ -100,16 +100,10 @@ def options(configs, grant, args, *, db=None, lookup=None):
         if app and not packages:
             continue
         bound = cfg.get("github_app_sources", {})
-        pin = {}
         try:
-            if app:
-                if any(pkg in bound for pkg in packages):
-                    require(len(packages) == 1, "ambiguous_package_kind")
-                    pin = private_source(db, grant.actor, bound[packages[0]])
-                result = dist.remote(cfg, "build_options", application=app,
-                                     package_kind=args.get("package_kind", ""), **pin)
-            else:
-                result = dist.remote(cfg, "build_catalog")
+            # Options are retryable across replicas. No network checkout,
+            # GitHub App request or publisher-side plan is allowed here.
+            result = dist.remote(cfg, "build_catalog")
         except Refusal as exc:
             # A CI-only publisher may not provide the build protocol.
             code = "build_unavailable" if exc.code == "invalid_candidate" else exc.code
@@ -127,23 +121,36 @@ def options(configs, grant, args, *, db=None, lookup=None):
             if bool(source) != bool(item.get("github_app")) or source and source != item["repository"]:
                 continue
             if app:
-                require(not source or item["commit"] == pin.get("source_commit"), "invalid_candidate")
-                require(re.fullmatch("[0-9a-f]{64}", item["key"])
-                        and re.fullmatch("[0-9a-f]{40}", item["commit"]) and item["platforms"],
-                        "invalid_candidate")
+                require(item["platforms"], "invalid_candidate")
                 item["ref"] = prefix(rid, dist.identity(item)) + digest([grant.actor, cfg, item])
-                if not lookup:
-                    del item["key"]
-                elif lookup != item["ref"]:
-                    continue
             rows.append(item)
-    hint = ("用 ref 预览源码、提交和目标平台。构建只生成候选，之后再预览分发。" if app else
-            "选择配方，用 options(intent=build,target=registry,application=包名,package_kind=类型) 固定源码提交。")
+    hint = ("用 preview(ref) 读取并固定主线提交、版本和目标平台。构建只生成候选，之后再预览分发。" if app else
+            "用 options(intent=build,target=registry,application=包名,package_kind=类型) 选择配方，再预览提交。")
     if not rows:
         hint = (HINT.get(errors[0]["code"]) if errors else None) or (
             "没有匹配的构建配方。请核对软件源、包名及范围，或用 inspect(view=distribution) 查看现有候选。")
     return dist.page(rows, args, errors=errors, next="preview" if app and rows else "options" if rows else "inspect",
                      hint=hint)
+
+
+def pin_recipe(db, cfg, grant, offer):
+    recipe = {k: v for k, v in offer.items() if k not in ("registry", "intent", "target", "ref")}
+    try:
+        pin = private_source(db, grant.actor, recipe["repository"]) if recipe.get("github_app") else {}
+        result = dist.remote(cfg, "build_options", application=recipe["application"],
+                             package_kind=recipe["kind"], **pin)
+        if result.get("code"):
+            raise Refusal(result["code"])
+    except Refusal as exc:
+        raise Refusal(exc.code, hint=HINT.get(exc.code, HINT["build_unavailable"])) from None
+    require(len(result["items"]) == 1, "stale_option", hint=HINT["stale_option"])
+    selected, = result["items"]
+    require(all(selected.get(k) == value for k, value in recipe.items())
+            and (not pin or selected.get("commit") == pin["source_commit"]),
+            "stale_option", hint=HINT["stale_option"])
+    require(re.fullmatch("[0-9a-f]{64}", selected["key"])
+            and re.fullmatch("[0-9a-f]{40}", selected["commit"]) and selected["version"], "invalid_candidate")
+    return dict(offer, commit=selected["commit"], version=selected["version"]), selected["key"]
 
 
 def preview(db, configs, grant, args):
@@ -154,10 +161,10 @@ def preview(db, configs, grant, args):
             if ref.startswith(prefix(rid, package)):
                 kind, app = package.split("/", 1)
                 query = dict(intent="build", target="registry", registry=rid, package_kind=kind, application=app)
-                result = options({rid: cfg}, grant, query, db=db, lookup=ref)
-                require(result["items"], "stale_option", hint=HINT["stale_option"])
-                item, = result["items"]
-                key = item.pop("key")
+                result = options({rid: cfg}, grant, query)
+                offers = [item for item in result["items"] if item["ref"] == ref]
+                require(len(offers) == 1, "stale_option", hint=HINT["stale_option"])
+                item, key = pin_recipe(db, cfg, grant, offers[0])
                 plan = dict(actor=grant.actor, policy=digest(cfg), summary=item, key=key,
                             operation_id=new("reg-build-op"), plan_ref=new("reg-build-plan"), expires=now()+300000)
                 with db.atomic():
@@ -280,4 +287,4 @@ def interact(db, actor, action, args):
     grant, configs = build_scope(db, actor)
     if action == "preview":
         return preview(db, configs, grant, args)
-    return options(configs, grant, args, db=db)
+    return options(configs, grant, args)

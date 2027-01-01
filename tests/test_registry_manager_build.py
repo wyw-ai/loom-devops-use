@@ -105,7 +105,10 @@ class RegistrySourceBuild(unittest.TestCase):
             self.assertFalse(self.call("options", "second", intent="build", target="registry",
                                        application="files")["items"])
             reader.assert_not_called()
-            self.assertEqual(self.build(application="files")["errors"][0]["code"], "github_app_scope")
+            ref = self.choice()
+            reader.assert_not_called()
+            with self.assertRaisesRegex(Refusal, "github_app_scope"):
+                self.call("preview", ref=ref)
             self.assertEqual(reader.call_args.args[1], "example/packages")
 
     def test_revoked_binding_does_not_submit_or_leave_queued_operation(self):
@@ -159,7 +162,7 @@ class RegistrySourceBuild(unittest.TestCase):
         self.config["build_sources"]["app/files"] = [self.package["repository"]]
         self.t.write()
         self.choice()
-        self.option["packages"].append("app/other")
+        self.package["packages"].append("app/other")
         self.assertFalse(self.build(application="files")["items"])
 
     def test_subscription_filters_only_registry_builds_and_rechecks_plans(self):
@@ -195,11 +198,20 @@ class RegistrySourceBuild(unittest.TestCase):
         self.assertEqual(row["status"], "succeeded")
         self.assertEqual(digest(db.site()), site_hash)
 
+    def test_retryable_options_are_catalog_only_and_pin_once_at_preview(self):
+        ref = self.choice()
+        self.assertEqual([c.args[1] for c in self.requests.call_args_list], ["build_catalog"])
+        self.option["commit"] = "b"*40
+        plan = self.call("preview", ref=ref)
+        self.assertEqual(plan["commit"], "b"*40)
+        self.assertEqual([c.args[1] for c in self.requests.call_args_list].count("build_options"), 1)
+
     def test_stale_preview_and_revoked_access(self):
         ref = self.choice()
-        self.option["commit"] = "b"*40
+        self.option["repository"] = "https://github.com/other/packages"
         with self.assertRaisesRegex(Refusal, "stale_option"):
             self.call("preview", ref=ref)
+        self.option["repository"] = self.package["repository"]
         plan = self.preview()
         self.grant["approvals"] = []
         self.t.write()

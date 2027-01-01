@@ -138,7 +138,7 @@ DevOps OIApp 在未指定页大小时分别取 4 条目录、6 条候选、5 条
 | --- | --- |
 | `inspect(view="distribution", application="filesystem")` | 核对 `registries`、`can_publish` 和分平台 `items`。当前版本、提交、仓库与摘要在顶层，候选在 `candidate`。首次分发可没有已发布版本。App 的 `dependents` 为关联 Bundle，Bundle 的 `packages` 固定各成员的版本和摘要 |
 | `options(intent="build", target="registry")` | 查看可构建的配方和平台。按注册仓库、软件源、获准包范围和发布端配方过滤。可用 `query` 搜索。只列配方时不生成预览引用 |
-| `options(intent="build", target="registry", application="filesystem", package_kind="app", registry=…)` | 获取主线提交、目标版本、平台及涉及的包。多来源时先核对仓库和平台。按 `preview → apply → get_operation` 构建到候选区，核对成功状态和各平台摘要。如果操作范围仅限构建，到此结束 |
+| `options(intent="build", target="registry", application="filesystem", package_kind="app", registry=…)` | 选择本地已装配的配方，核对仓库、平台及涉及的包。预览时才读取并锁定主线提交和目标版本。按 `preview → apply → get_operation` 构建到候选区，核对成功状态和各平台摘要。如果操作范围仅限构建，到此结束 |
 | `options(intent="distribute", target="registry", registry=…, application="filesystem", package_kind="app")` | 只选获准的目标提交、版本和平台集合。已签收的单平台包可能仍缺其他平台。无匹配时报告所缺的候选或授权，不能擅自用部署更新或设备升级代替 |
 | `preview(ref=…)` | 使用本次候选的原始引用。核对 `items` 的平台、`previous`、新版本与 SHA-256，展开关联 Bundle 成员。只读时止步。仅 `state=ready` 且 `approval=approved` 并符合用户意图才可确认 |
 | `apply(plan_ref=…, confirm=true)` | 提交整批。按返回的有效期操作，当前为 300 秒。不可自行增删平台或 Bundle。计划过期或目标变化时重新检查和预览 |

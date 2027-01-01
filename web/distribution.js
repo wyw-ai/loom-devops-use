@@ -16,6 +16,7 @@ const distribution=(()=>{
   const explain=code=>({denied:'当前账号没有执行此项操作的权限。',stale_plan:'计划已变化，请重新预览。',
     build_unavailable:'暂无可用的源码构建服务，请检查软件包配方和构建节点。',build_busy:'构建节点忙，请稍后重试。',
     source_unavailable:'无法读取仓库主线，请检查软件源地址和仓库授权。',build_failed:'构建失败，请检查平台和工具链。',
+    github_app_scope:'请在「设置 → GitHub App 绑定」确认已允许读取该仓库。',github_source_too_large:'源码归档超过 64 MiB，请使用已授权的 CI 候选。',
     plan_expired:'计划已过期，请重新预览。',publication_failed:'整批分发未完成，请核对各制品的回执。',
     immutable_conflict:'这个版本已有不同内容。请用新版本号重新构建。',invalid_candidate:'候选制品校验失败，请核对来源和构建产物。',unpublished_dependency:'请先发布 Bundle 引用的子包。',
     unmanaged_dependency:'关联 Bundle 未纳入管理，请核对仓库配置。',
@@ -83,7 +84,8 @@ const distribution=(()=>{
         const plan=await request('preview',{ref:offer.ref});
         if(!open(panel))return;
         if(plan.state!=='ready'||!plan.plan_ref||plan.approval!=='approved')throw Error(plan.hint||'此计划尚未获准构建。');
-        if(['registry','kind','application','commit','version','repository','publisher'].some(k=>offer[k]!==plan[k])||
+        if(['registry','kind','application','repository','publisher'].some(k=>offer[k]!==plan[k])||
+            !plan.commit||!plan.version||['platforms','packages'].some(k=>JSON.stringify(offer[k])!==JSON.stringify(plan[k]))||
             plan.intent!=='build'||plan.target!=='registry')throw Error('构建来源已变化，请重新选择。');
         const confirm=button('确认构建',async()=>{
           confirm.disabled=true;
@@ -104,7 +106,7 @@ const distribution=(()=>{
           node('div','dist-bottom',button('取消',()=>$('picker').close()),confirm));
       }catch(e){displayError(panel,e)}
     };
-    panel.append(node('p','hint',scope.application?'正在读取最新提交…':'正在获取可构建的软件包…'));
+    panel.append(node('p','hint','正在获取可构建的软件包…'));
     try{
       const result=await request('options',{intent:'build',target:'registry',...scope,limit:50});
       if(!open(panel))return;
