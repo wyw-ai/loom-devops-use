@@ -150,6 +150,8 @@ OIC Bundle 使用同一审批边界，但 `package` 必须写成 `bundle:<code>`
 
 同一台机器上的既有 OIC 也可使用 `local` 绑定，由 Manager 通过受控的本机 CLI 操作；CLI 可以由部署包装为受审计的 `docker exec`，但站点仍须使用 Host、channel、包、实例和不可变制品的精确绑定。首次接入已安装包时必须给单元配置 `adoption: {"sha256":"…","revision":"…"}`，且首次 `apply` 的制品目录摘要、包来源、实例 owner 和实时 revision 全部一致。它只登记现有状态，不会补写 Service、改配置或重启实例；未显式配置或任一指纹不符都会拒绝。之后通过同一站点版本升级，不得手工编辑 OIC 或 Manager 的接收记录。
 
+单包 adoption 的包来源可以是受批准清单 `app.yaml`，也可以是 OIC 初次安装时记录的所在目录；两种形式都必须解析到同一目录，且目录快照与实时包内容一致。其他路径、符号链接或额外实例仍然拒绝。
+
 本机 Bundle 使用相同 `local` 绑定与 adoption 机制，`releases` 指向 `bundle.yaml`。升级仍以 `upgrade_instances` 审批整个受影响集合，但只停止 Bundle 声明的 local 管理实例，由其正常释放托管子实例，绝不单独停止 `manager:*` 子实例。当前本机 Bundle 支持 apply/probe/start/stop/restart；卸载继续走人工审核的 Workspace 交接，避免把业务工作区误当普通包删除。
 
 Bundle 升级先核对 dry-run 的成员包和全部待停实例。站点必须用 `upgrade_instances` 明确批准这次计划允许停止的管理实例及托管子实例；出现任何额外实例都会在停止前拒绝。卸载只移除 Bundle 管理实例和 Bundle 记录，OIC 保留成员包及工作区文件，不递归删除业务数据。离线 Bundle 暂不支持 `registry_releases`，以免把 Bundle 审批与子包 Registry 来源混为一谈。

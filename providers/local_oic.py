@@ -67,7 +67,8 @@ def _check_status(status, local):
 def _installed_version(conf, package, source):
     """Resolve a reported path to one pre-approved release. Never open the reported path."""
     matches = [version for version, path in conf["releases"].items()
-               if isinstance(path, str) and str(Path(path)) == source]
+               if isinstance(path, str)
+               and source in (str(Path(path)), str(Path(path).parent))]
     require(len(matches) == 1, "unexpected_package")
     validate(conf, package, matches[0])
     return matches[0]
@@ -258,7 +259,10 @@ def _reconcile(conf, intent, package, digest, rollout):
 
         def matches(item):
             return (view["sha256"] == item["sha256"] and item["digest"] in releases
-                    and view["source"] == str(Path(releases[item["digest"]])))
+                    and view["source"] in (
+                        str(Path(releases[item["digest"]])),
+                        str(Path(releases[item["digest"]]).parent),
+                    ))
 
         # A lost response must not let us adopt an arbitrary revision. Only
         # promote the exact package + instance transition precomputed by OIC.
