@@ -10,7 +10,7 @@ import psycopg
 
 from executor.jobs import drain, recover
 from manager.api import call
-from manager.state import Store
+from manager.state import Store, now
 from sdk.contract import Refusal, compact, loads, require
 from sdk.manifest import snapshot
 
@@ -60,6 +60,53 @@ def main():
         run(db, o)
     finally:
         db.close()
+
+
+def recover_operation(db, operation_id):
+    """Close or recover one uncertain mutation without widening its authority."""
+    job = db.get("operation", operation_id)
+    plan = db.get("plan", job["plan_ref"])
+    require(
+        job["status"] in ("unknown", "waiting", "running")
+        and job["action"] in ("publish", "deploy", "rollback"),
+        "cannot_recover",
+    )
+    old = db.get("deployment", job["deployment"], False)
+    if old and old["state"] == "removed":
+        old = None
+    require(not [key for key in db.pending() if key != operation_id], "busy")
+    bound = plan["bound"]["deployed"]
+    require(
+        old
+        and old["deployment"] == bound["deployment"]
+        and old["release_id"] == bound["release_id"]
+        and old["state"] == "running",
+        "cannot_recover",
+    )
+    touched = job.get("touched")
+    if not touched:
+        require(
+            not job.get("preparing_resources")
+            and not any(step.get("step") in ("switching", "recovering", "recovered")
+                        for step in job.get("steps", [])),
+            "cannot_recover",
+        )
+        job.update(
+            status="failed",
+            finished=now(),
+            code=job.get("code", "provider_failed"),
+            recovery="not_started",
+            actual=old["release_id"],
+            health=old.get("health", "unknown"),
+        )
+        job["steps"].append(dict(at=now(), step="manual_resolution", touched=0))
+        db.put("operation", operation_id, job)
+        return job
+    # Observation refreshes and release-ledger growth change the site hash but do
+    # not change this deployment's authority. The target check above is the
+    # authority fence; recover still verifies and restores the prior release.
+    recover(db, db.site(), job, old, bound, "manual_recovery")
+    return job
 
 
 def run(db, o):
@@ -130,23 +177,7 @@ def run(db, o):
         return
     if o.command == "recover":
         with db.leader():
-            job = db.get("operation", o.args[0])
-            plan = db.get("plan", job["plan_ref"])
-            from sdk.contract import digest
-
-            require(
-                job["status"] in ("unknown", "waiting", "running")
-                and "touched" in job
-                and job["action"] in ("publish", "deploy", "rollback")
-                and plan["site_hash"] == digest(db.site()),
-                "cannot_recover",
-            )
-            old = db.get("deployment", job["deployment"], False)
-            if old and old["state"] == "removed":
-                old = None
-            recover(
-                db, db.site(), job, old, plan["bound"]["deployed"], "manual_recovery"
-            )
+            job = recover_operation(db, o.args[0])
             print(compact(job))
         return
     if o.command == "approve":
