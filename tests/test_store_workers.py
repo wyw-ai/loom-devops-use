@@ -92,6 +92,23 @@ class MixedStore(unittest.TestCase):
         self.assertEqual([s["state"] for s in steps if s["kind"] == "oiapp"], ["skipped", "skipped"])
         self.assertEqual(steps[-1]["code"], "store_dependency_failed")
 
+    def test_worker_must_bind_to_chosen_service_before_install(self):
+        from manager.plan import deployment_ref
+        self.t.finish_placement(self.t.preview(), "first")
+        self.t.env["slots"]["independent"] = dict(self.t.t.slot, data={})
+        request = dict(sample=dict(strategy="new"))
+        listener = self.target["packages"]["private/listener"]
+        listener["services"] = dict(sample=dict(deployment=deployment_ref("team", "primary"), config={"db": "old"}))
+        self.t.t.write()
+        blocked = self.preview(placement=request, allow_partial=True)
+        self.assertEqual(blocked["state"], "blocked")
+        self.assertEqual(blocked["steps"][2]["code"], "store_binding_unconfirmed")
+        self.assertFalse(self.workers)
+        listener["services"]["sample"].update(deployment=deployment_ref("team", "independent"), config={"db": "new"})
+        self.t.t.write()
+        self.t.finish_placement(self.preview(placement=request), "second")
+        self.assertEqual(self.workers["listener"]["db"], "new")
+
     def test_change_in_host_policy_invalidates_plan(self):
         self.t.advance(self.t.preview()["steps"])
         drain(self.t.db)

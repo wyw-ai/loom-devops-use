@@ -2,6 +2,8 @@
 
 ## 应用商店
 
+应用部署按 `preview(ref, bindings={"cache":{"strategy":"new"},"database":{"strategy":"reuse","ref":"候选引用"}})` 预览。服务额外占用运行位置时，核对 `supply_options` 并单独发布提供方，健康后用返回的 `binding` 重新预览消费者。预览服务依赖、持久卷与设备身份的规则见[逐项选择](runtime.md#placement)。只有获准的运行位置才能保留旧状态。商店以 `changes.placement` 指定每个服务的选择。
+
 从 `inspect(view="store")` 查看软件源、可见环境、节点和条目。用完整 key 选取 `options(intent="install")` 的候选，再预览。用 `history(view="store")` 找回本人操作。软件源的订阅和同步另行确认。详细流程见[商店操作](app-center.md)与[节点配置](store-nodes.md)。
 
 <a id="build-use"></a>

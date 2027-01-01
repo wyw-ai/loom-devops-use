@@ -78,8 +78,8 @@ CHANGES = {
     "save_project": ("mode project source", "manifest expected_revision"),
     "remove_project": ("project expected_revision", ""),
     "build": ("project revision", ""),
-    "publish": ("revision", "deployment project environment name bindings ingress"),
-    "deploy": ("release_id", "deployment project environment name bindings ingress"),
+    "publish": ("revision", "deployment project environment name bindings state_mounts ingress"),
+    "deploy": ("release_id", "deployment project environment name bindings state_mounts ingress"),
     "rollback": ("deployment release_id", ""),
     "change_runtime": ("deployment intent", "replicas rolling"),
     "set_ingress": ("deployment", "expected_revision add update remove"),
@@ -111,7 +111,7 @@ def check(action, args, preflight=False):
             fields(value, "", "deployment project environment")
             require(len(value) == 1)
             label(next(iter(value.values())))
-        elif key in ("input", "bindings", "changes", "rolling"):
+        elif key in ("input", "bindings", "state_mounts", "changes", "rolling"):
             require(type(value) is dict)
         elif key in ("ingress", "add", "update", "remove"):
             require(type(value) is list and 0 < len(value) <= 64)

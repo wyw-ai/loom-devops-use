@@ -60,6 +60,14 @@ LIST = dict(type="array", items={"type": "object"}, minItems=1, maxItems=64)
 PACKAGE = dict(registry=string("分发仓库 ID，查所有授权仓库可省略"),
                package_kind=string("Registry 构建、分发时的类型，OIApp 选 app，Bundle 选 bundle","app","bundle"))
 REF = dict(operation_id=string(), plan_ref=string())
+def state_mounts():
+    return dict(type="object", description="按 state_choices 的单元和逻辑名称分别选择持久卷、设备身份。只传策略和候选 ref，不传路径或凭据。",
+                additionalProperties=dict(type="object", additionalProperties=dict(
+                    type="object", additionalProperties=False, required=["strategy"],
+                    properties=dict(strategy=string("沿用、复用已有或独立新建", "auto", "reuse", "new"),
+                                    ref=string("复用状态的候选引用")))))
+
+
 TOOLS = {
     "docs": action(
         "只读 DevOps 开发规范。开发应用用 docs(doc='guide') 查 deployment.yaml、依赖绑定和来源发布规则。"
@@ -110,7 +118,12 @@ TOOLS = {
         artifact=string("connect 使用 github_actions 时必填准确产物名"),
         port=dict(type="integer", minimum=1, maximum=65535, description="仅 github_port_required 时补充。"),
         revision=string("仅改选其他源码版本才填"), manifest=string("仅登记或明确要求更改路径时填写"),
-        bindings=dict(type="object", description="仅按预检依赖提示指定"),
+        bindings=dict(type="object", description="按 dependency_choices 中的 dependency 逐项指定。省略自动装配，reuse 复用候选，new 独立新建。若有 supply_options，先确认并发布提供方，健康后按 binding 重新预览。",
+                      additionalProperties=dict(type="object", additionalProperties=False,
+                          properties=dict(strategy=string("默认自动", "auto", "reuse", "new"),
+                                          mode=string("候选绑定方式", "host", "dedicated", "shared", "external"),
+                                          ref=string("复用时指定候选引用")))),
+        state_mounts=state_mounts(),
         rolling=dict(type="object", description="仅 scale 候选支持时可选。省略沿用策略，按候选 defaults 调整。",
                      properties={name: dict(type="integer",minimum=int(name == "drain_timeout")) for name in
                                  ("max_unavailable","max_surge","min_ready_seconds","drain_timeout")},
@@ -124,6 +137,10 @@ TOOLS = {
                         "仅候选注明 parameter=changes 或维护策略时填写。github_register 只需填 repository，GitHub 应用的 app_edit 沿用已登记的仓库地址。按候选选填 branch、build_provider、workflow、artifact。"
                         "gateway_attach 传 resources 数组，空数组只关联。gateway_adopt 和 gateway_release 只选候选列出的资源键，gateway_detach 传空对象。edge_add 关联环境、line_bind 建立或切换线路时，transport 按候选选择，省略则沿用已有方式或站点默认。",
             properties=dict(
+                placement=dict(type="object", description="仅商店安装，按服务条目 ID 独立指定策略。默认自动，复用按 placement.candidates 选，独立新建不得指定旧实例。",
+                               additionalProperties=dict(type="object", required=["strategy"], additionalProperties=False,
+                                  properties=dict(strategy=string("安装策略", "auto", "reuse", "new"),
+                                                  ref=string("复用目标的候选引用"), state_mounts=state_mounts()))),
                 selections=dict(type="object", description="商店安装按步骤 id 选择该步骤 candidates 中的 ref。",
                                 additionalProperties=dict(type="string", minLength=1, maxLength=127)),
                 inputs=dict(type="object", description='商店安装按步骤 id 和 inputs 中的 key 填非敏感标识，如 {"notify":{"agent_id":"runner-1"}}。勿传凭据。',

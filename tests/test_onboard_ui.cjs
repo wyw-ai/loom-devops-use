@@ -100,6 +100,8 @@ async function mockSite(page,scenario) {
       if (input.domain === 'taken.example.com') return reply({error: 'domain_conflict'}, 409);
       return reply({
         ...repo, ...service,...settings,...input, domain: input.domain, updating: published,
+        dependency_choices:input.repository?[]:[{dependency:'cache',kind:'resource',options:['auto','reuse','new'],
+          strategy:input.bindings?.cache?.strategy||'auto',ref:'pool-a',candidates:[{ref:'pool-a',mode:'shared',name:'现有缓存'}]}],
         entry_routes: input.domain?[{protocol:'https',port:443,domain:input.domain,path:'/',edges:['east'],policy:'round_robin'}]:[],
         plan_ref: 'plan-' + inputs(action).length, expires_in_seconds: 300, expires_at: Date.now() + 300000,
       });
@@ -214,6 +216,12 @@ async function run(page, scenario) {
     await review();
     assert.deepEqual(inputs('preview_github'),[{project:repo.project,environment:base.environment}]);
     assert.match(await el('planView').innerText(),/不新增公网地址/);
+    await el('planView').getByText('调整装配方式').click();
+    assert.ok(await el('confirm').isHidden());
+    await el('fields').locator('[data-dependency="cache"]').selectOption({index:1});
+    await review();
+    assert.deepEqual(inputs('preview_github').at(-1).bindings,{cache:{strategy:'reuse',mode:'shared',ref:'pool-a'}});
+    assert.match(await el('planView').innerText(),/复用已有 · 现有缓存/);
     await close('editor');
     await el('back').click();
     await el('list').locator('.app-name').filter({hasText:repo.project}).click();

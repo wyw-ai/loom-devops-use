@@ -38,7 +38,8 @@ def _acquire(db, site, data, actor, target, version, index):
     # The normal fingerprint includes every other deployment and the full
     # materialized site. Those change after each sibling in a suite. Pin the
     # specific operation (including all bindings and source digests) instead.
-    effect = {k: v for k, v in publication["effect"].items() if k != "fingerprint"}
+    effect = {k: v for k, v in publication["effect"].items()
+              if k not in ("fingerprint", "dependency_choices", "state_choices")}
     witness = digest([record, effect, publication["args"], publication["bound"],
                       data["slots"][publication["deployment"]]])
     return expanded, record, publication, witness
@@ -57,6 +58,8 @@ def _plan(catalog, site, data, target, version, policy, step, context):
     slot = "git-" + app
     ref = deployment_ref(env, slot)
     step.update(application=app, slot=slot, source="github-" + app, revision=version["revision"])
+    if step.get("placement", {}).get("strategy") == "new":
+        require(ref not in slots and not db.get("deployment", ref, False), "store_new_slot_required")
     if ref in slots:
         index = slots[ref]["index"]
     else:
@@ -70,7 +73,8 @@ def _plan(catalog, site, data, target, version, policy, step, context):
     _, _, publication, witness = _acquire(db, site, data, actor, target, version, index)
     step.update(state="install", deployment=ref,
                 assembly=_public_assembly(publication["effect"]["assembly"]),
-                _github=dict(target=target, version=version, policy=policy, index=index, witness=witness))
+                _github=dict(target=target, version=version, policy=policy, index=index, witness=witness,
+                             bindings=publication["effect"].get("bindings", {})))
     projects.add(app)
     reserved.add((host, index))
 
@@ -150,6 +154,9 @@ def submit(db, actor, environment, step, key):
             "request_conflict")
     site, data = db.before_intake(), intake._catalog(db)
     require(digest(site) == saved["policy"], "stale_plan")
+    if step.get("placement", {}).get("strategy") == "new":
+        require(step["deployment"] not in data["slots"] and not db.get("deployment", step["deployment"], False),
+                "store_new_slot_required")
     require(not db.pending(), "busy")
     expanded, record, publication, witness = _acquire(
         db, site, data, actor, target, saved["version"], saved["index"])

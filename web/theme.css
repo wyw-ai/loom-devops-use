@@ -1009,6 +1009,9 @@ pre{max-height:315px;overflow:auto;padding:16px;white-space:pre-wrap;overflow-wr
 .store-steps li{padding-block:12px;font-size:13px;align-items:flex-start;flex-wrap:wrap;row-gap:8px}
 .store-steps .grow{overflow-wrap:anywhere}
 .store-steps select{flex:0 0 100%;font-size:13px;text-overflow:ellipsis}
+.placement-fields,.store-steps .state-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:12px;width:100%}
+.placement-fields label,.store-steps .state-choices label{min-width:0;overflow-wrap:anywhere;font-size:13px}
+.placement-fields select,.store-steps .state-choices select{display:block;width:100%;margin-top:5px;text-overflow:ellipsis}
 .store-steps li+li{border-top:1px solid var(--line)}
 .store-steps small{margin-top:5px;line-height:1.55}
 .store-steps .badge{font-size:12px}

@@ -245,7 +245,9 @@ def options(db, actor, args):
                                             environment=target, source_id=src["id"], version=item["version"],
                                             parameter="changes", optional=["mode"] + (["allow_partial"] if item["kind"] == "suite" else [])
                                             + (["node"] if item["kind"] != "app" and not node else [])
-                                            + (["selections", "inputs"] if item["kind"] != "toolkit" else []),
+                                            + (["selections", "inputs"] if item["kind"] != "toolkit" else [])
+                                            + (["placement"] if item["kind"] == "suite" or item["kind"] == "app"
+                                               and not item.get("source", {}).get("package_kind") else []),
                                             **({"node":node} if node else {})))
         if intent == "install":
             choices.sort(key=_install_order)
@@ -257,7 +259,8 @@ def options(db, actor, args):
             db.put("store_choice", choice["ref"], dict(choice, actor=actor, scope=scope, expires=now()+TTL))
     result.update(**recommendation, next="preview" if choices else "stop", hint=(
         "核对环境后用 preview(ref)。同一环境可并行预览，安装请串行提交。默认复用，no_change 时无需提交。"
-        "有歧义时按步骤 candidates 选，重试 preview(ref,changes={selections:{条目id:候选ref}})。缺少标识时补 changes.inputs[条目id]。明确升级或修复时传 changes.mode=update 或 repair。"
+        "安装时逐项用 changes.placement[条目id] 指定 strategy=auto 自动、reuse 仅复用或 new 独立新建。"
+        "指定复用实例时同时填步骤 placement.candidates 中的 ref。其他候选用 changes.selections[条目id]，缺少标识时补 changes.inputs[条目id]。明确升级或修复时传 changes.mode=update 或 repair。"
         "缺少必要输入时停止。仅对套件且用户允许跳过缺项时传 changes.allow_partial=true。工具包和单应用省略该字段。"
         if choices and intent=="install" else "添加用 changes.url，固定分支或完整提交用 changes.revision。"
         if choices else "请用 inspect(view=store) 核对软件源、条目和目标环境。"))
@@ -269,7 +272,7 @@ def _steps(steps):
     for row in steps:
         out = {k: row[k] for k in ("id","kind","name","state","code","application","deployment",
                                    "revision","operation_id","requires","missing","node","release_id",
-                                   "source","slot","assembly","hint","candidates","selected","image","repository",
+                                   "source","slot","assembly","hint","placement","candidates","selected","image","repository",
                                    "management","inputs","registry","package_kind","distribution_version",
                                    "publisher","instance_ref","delivery_action","delivery_stage","registered","delivery") if k in row}
         state = row["state"]
@@ -301,7 +304,8 @@ def preview(db, actor, args):
         if source.get("local_recipes") and choice["intent"] in ("store_add", "store_sync"):
             result["hint"] = "确认即信任所列固定源码在本机运行。仅在安装时按需构建，不会自动安装或改动现有部署。"
     else:
-        fields(changes, "", "mode node allow_partial selections inputs")
+        fields(changes, "", "mode node allow_partial selections inputs placement")
+        require(isinstance(changes.get("placement", {}), dict), "invalid_input")
         env = choice["environment"]
         require(env in envs, "denied")
         grant.check("preflight", {"environment":env})
@@ -317,7 +321,7 @@ def preview(db, actor, args):
                 and (not partial or item["kind"]=="suite"), "invalid_install_mode")
         result = store_install.preview(db, actor, item, items, env, node, mode=mode, allow_partial=partial,
                                        subscription=source, inputs=changes.get("inputs"),
-                                       selections=changes.get("selections", {}))
+                                       selections=changes.get("selections", {}), placement=changes.get("placement", {}))
         if pending := result.pop("_native", {}):
             plan["_native"] = pending
         steps = result.pop("steps")

@@ -2,6 +2,7 @@
 
 import os
 import re
+import shlex
 import shutil
 import ssl
 import subprocess
@@ -363,9 +364,12 @@ def config_for(env, ref, release):
             replicas.validate(conf, _shape(doc, name))
         elif unit["provider"] == "docker" and "observation" in conf:
             require(slot.get("adopt_only"), "adoption_blocked")
+        elif unit["provider"] == "docker" and conf.get("healthcheck") == "docker":
+            _private_docker(conf)
         elif unit["provider"] == "docker":
             require(
-                conf.get("url")
+                not {"healthcheck", "health_argv", "network", "tmpfs_mib"} & conf.keys()
+                and conf.get("url")
                 and 0 < int(conf["port"]) <= 65535
                 and 0 < int(conf["container_port"]) <= 65535,
                 "probe_missing",
@@ -388,6 +392,92 @@ def config_for(env, ref, release):
 
 def docker_name(deployment, unit):
     return "ld-" + digest([deployment, unit])[:26]
+
+
+def _discard_container(row, stateful):
+    """Keep mounts and let the application flush before releasing its exclusive state."""
+    if stateful:
+        if row["State"]["Running"]:
+            docker("stop", "--time", "-1", row["Id"])
+        docker("rm", row["Id"])
+    else:
+        docker("rm", "-f", row["Id"])
+
+
+def _ephemeral_mounts(conf):
+    """Site-approved writable scratch space, always cleared on restart."""
+    from providers.state_mounts import _path, _overlap
+    if "tmpfs_mib" not in conf:
+        return {}
+    config = conf["tmpfs_mib"]
+    require(type(config) is dict, "invalid_tmpfs")
+    targets = [_path(t, target=True) for s in conf.get("state_mounts", {}).values()
+               for t in s.get("targets", [s.get("target")])]
+    result = {}
+    for target, size in config.items():
+        path = _path(target, target=True)
+        require(type(size) is int and 1 <= size <= 65536, "invalid_tmpfs")
+        require(not any(_overlap(path, old) for old in targets), "overlapping_state_targets")
+        targets.append(path)
+        result[target] = f"size={size}m,mode=1777"
+    return result
+
+
+def _private_docker(conf):
+    """Site-only Docker health probe. No published ports or caller command."""
+    require(not {"url", "port", "container_port"} & conf.keys(), "invalid_probe")
+    network = conf.get("network")
+    args = []
+    for target, opts in _ephemeral_mounts(conf).items():
+        args.extend(["--tmpfs", f"{target}:{opts}"])
+    if "network" in conf:
+        require(isinstance(network, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,126}", network)
+                and network not in ("bridge", "host", "default"), "invalid_replica_network")
+        if network == "none":
+            require(not any(s.get("kind") == "identity" for s in conf.get("state_mounts", {}).values()),
+                    "invalid_state_identity")
+        args.extend(["--network", network])
+    if "health_argv" in conf:
+        argv = conf["health_argv"]
+        require(type(argv) is list and 0 < len(argv) <= 64 and all(
+            isinstance(a, str) and 0 < len(a) <= 1024 and not re.search(r"[\x00-\x1f]", a)
+            for a in argv), "invalid_probe")
+        args.extend(["--health-cmd", shlex.join(argv), "--health-interval", "2s",
+                     "--health-timeout", "5s", "--health-retries", "5"])
+    return args
+
+
+def _private_network(conf, row=None):
+    network = conf.get("network")
+    if network and network != "none":
+        actual = docker("network", "inspect", "--format", "{{.Internal}} {{.Driver}} {{.Name}}", network)
+        require(actual == "true bridge " + network, "invalid_replica_network")
+    if row:
+        host = row["HostConfig"]
+        require((host.get("Tmpfs") or {}) == _ephemeral_mounts(conf), "state_mount_changed")
+        require(not host.get("PortBindings") and not host.get("PublishAllPorts")
+                and host["NetworkMode"] in ([network] if network else ["default", "bridge"])
+                and set(row["NetworkSettings"]["Networks"]) == {network or "bridge"}, "network_changed")
+
+
+def private_ready(conf, name, row, wait):
+    """Keep checking the same instance. A running process alone is never readiness."""
+    cid, image = row["Id"], row["Image"]
+    deadline = time.monotonic() + min(wait, 120)
+    while True:
+        require(row and row["Id"] == cid and row["Image"] == image, "unexpected_instance")
+        require(row["State"]["Running"], "health_failed")
+        if "health_argv" in conf:
+            require(row["Config"].get("Healthcheck", {}).get("Test")
+                    == ["CMD-SHELL", shlex.join(conf["health_argv"])], "invalid_probe")
+        health = row["State"].get("Health", {}).get("Status")
+        require(health, "probe_missing")
+        if health == "healthy":
+            _private_network(conf, row)
+            return row
+        require(time.monotonic() < deadline, "health_failed")
+        time.sleep(.5)
+        row = current(name)
 
 
 def current(name):
@@ -479,22 +569,39 @@ def action(site, slot, dep, release, name, intent, key):
         from providers import replicas
         replicas.action(site, dep, name, conf, intent, artifact, _shape(spec["document"], name))
     elif unit["provider"] == "docker":
+        from providers import state_mounts
         cname = docker_name(dep["deployment"], name)
         row = current(cname)
+        mounts = {"/run/loom/" + key: (str(source), False) for key, source in files.items()}
+        entries = state_mounts.layout(dep, name, conf, mounts)
+        if entries and row:
+            state_mounts.verify(entries, row, mounts)
         if intent == "stop":
             if row and row["State"]["Running"]:
                 docker("stop", cname)
             return
         if intent == "undeploy":
             if row:
-                docker("rm", "-f", cname)
+                _discard_container(row, entries)
             return
+        private = conf.get("healthcheck") == "docker"
+        network_args = _private_docker(conf) if private else [
+            "-p", "127.0.0.1:%d:%d" % (conf["port"], conf["container_port"])]
         if intent != "probe":
+            if private:
+                _private_network(conf, row)
+                if "health_argv" not in conf and (not row or row["Image"] != artifact):
+                    test = docker("image", "inspect", "--format",
+                                  "{{if .Config.Healthcheck}}{{json .Config.Healthcheck.Test}}{{end}}", artifact)
+                    health_test = test and loads(test)
+                    require(health_test and health_test[0] in ("CMD", "CMD-SHELL"), "probe_missing")
+            state_mounts.prepare(entries, row, mounts,
+                                 initial=intent == "apply" and dep.get("state") == "new")
             if row and row["Image"] != artifact:
-                docker("rm", "-f", cname)
+                _discard_container(row, entries)
                 row = None
             if not row:
-                flags = []
+                flags = state_mounts.flags(entries)
                 for alias, source in files.items():
                     target = "/run/loom/" + alias
                     flags.extend(("--mount", f"type=bind,source={source},target={target},readonly",
@@ -510,9 +617,7 @@ def action(site, slot, dep, release, name, intent, key):
                     "no-new-privileges",
                     "--pull",
                     "never",
-                    "-p",
-                    "127.0.0.1:%d:%d" % (conf["port"], conf["container_port"]),
-                    *flags, artifact,
+                    *network_args, *flags, artifact,
                 )
             elif intent == "restart":
                 docker("restart", cname)
@@ -522,7 +627,12 @@ def action(site, slot, dep, release, name, intent, key):
         require(
             row and row["State"]["Running"] and row["Image"] == artifact, "wrong_image"
         )
-        probe(conf["url"], slot.get("wait", 12))
+        if private:
+            row = private_ready(conf, cname, row, slot.get("wait", 12))
+        if entries:
+            state_mounts.verify(entries, row, mounts)
+        if not private:
+            probe(conf["url"], slot.get("wait", 12))
     elif unit["provider"] == "oic" and conf.get("local"):
         from providers import local_bundle, local_oic, official_apps
         item = spec["document"]["artifacts"][unit["artifact"]]

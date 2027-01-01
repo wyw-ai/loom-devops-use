@@ -9,8 +9,8 @@ from sdk.generate import TOOLS
 EDITABLE = {
     "save_project": "manifest",
     "build": "revision",
-    "publish": "revision domain bindings ingress",
-    "deploy": "domain bindings ingress",
+    "publish": "revision domain bindings state_mounts ingress",
+    "deploy": "domain bindings state_mounts ingress",
     "change_runtime": "replicas rolling",
     "set_ingress": "domain add update remove",
     "set_policy": "changes",
@@ -89,6 +89,16 @@ HINT = {
     "read_only": "当前身份只可预览，联系有相应变更权限的操作者。",
     "invalid_path": "检查来源内的清单路径，登记时可指定 manifest。",
     "binding_required": "按 dependency 与候选补充 bindings。存在多解时先询问。",
+    "invalid_strategy": "请选择 auto、reuse 或 new。独立新建不能同时传已有引用。",
+    "reuse_unavailable": "指定复用的服务不可用。核对环境、授权、版本与健康后重试，未自动新建。",
+    "independent_unavailable": "当前绑定或模板不支持独立新建。需另选空位或先交接原有绑定。",
+    "new_provider_required": "请先在独立位置发布提供方，健康后按返回的 binding 重新预览。",
+    "state_selection_required": "请分别确认数据和设备身份。按 state_choices 填 state_mounts[unit][key]，复用时指定候选 ref。",
+    "invalid_state_selection": "只能选择本单元已核准的数据或身份，独立新建不填 ref。",
+    "state_change_requires_handoff": "已运行的部署不能直接更换数据或身份，请先备份并完成交接。",
+    "state_mount_changed": "挂载来源或设备身份有变化，请核对原绑定后重新预览。",
+    "state_in_use": "原数据或身份仍在使用，不能同时启动两个实例。请先完成交接。",
+    "state_requires_single_instance": "该运行位置有独占的持久数据或设备身份，仅支持单实例。",
     "missing_resource": "环境中没有可用的授权供给，请先核对能力、授权或部署提供方。不要改用其他环境。",
     "dependency_in_use": "仍有使用者或未处置的分配，请先核对环境内的资源关系。",
     "allocation_review_required": "需要先核对原有分配、数据归属与提供方，不能改用空资源。",
@@ -164,17 +174,43 @@ def prepare(db, site, grant, args):
             return dict(result, state="blocked", code="adoption_blocked", hint=item["hint"])
         return dict(result, state="blocked", code="read_only")
     result.update(preview(db, site, grant, dict(action=action, input=inputs), registration=create))
-    if result.pop("needs_allocation", False):
-        choices = catalog.supply_options(item["environment"], item["name"], result["required_capabilities"])
+    return supply(catalog, item["environment"], item["name"], result) if "supply_for" in result else finish(result)
+
+
+def supply(catalog, environment, name, result):
+    result.pop("needs_allocation", None)
+    need = result.pop("supply_for", None)
+    if need:
+        choices = catalog.supply_options(environment, name, need,
+                                         independent=result.get("code") == "new_provider_required")
         if not choices:
             result.update(next="stop", hint="当前环境没有满足全部条件的授权供给。请说明缺项或容量，"
                           "等待资源就绪，不要猜绑定或改用其他环境。")
         else:
             result.update(supply_options=choices, next="confirm_provider",
                           hint="获准的提供方需要单独部署。先确认额外资源和运行成本，获准后预览提供方，"
-                               "待就绪后重新预览原申请。")
+                               "健康后把该项的 binding 原样放到原申请 bindings[dependency]，重新预览。")
+    return finish(result)
+
+
+def finish(result):
     if result["state"] == "ready":
         result["next"] = ("apply" if result["approval"] == "approved" else "await_approval")
+    return result
+
+
+def github_placement_error(db, actor, draft, error):
+    """The console and OI preview share the same GitHub placement response."""
+    if "dependency_choices" not in error.details:
+        raise error
+    result = dict(state="blocked", code=error.code, hint=HINT.get(error.code, error.code),
+                  **{k: v for k, v in error.details.items() if k in (
+                      "missing", "candidates", "share", "dependency", "dependency_choices", "supply_for")})
+    if "supply_for" in result:
+        with db.atomic():
+            site = db.site()
+            return supply(Catalog(db, site, Grant(site, actor)), draft["environment"],
+                          "git-" + draft.get("project", ""), result)
     return result
 
 
@@ -432,9 +468,9 @@ def interact(db, actor, action, args, request=None):
     if action == "preview" and (label(args["ref"]).startswith("connect-") or
                                 args["ref"].split("-")[-1].startswith("git")):
         if args["ref"].startswith("connect-"):
-            fields(args, "ref repository", "domain application port " + " ".join(intake.BUILD_FIELDS))
+            fields(args, "ref repository", "domain application port bindings " + " ".join(intake.BUILD_FIELDS))
         else:
-            fields(args, "ref", "domain")
+            fields(args, "ref", "domain bindings")
         with db.atomic():
             site = db.site()
             grant = Grant(site, actor)
@@ -447,10 +483,12 @@ def interact(db, actor, action, args, request=None):
         try:
             result = public_names(intake.preview(db, actor, draft, expected_revision=item.get("revision")))
         except Refusal as error:
+            if "dependency_choices" in error.details:
+                return github_placement_error(db, actor, draft, error)
             if error.code not in HINT:
                 raise
-            return dict(state="blocked", code=error.code, hint=HINT[error.code],
-                        **{k:v for k,v in error.details.items() if k in ("missing","candidates","share","dependency")})
+            return dict(state="blocked", code=error.code, hint=HINT.get(error.code, error.code),
+                        **{k:v for k,v in error.details.items() if k in ("missing","candidates","share","dependency","dependency_choices")})
         if "plan_ref" in result and result.get("state", "ready") == "ready":
             result.setdefault("state", "ready")
             result.setdefault("approval", "approved")

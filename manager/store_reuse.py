@@ -191,7 +191,7 @@ def _linked(cat, env, environment, entry, cache, claimed):
         yield _Instance("link", link["name"], states.get(key) == "running", [key, link], {})
 
 
-def _step(cat, environment, entry, mode, selection, cache):
+def _step(cat, environment, entry, mode, selection, cache, placement=None):
     env = cat.site["environments"][environment]
     binding = env.get("store_bindings", {}).get(entry.get("key"))
     step = dict(id=entry["id"], name=entry["name"], kind="app", state="blocked")
@@ -213,11 +213,20 @@ def _step(cat, environment, entry, mode, selection, cache):
             external.extend(_linked(cat, env, environment, entry, cache, claimed))
             rows = [r for r in external if r.ready]
         found = found or bool(external)
-    if not found and not (selection and selection.startswith("reuse-")):
-        return None
-
     prefix = [str(cat.db.site_id), cat.grant.actor, environment, entry.get("key"), binding]
     choices = {"reuse-" + digest([prefix, row.kind, row.identity])[:28]: row for row in rows}
+    strategy = "auto"
+    if placement is not None:
+        strategy = placement["strategy"]
+        placement["candidates"] = [dict(ref=ref, name=row.name) for ref, row in choices.items()]
+        step["placement"] = placement
+        if strategy == "new":
+            return None
+        selection = placement.get("ref", selection)
+    if not found and not (selection and selection.startswith("reuse-")):
+        if strategy == "reuse":
+            return dict(step, code="store_reuse_required", hint="当前环境没有可复用的实例。请改选自动或独立新建。")
+        return None
     if len(choices) > 1:
         step["candidates"] = [dict(ref=ref, name=row.name) for ref, row in choices.items()]
     if selection:
@@ -232,8 +241,10 @@ def _step(cat, environment, entry, mode, selection, cache):
         return dict(step, code="store_external_service",
                     hint="已发现外部服务。请在原管理端更新，或先核对并接管已有部署。")
     kind = rows[0].kind
-    if kind == "deployment" and len(choices) > 1:
-        return dict(step, code="select_existing_service", hint="环境中有多个健康部署，请选择要复用的实例。")
+    if (kind == "deployment" or strategy == "reuse") and len(choices) > 1:
+        return dict(step, code="select_existing_service", hint="存在多个可复用实例。请从 placement.candidates 中选择一个 ref。")
+    if placement is not None and len(choices) == 1:
+        placement["ref"] = next(iter(choices))
     names = "、".join(row.name for row in choices.values())
     if kind == "deployment":
         step.update(next(iter(choices.values())).public)
@@ -241,6 +252,8 @@ def _step(cat, environment, entry, mode, selection, cache):
         if step.get("management") == "observe":
             hint += "该部署仅可观测，更新前需核实来源、运行配置和回退方案。"
     else:
+        if kind == "resource" and len(choices) == 1:
+            step["_resource"] = next(iter(choices.values())).identity[0]
         label = "共享资源" if kind == "resource" else "外部服务"
         hint = f"已确认{label} {names} 可用。仅核对运行状态，不接管或更改连接。"
         if conflict:
@@ -250,14 +263,78 @@ def _step(cat, environment, entry, mode, selection, cache):
                 _reuse=dict(entry=descriptor, refs=sorted(choices), kind=kind))
 
 
-def resolve(catalog, environment, entries, mode, selections):
+def resolve(catalog, environment, entries, mode, selections, placements=None):
     cache, result = {}, {}
     for entry in entries:
         key = entry["id"]
-        step = _step(catalog, environment, entry, mode, selections.get(key), cache)
+        step = _step(catalog, environment, entry, mode, selections.get(key), cache,
+                     (placements or {}).get(key))
         if step:
             result[key] = step
     return result
+
+
+def _references(cat, environment, step, need, caps):
+    """Yield concrete resource/deployment references, never public selection tokens."""
+    env = cat.site["environments"][environment]
+    ref, resource = step.get("deployment"), step.get("_resource")
+    slot = env.get("slots", {}).get(step.get("slot"), {})
+    if need["kind"] == "deployment":
+        if (ref and need.get("project", step["application"]) == step["application"]
+                and caps.issubset(slot.get("capabilities", []))):
+            yield dict(mode="shared", ref=ref)
+    elif need.get("allocate"):
+        for key, offer in slot.get("provides", {}).items():
+            if caps.issubset(offer.get("capabilities", [])):
+                yield dict(mode="shared", ref=resources.resource_ref(cat.db, environment, ref, key))
+        if resource:
+            for key, _, _, offer in resources._offers(cat.db, env, cat.deps, environment):
+                if key == resource and caps.issubset(offer["capabilities"]):
+                    yield dict(mode="shared", ref=key)
+    elif need["kind"] == "resource":
+        for key, item in env.get("resources", {}).items():
+            if ((key == resource or ref and item.get("deployment") == ref)
+                    and cat.grant.has("resources", key) and caps.issubset(item.get("capabilities", []))):
+                yield dict(mode=item.get("mode", "shared"), ref=key)
+
+
+def bind(cat, environment, consumer, spec, providers, requires):
+    """Respect a chosen provider even if the environment has another healthy match."""
+    bindings, waiting, matched = {}, {}, set()
+    for key, need in spec["document"].get("dependencies", {}).items():
+        if need["kind"] == "environment":
+            continue
+        caps = set(spec.get("templates", {}).get(key, {}).get("capabilities", need.get("capabilities", [])))
+        for name, provider in providers.items():
+            if name == consumer["id"] or not (caps or need.get("project") or name in requires):
+                continue
+            choices = list(_references(cat, environment, provider, need, caps))
+            if not choices:
+                # A fresh location can expose fewer services than a running
+                # sibling. Falling back to that sibling would violate "new".
+                project = provider.get("application")
+                siblings = (dict(slot=d["name"], deployment=ref, application=project)
+                            for ref, d in cat.deps.items()
+                            if d["environment"] == environment and d["project"] == project)
+                if (project and need.get("project") == project or
+                        any(any(_references(cat, environment, s, need, caps)) for s in siblings)):
+                    raise Refusal("store_binding_unconfirmed")
+                continue
+            require(len(choices) == 1 and key not in bindings, "ambiguous_provider")
+            bindings[key] = choices[0]
+            matched.add(name)
+            if provider["state"] == "reuse":
+                continue
+            require(provider.get("_choice"), "store_binding_unconfirmed")
+            ref = provider["deployment"]
+            slot = cat.site["environments"][environment]["slots"][provider["slot"]]
+            waiting[ref] = dict(project=provider["application"], environment=environment,
+                                deployment=ref, name=provider["slot"], state="running", health="healthy",
+                                capabilities=slot.get("capabilities", []))
+    require(set(requires).intersection(providers) <= matched, "store_binding_unconfirmed")
+    if bindings:
+        consumer["_bindings"] = bindings
+    return list(waiting.values())
 
 
 def verify(db, site, grant, environment, step, *, cache=None):

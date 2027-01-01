@@ -31,7 +31,7 @@ dependencies:
 
 ## 商店与依赖
 
-inspect(view="store") 选工具包或套件，按步骤 id 补 changes.inputs、changes.selections 再预览，见 docs(doc="store")。依赖顺序查 inspect(view="assembly",environment=环境)。shared_binding_conflict 核对共享组和迁移影响。
+inspect(view="store") 选工具包或套件，按步骤补 changes.inputs、changes.selections、changes.placement，见 docs(doc="store")。服务、卷和身份分别选，查 docs(doc="deployment",section="placement")。共享冲突查 inspect(view="assembly",environment=环境)。
 
 ## 构建与下载
 
@@ -39,8 +39,8 @@ inspect(view="store") 选工具包或套件，按步骤 id 补 changes.inputs、
 
 ## 更新、回滚与故障
 
-用 `inspect(deployment=部署,updates=true)` 检查更新。选 `options(intent="update",deployment=部署)`，预览固定版本。查历史用 `history`。回滚选 `options(intent="rollback",deployment=部署)`，核对原有数据与共享依赖。失败先用 `diagnose` 查原因，核实业务就绪。
+查更新用 inspect(deployment=部署,updates=true)。用 options(intent="update",deployment=部署) 或 rollback 预览，核对历史版本、数据与依赖。失败查 diagnose。
 
 ## 确认可用范围
 
-部署状态看操作回执和 inspect。内部按运行位置取端点。公网查 inspect(view="network") 的实际入口。按需开放路由。说明未验范围。
+操作后用 inspect 验证就绪，公网查 inspect(view="network")。说明未验范围。

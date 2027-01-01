@@ -178,6 +178,27 @@ contracts:
 
 组合预览列出可以继续、等待依赖和缺少条件的应用。先处理已获准的前置提供方，再重新预览消费者。不能把整套组合当成一次原子安装。已有绑定不符时单独评估迁移和回滚，禁止为通过预检而静默更换数据库、事件通道或 OIS。
 
+## placement
+
+默认自动装配。指定复用已有提供方时，缺失、无权、容量不足或不健康均不会改为新建。指定独立新建时，原服务保持原样。应用的源码构建、服务、持久数据和设备身份可以分别决定。
+
+1. 用 `preview(ref)` 取得 `dependency_choices` 和 `state_choices`。按需改选，不要猜引用。多选一时，使用返回的候选 `ref`。
+2. 应用发布时按清单填写 `bindings[依赖名]`，按单元填写 `state_mounts[单元][名称]`。例如新建一个服务，复用已有数据库与数据卷，同时使用全新的设备身份。
+
+```json
+{
+  "bindings": {"db": {"strategy": "reuse", "ref": "db-a"}},
+  "state_mounts": {"worker": {
+    "files": {"strategy": "reuse", "ref": "archive"},
+    "device": {"strategy": "new"}
+  }}
+}
+```
+
+3. 若显式新建依赖需要额外部署，先确认 `supply_options` 中的提供方和成本，获准后单独发布，健康后按其 `binding` 重新预览原申请。固定共享角色和在用数据不会自动换主。
+4. 商店使用 `changes.placement[条目 ID]`，按 `placement.candidates` 选复用目标，按 `placement.state_choices` 单独填该条目的 `state_mounts`。复用运行中的服务时不更换其挂载。
+5. 若旧实例仍持有相同卷或身份，先完成独占交接。切换镜像不会逆转数据库迁移，变更前按业务方式验证备份可恢复。
+
 ## 发现和发布
 
 1. GitHub 仓库接入首轮省略 `application` 与 `port`。固定提交后读取显式清单。多个候选按 `project` 选择应用再预览。发现或登记阶段不启动容器、执行仓库脚本或分配数据库。

@@ -10,10 +10,11 @@ import re
 import subprocess
 
 from manager import assembly, interaction, store_reuse
+from manager.placement import isolated
 from manager.options import Catalog
 from manager.plan import deployment_ref, proposal
 from manager.state import Grant
-from sdk.contract import Refusal, compact, digest, label, loads, require
+from sdk.contract import Refusal, compact, digest, fields, label, loads, require
 
 
 HINTS = {
@@ -38,6 +39,11 @@ HINTS = {
     "source_or_slot_required": "当前环境没有匹配的发布方案，请核对来源和目标环境。",
     "store_source_required": "条目缺少可部署的仓库或固定版本镜像，请核对软件源。",
     "store_slot_required": "应用已登记，当前环境没有可用运行位置。请切换环境或接入部署池。",
+    "store_new_slot_required": "没有独立的空闲部署位置。请增加独立位置和存储，或改选复用。原实例不会被替换。",
+    "store_binding_unconfirmed": "无法确认使用所选实例。请核对应用清单的依赖和提供方配置，再重新预览。",
+    "store_rebind_required": "复用现有应用会沿用原依赖。要使用新实例，请为消费方也选择独立新建，或单独迁移绑定。",
+    "state_selection_required": "请在此步骤的 placement.state_choices 中分别选择数据和设备身份，在 changes.placement[条目id].state_mounts[单元][键] 传入 strategy 和所选 ref。",
+    "unsupported_state_provider": "此安装目标未提供独立数据或设备身份配置。请使用已配置这些选项的运行位置。",
     "store_github_pool_required": "当前环境没有可用的仓库部署池，请选择已接入构建节点的环境。",
     "store_manifest_mismatch": "仓库中找不到声明的应用清单，请核对路径和分支。",
     "store_image_host_required": "当前环境没有 Docker 运行节点，请选择其他环境或接入节点。",
@@ -249,6 +255,7 @@ def _source(catalog, environment, entry, step, selection):
 
 
 def _automatic(catalog, environment, entry, step, context, selection=None):
+    require(not step.get("_state_mounts"), "unsupported_state_provider")
     descriptor = entry.get("source", {})
     if descriptor.get("repository"):
         standard = catalog.site.get("standard_oi", {})
@@ -317,7 +324,8 @@ def _providers(catalog, environment, entries, items, options):
             continue
         entry = sources[source][0]
         step = dict(id=entry["id"], name=entry["name"], kind="app", state="blocked",
-                    application=app, source=source)
+                    application=app, source=source,
+                    placement=dict(strategy="auto", options=["auto", "reuse", "new"], candidates=[]))
         try:
             _pin_change(catalog, environment, step, choice, "install")
         except Refusal:
@@ -328,19 +336,78 @@ def _providers(catalog, environment, entries, items, options):
             yield matches[0]
 
 
-def _apps(db, site, grant, environment, entries, mode, selections, items, issues=None):
+def _overrides(step):
+    return {k: step["_" + k] for k in ("bindings", "state_mounts") if step.get("_" + k)}
+
+
+def _state_choices(catalog, environment, step, claims):
+    """Preview even a waiting consumer's mounts, independently of service placement."""
+    from providers import state_mounts
+    slot = catalog.site["environments"][environment]["slots"][step["slot"]]
+    requested = step.get("_state_mounts", {})
+    if not requested and not any(u.get("state_mounts") for u in slot.get("units", {}).values()):
+        return
+    dep = dict(project=step["application"], environment=environment, deployment=step["deployment"],
+               name=step["slot"], state="new")
+    try:
+        pins, choices = state_mounts.resolve(catalog.db, catalog.site, catalog.grant, slot, dep, requested)
+        step["placement"]["state_choices"] = choices
+    except Refusal as exc:
+        step["placement"]["state_choices"] = exc.details.get("state_choices", [])
+        raise
+    # Two consumers in the same preview are not yet visible to the journal.
+    requested_claims = {claim for unit in pins.values() for pin in unit.values() for claim in pin["claims"]}
+    require(claims.isdisjoint(requested_claims), "state_in_use")
+    claims.update(requested_claims)
+
+
+def _placements(entries, selections, placement):
+    result = {}
+    for entry in entries:
+        key = entry["id"]
+        demand = placement.get(key, {"strategy": "auto"})
+        fields(demand, "", "strategy ref state_mounts")
+        require(isinstance(demand.get("state_mounts", {}), dict), "invalid_state_selection")
+        strategy, selection = demand.get("strategy", "auto"), selections.get(key, "")
+        require(strategy in ("auto", "reuse", "new"), "invalid_input")
+        ref = demand.get("ref")
+        if "ref" in demand:
+            require(strategy == "reuse" and isinstance(ref, str) and 0 < len(ref) <= 127
+                    and ref.startswith("reuse-") and (not selection or selection == ref), "invalid_input")
+        if selection.startswith("reuse-"):
+            require(strategy != "new", "invalid_input")
+        elif selection:
+            require(strategy != "reuse", "invalid_input")
+        result[key] = dict(strategy=strategy, options=["auto", "reuse", "new"], candidates=[])
+        if ref:
+            result[key]["ref"] = ref
+    return result
+
+
+def _apps(db, site, grant, environment, entries, mode, selections, items, issues=None, *, placement=None):
     if not entries:
         return []
     env = site["environments"][environment]
     catalog = Catalog(db, site, grant)
     output, apps, context = [], {}, {}
-    existing = store_reuse.resolve(catalog, environment, entries, mode, selections)
+    placements = _placements(entries, selections, placement or {}) if mode == "install" else {}
+    existing = store_reuse.resolve(catalog, environment, entries, mode, selections, placements)
     for entry in entries:
+        mounts = (placement or {}).get(entry["id"], {}).get("state_mounts")
         if entry["id"] in existing:
-            output.append(existing[entry["id"]])
+            step = existing[entry["id"]]
+            if mounts and step["state"] == "reuse":
+                step.update(state="blocked", code="state_change_requires_handoff",
+                            hint="复用服务会保留已有数据和设备身份。请选择独立新建，或先完成交接。")
+            output.append(step)
             continue
         selection = selections.get(entry["id"])
         step = dict(id=entry["id"], name=entry["name"], kind="app", state="blocked")
+        if entry["id"] in placements:
+            step["placement"] = placements[entry["id"]]
+        if mounts:
+            step["_state_mounts"] = mounts
+        fresh = step.get("placement", {}).get("strategy") == "new"
         output.append(step)
         try:
             if issues and entry["id"] in issues:
@@ -357,10 +424,14 @@ def _apps(db, site, grant, environment, entries, mode, selections, items, issues
             choices = [s for s in catalog.by_app[app] if s["source"] == source]
             require(len(choices) == 1, "source_binding_conflict")
             catalog.by_app[app] = choices
-            active = [d for d in catalog.deps.values()
+            active = [] if fresh else [d for d in catalog.deps.values()
                       if d["project"] == app and d["environment"] == environment]
+            if active and mode != "install" and (len(active) > 1 or selection and selection.startswith("slot-")):
+                slot = _choose(catalog, environment, entry, step, selection, [d["name"] for d in active], "slot")
+                active = [d for d in active if d["name"] == slot]
             require(len(active) <= 1, "select_source_or_slot")
             if active:
+                require(not mounts, "state_change_requires_handoff")
                 dep = active[0]
                 require(dep["state"] == "running" and not dep.get("handed_off"), "deployment_review_required")
                 current = db.get("release", dep["release_id"])
@@ -374,10 +445,15 @@ def _apps(db, site, grant, environment, entries, mode, selections, items, issues
                     continue
             options = [c for c in catalog.proposals(dict(intent="update" if active else "launch",
                                                         application=app, environment=environment))
-                       if c[0].get("source") == source]
+                       if c[0].get("source") == source and (not active or c[0]["name"] == step["slot"])]
+            if fresh:
+                options = [c for c in options if isolated(db, env, environment, c[0]["name"])]
             if not active and (not options or options[0][1] == "publish_github"):
                 require(not selection or step.get("selected"), "stale_option")
                 raw = site["sources"][source]
+                if fresh and raw.get("github") and any(d["environment"] == environment and d["project"] == app
+                                                      for d in catalog.deps.values()):
+                    raise Refusal("store_new_slot_required")
                 if raw.get("github") or raw.get("store_image"):
                     _automatic(catalog, environment, entry, step, context)
                     continue
@@ -389,7 +465,7 @@ def _apps(db, site, grant, environment, entries, mode, selections, items, issues
                     step.pop("application")
                     _automatic(catalog, environment, entry, step, context)
                     continue
-            require(options, "store_slot_required")
+            require(options, "store_new_slot_required" if fresh else "store_slot_required")
             if len(options) > 1:
                 slot = _choose(catalog, environment, entry, step, selection,
                                [opt[0]["name"] for opt in options], "slot")
@@ -403,19 +479,52 @@ def _apps(db, site, grant, environment, entries, mode, selections, items, issues
             if exc.details.get("missing"):
                 step["missing"] = exc.details["missing"]
 
+    # Explicit requests apply to consumers as well as the provider's own step.
+    # An automatic choice must never reconnect a consumer to the old deployment.
+    chosen = {s["id"]: s for s in output if s.get("placement", {}).get("strategy", "auto") != "auto"
+              or s.get("selected", "").startswith("reuse-")}
+    for step in output:
+        if step.get("_choice") or step["state"] == "blocked":
+            continue
+        requires = set(items[step["id"]].get("requires", []))
+        current = catalog.deps.get(step.get("deployment"), {}).get("bindings", {})
+        if step.get("_github"):
+            current = step["_github"].get("bindings", {})
+        for name, provider in chosen.items():
+            if name == step["id"]:
+                continue
+            targets = {b.get("provider", b.get("ref")) for b in current.values()}
+            if name not in requires and not any(t in catalog.deps
+                    and catalog.deps[t]["project"] == provider.get("application") for t in targets):
+                continue
+            expected = provider.get("_resource") or provider.get("deployment")
+            if not expected or provider["state"] != "reuse" or not any(
+                    expected in (b.get("provider"), b.get("ref")) for b in current.values()):
+                step.update(state="blocked", code="store_rebind_required", hint=HINTS["store_rebind_required"])
+                break
+
     # Reuse ordinary suite planning: resources, contract roles, migrations and
     # release compatibility must not acquire a parallel set of store rules.
     if apps:
         providers = {}
+        claims = set()
 
         def available(options):
             for choice, step in _providers(catalog, environment, entries, items, options):
                 providers[step["application"]] = step
                 yield choice
 
+        def bind(app, spec):
+            step = apps.get(app) or providers[app]
+            _state_choices(catalog, environment, step, claims)
+            projected = store_reuse.bind(catalog, environment, step, spec, chosen,
+                                         items[step["id"]].get("requires", []))
+            return _overrides(step), projected
+
         ordered = assembly._suite(catalog, environment, env, "store", "store", list(apps),
                                   selected={k: v["_choice"] for k, v in apps.items()},
-                                  available=available if mode == "install" else None)["items"]
+                                  available=available if mode == "install" else None,
+                                  bind=bind if mode == "install" else None)["items"]
         for result in ordered:
             app = result["application"]
             if app not in apps:
@@ -444,7 +553,8 @@ def _apps(db, site, grant, environment, entries, mode, selections, items, issues
     return output
 
 
-def preview(db, actor, item, items, environment, node=None, *, allow_partial=False, mode="install", selections=None, subscription=None, inputs=None):
+def preview(db, actor, item, items, environment, node=None, *, allow_partial=False, mode="install", selections=None,
+            subscription=None, inputs=None, placement=None):
     require(type(allow_partial) is bool and mode in ("install", "update", "repair"), "invalid_input")
     site = db.site()
     grant = Grant(site, actor)
@@ -456,21 +566,35 @@ def preview(db, actor, item, items, environment, node=None, *, allow_partial=Fal
     steps = _capabilities(env, grant, environment, node, caps)
     if selections is None:
         selections = {}
-    require(isinstance(selections, dict) and selections.keys() <= {e["id"] for e in apps}
+    require(isinstance(selections, dict)
             and all(isinstance(v, str) and 0 < len(v) <= 127 for v in selections.values()), "invalid_input")
     workers = [e for e in apps if e.get("source", {}).get("package_kind")]
     apps = [e for e in apps if e not in workers]
+    if placement is None:
+        placement = {}
+    require(isinstance(placement, dict) and (not placement or mode == "install"), "invalid_input")
     bindings, issues = {}, {}
     if subscription and subscription.get("_profiles"):
         from manager import store_native
         bindings, issues = store_native.prepare(db, site, subscription, apps, environment, actor)
+    extra = placement.keys() - {e["id"] for e in apps}
+    if extra:
+        # A ref returned for a transitive manifest dependency is also selectable.
+        # Re-derive its membership; a request cannot inject an unrelated package.
+        require(extra <= items.keys(), "invalid_input")
+        baseline = _apps(db, site, grant, environment, apps, mode, selections, items, issues)
+        inferred = {s["id"] for s in baseline} - {e["id"] for e in apps}
+        require(extra <= inferred, "invalid_input")
+        apps.extend(items[key] for key in sorted(extra))
+    require(selections.keys() <= {e["id"] for e in apps + workers}, "invalid_input")
     while bindings:
         # A skipped member must neither grant a new slot nor contribute to
         # another member's pinned site hash. Re-plan without it before approval.
         from copy import deepcopy
         projected = deepcopy(site)
         store_native.materialize(projected, bindings)
-        planned = _apps(db, projected, Grant(projected, actor), environment, apps, mode, selections, items, issues)
+        planned = _apps(db, projected, Grant(projected, actor), environment, apps, mode, selections, items, issues,
+                        placement=placement)
         admitted = {s.get("application") for s in planned if s["state"] in ("install", "waiting")}
         excluded = bindings.keys() - admitted
         if not excluded or not allow_partial:
@@ -481,7 +605,7 @@ def preview(db, actor, item, items, environment, node=None, *, allow_partial=Fal
             if row["state"] == "blocked":
                 issues[app] = row["code"]
     else:
-        planned = _apps(db, site, grant, environment, apps, mode, selections, items, issues)
+        planned = _apps(db, site, grant, environment, apps, mode, selections, items, issues, placement=placement)
     steps.extend(planned)
     if workers or inputs is not None:
         from manager import store_workers
@@ -493,9 +617,11 @@ def preview(db, actor, item, items, environment, node=None, *, allow_partial=Fal
         for row in blocked:
             code = row["code"]
             row.setdefault("hint", HINTS.get(code) or interaction.HINT.get(code) or "需要核对组件的安装条件。")
-        if not allow_partial or not pending:
+        if (not allow_partial or not pending or
+                any(s.get("placement", {}).get("strategy", "auto") != "auto"
+                    or s.get("code") in ("store_rebind_required", "store_binding_unconfirmed") for s in blocked)):
             hint = blocked[0]["hint"] if len(steps) == 1 else f"有 {len(blocked)} 项需要处理，请按下面的提示核对后重新预览。"
-            if any(r.get("candidates") for r in blocked):
+            if any(r.get("candidates") and r["code"] != "select_existing_service" for r in blocked):
                 hint += " 在 changes.selections 中按条目 id 填入所选候选的 ref。"
             return dict(state="blocked", steps=steps, code=blocked[0]["code"], hint=hint)
         for row in blocked:
@@ -527,7 +653,11 @@ def _publish(db, actor, environment, step, key):
                 store_images.enroll(db, actor, environment, step)
                 site = db.site()
                 grant = Grant(site, actor)
-            plan = interaction.prepare(db, site, grant, dict(ref=step["_choice"], revision=step["revision"]))
+            args = dict(ref=step["_choice"], revision=step["revision"], **_overrides(step))
+            if step.get("placement", {}).get("strategy") == "new" and "_image" not in step:
+                require(isolated(db, site["environments"][environment], environment, step["slot"]),
+                        "store_new_slot_required")
+            plan = interaction.prepare(db, site, grant, args)
             require(plan["state"] == "ready", plan.get("code", "stale_plan"))
             require(plan.get("approval") == "approved", "approval_required")
             require(plan.get("source_digest") == step["_digest"] and plan["source"] == step["source"]

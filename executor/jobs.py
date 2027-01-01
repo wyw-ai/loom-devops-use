@@ -247,8 +247,9 @@ def run(db, op):
             routing.restore(db, site, op)
             # A single in-place service cannot leave the old image serving on
             # another replica while an operator investigates a failed switch.
-            default = ("rollback" if any("managed_compose" in u for u in slot.get("units", {}).values())
-                       else "pause")
+            in_place = (old and deployed.get("state_mounts")) or any(
+                "managed_compose" in u for u in slot.get("units", {}).values())
+            default = "rollback" if in_place else "pause"
             if deployed["policy"].get("on_failure", policy.get("on_failure", default)) == "rollback":
                 return recover(db, site, op, old, deployed, code)
             finish(db, op, "waiting", code=code, recovery="paused")

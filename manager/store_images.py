@@ -79,9 +79,13 @@ def _check(db, site, actor, environment, step, info):
     require(grant.has("sources", src), "denied")
     namespace = _runtime(site, db, environment)
     require(namespace == info["namespace"], "stale_plan")
-    require(not any(d["state"] != "removed" and d["environment"] == environment
-                    and d["project"] == app for d in db.all("deployment").values()),
-            "deployment_review_required")
+    deployments = db.all("deployment")
+    if step.get("placement", {}).get("strategy") == "new":
+        require(ref not in deployments, "store_new_slot_required")
+    else:
+        require(not any(d["state"] != "removed" and d["environment"] == environment
+                        and d["project"] == app for d in deployments.values()),
+                "deployment_review_required")
     require(step["slot"] not in site["environments"][environment].get("slots", {}), "store_image_conflict")
     previous = site["sources"].get(src)
     model = db.get("project", app, False)
@@ -111,6 +115,15 @@ def plan(catalog, environment, entry, step, context):
     app = previous.get("project") or label(entry["id"])
     src = step.get("source") or "image-" + digest(key)[:20]
     slot = "store-" + digest([str(db.site_id), environment, key])[:16]
+    if step.get("placement", {}).get("strategy") == "new":
+        # Even a removed deployment can retain data. Pin an unused location
+        # during preview and recheck that exact slot on apply, never reallocate.
+        deployments = db.all("deployment")
+        slots = site["environments"][environment].get("slots", {})
+        index = 0
+        while slot in slots or deployment_ref(environment, slot) in deployments:
+            index += 1
+            slot = "store-" + digest([str(db.site_id), environment, key, index])[:16]
     ref = deployment_ref(environment, slot)
     step.update(source=src, application=app, slot=slot, deployment=ref, image=image)
     grant = catalog.grant

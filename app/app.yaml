@@ -260,7 +260,70 @@
           },
           "bindings": {
             "type": "object",
-            "description": "仅按预检依赖提示指定"
+            "description": "按 dependency_choices 中的 dependency 逐项指定。省略自动装配，reuse 复用候选，new 独立新建。若有 supply_options，先确认并发布提供方，健康后按 binding 重新预览。",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "strategy": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "默认自动",
+                  "enum": [
+                    "auto",
+                    "reuse",
+                    "new"
+                  ]
+                },
+                "mode": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "候选绑定方式",
+                  "enum": [
+                    "host",
+                    "dedicated",
+                    "shared",
+                    "external"
+                  ]
+                },
+                "ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "复用时指定候选引用"
+                }
+              }
+            }
+          },
+          "state_mounts": {
+            "type": "object",
+            "description": "按 state_choices 的单元和逻辑名称分别选择持久卷、设备身份。只传策略和候选 ref，不传路径或凭据。",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "strategy"
+                ],
+                "properties": {
+                  "strategy": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "沿用、复用已有或独立新建",
+                    "enum": [
+                      "auto",
+                      "reuse",
+                      "new"
+                    ]
+                  },
+                  "ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "复用状态的候选引用"
+                  }
+                }
+              }
+            }
           },
           "rolling": {
             "type": "object",
@@ -344,6 +407,65 @@
             "additionalProperties": true,
             "description": "host_join 可传 name、capabilities 数组（默认 docker）、source（script/ois/offline）、oi_host；host_scale 用 changes.replicas 指定总数。商店软件源添加传 url，可选 revision 为分支或完整提交。安装默认复用，明确要求升级或修复时传 mode=update 或 repair。仅套件且明确同意跳过缺项才传 allow_partial=true。仅候选注明 parameter=changes 或维护策略时填写。github_register 只需填 repository，GitHub 应用的 app_edit 沿用已登记的仓库地址。按候选选填 branch、build_provider、workflow、artifact。gateway_attach 传 resources 数组，空数组只关联。gateway_adopt 和 gateway_release 只选候选列出的资源键，gateway_detach 传空对象。edge_add 关联环境、line_bind 建立或切换线路时，transport 按候选选择，省略则沿用已有方式或站点默认。",
             "properties": {
+              "placement": {
+                "type": "object",
+                "description": "仅商店安装，按服务条目 ID 独立指定策略。默认自动，复用按 placement.candidates 选，独立新建不得指定旧实例。",
+                "additionalProperties": {
+                  "type": "object",
+                  "required": [
+                    "strategy"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "strategy": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "安装策略",
+                      "enum": [
+                        "auto",
+                        "reuse",
+                        "new"
+                      ]
+                    },
+                    "ref": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "复用目标的候选引用"
+                    },
+                    "state_mounts": {
+                      "type": "object",
+                      "description": "按 state_choices 的单元和逻辑名称分别选择持久卷、设备身份。只传策略和候选 ref，不传路径或凭据。",
+                      "additionalProperties": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "strategy"
+                          ],
+                          "properties": {
+                            "strategy": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "沿用、复用已有或独立新建",
+                              "enum": [
+                                "auto",
+                                "reuse",
+                                "new"
+                              ]
+                            },
+                            "ref": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "复用状态的候选引用"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
               "selections": {
                 "type": "object",
                 "description": "商店安装按步骤 id 选择该步骤 candidates 中的 ref。",

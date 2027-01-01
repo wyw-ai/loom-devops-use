@@ -42,6 +42,10 @@ function mixedPlan(changes){
   const steps=[
     {id:'db',name:'数据服务',kind:'app',action:'reuse',selected,candidates:[{ref:'pool1',name:'主库'},{ref:'pool2',name:'备用库'}]},
     {id:'api',name:'接口服务',kind:'app',action:'install',status:'waiting',image:'example/api:2',requires:['db'],
+      placement:{strategy:changes.placement?.api?.strategy||'auto',options:['auto','reuse','new'],
+        candidates:[{ref:'reuse-api',name:'现有接口'}],state_choices:[
+          {unit:'server',key:'db',kind:'data',options:['auto','new','reuse'],candidates:[{ref:'saved',name:'历史数据'}]},
+          {unit:'server',key:'id',kind:'identity',options:['auto','new','reuse'],candidates:[{ref:'old',name:'原身份'}]}]},
       assembly:[{action:'reuse',dependency:'data',provider_name:'主库'}]},
     {id:'registry/notify',name:'通知工具',kind:'registry',...addon,action:value?'build':action,status:action,publisher:'example'},
     {id:'notify',name:'通知工具',kind:'oiapp',...addon,action,selected:'oic1',
@@ -386,6 +390,17 @@ async function mock(route){
     assert.equal(await btn('确认安装',dialog).count(),0);
     await click('重新预览');await btn('确认安装',dialog).waitFor();
     assert.deepEqual(previews.at(-1).changes,{inputs:{notify:{agent_id:'runner2'}},selections:{db:'pool1',notify:'oic1'}});
+    await dialog.getByLabel('接口服务 的装配方式').selectOption('new');
+    assert.equal(await btn('确认安装',dialog).count(),0);
+    await click('重新预览');await btn('确认安装',dialog).waitFor();
+    assert.deepEqual(previews.at(-1).changes.placement,{api:{strategy:'new'}});
+    await dialog.getByLabel('接口服务 的数据卷 · server / db').selectOption('reuse:saved');
+    await dialog.getByLabel('接口服务 的设备身份 · server / id').selectOption('new');
+    assert.equal(await btn('确认安装',dialog).count(),0);
+    await click('重新预览');await btn('确认安装',dialog).waitFor();
+    assert.deepEqual(previews.at(-1).changes.placement,{api:{strategy:'new',state_mounts:{
+      server:{db:{strategy:'reuse',ref:'saved'},id:{strategy:'new'}}}}});
+    assert.equal(await dialog.getByLabel('接口服务 的数据卷 · server / db').inputValue(),'reuse:saved');
     assert.equal(updates.length,3);
     await click('确认安装');
     await dialog.getByText('构建并上架 · 已完成').waitFor();

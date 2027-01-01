@@ -10,7 +10,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from manager.ingress import path
-from providers import runtime as rt
+from providers import runtime as rt, state_mounts
 from sdk.contract import Refusal, digest, label, require
 
 
@@ -111,6 +111,7 @@ def _slots(site, dep, unit, conf, shape):
     require(shape.get("unit", unit) == unit, "endpoint_unit_mismatch")
     count = dep.get("replicas", len(conf["members"]))
     require(type(count) is int and 0 < count <= len(conf["members"]), "scale_unsupported")
+    entries = state_mounts.layout(dep, unit, conf, mounts[0])
     owner = label(dep["deployment"])
     base = namespace + "-app-" + digest([owner, label(unit)])[:16]
     result = []
@@ -123,9 +124,11 @@ def _slots(site, dep, unit, conf, shape):
         }
         result.append(dict(
             name=name, member=member["name"], labels=labels, active=index < count,
+            state=entries if index == 0 else [],
             address=f'{name}:{shape["port"]}', network=conf["network"],
             port=shape["port"], local=member.get("port"), wait=conf.get("wait", 12),
-            graceful_stop_seconds=dep.get("rolling", {}).get("drain_timeout", conf.get("graceful_stop_seconds")),
+            graceful_stop_seconds=dep.get("rolling", {}).get(
+                "drain_timeout", conf.get("graceful_stop_seconds", 90 if entries else None)),
             stable=dep.get("rolling", {}).get("min_ready_seconds", 0),
             mounts=mounts[index], tls=tls, restricted=conf.get("restricted", False),
             probe=(shape.get("health") if conf.get("internal") else
@@ -162,13 +165,16 @@ def _owned(slot):
         host["NetworkMode"] == slot["network"] and (host["PortBindings"] or {}) == expected,
         "replica_slot_changed",
     )
-    mounts = row.get("Mounts", [])
-    require(
-        len(mounts) == len(slot["mounts"])
-        and all(m.get("Type") == "bind" and type(m.get("RW")) is bool for m in mounts)
-        and {m.get("Destination"): (m.get("Source"), m["RW"]) for m in mounts} == slot["mounts"],
-        "replica_mount_changed",
-    )
+    if slot.get("state"):
+        state_mounts.verify(slot["state"], row, slot["mounts"])
+    else:
+        mounts = row.get("Mounts", [])
+        require(
+            len(mounts) == len(slot["mounts"])
+            and all(m.get("Type") == "bind" and type(m.get("RW")) is bool for m in mounts)
+            and {m.get("Destination"): (m.get("Source"), m["RW"]) for m in mounts} == slot["mounts"],
+            "replica_mount_changed",
+        )
     _image(row["Image"])
     return row
 
@@ -232,7 +238,7 @@ def verify(site, dep, unit, conf, shape):
 
 def _create(slot, artifact):
     labels = [v for k, value in slot["labels"].items() for v in ("--label", k + "=" + value)]
-    mounts = []
+    mounts = state_mounts.flags(slot.get("state", []))
     for target, (source, writable) in slot["mounts"].items():
         flags = "" if writable else ",readonly"
         mounts.extend(("--mount", f"type=bind,source={source},target={target}{flags}"))
@@ -343,6 +349,8 @@ def action(site, dep, unit, conf, op, artifact, shape):
         require(gateway or not dep.get("ingress"), "gateway_not_configured")
         for index, (slot, row) in enumerate(existing):
             if slot["active"]:
+                state_mounts.prepare(slot["state"], row, slot["mounts"],
+                                     initial=op == "apply" and dep.get("state") == "new")
                 # The previous member may already be running a new image and ID.
                 peers = [p for i, p in enumerate(existing) if i != index and p[0]["active"]]
                 actual = _roll(slot, row, artifact, op, gateway, peers)
@@ -354,4 +362,4 @@ def action(site, dep, unit, conf, op, artifact, shape):
             if row["State"]["Running"]:
                 rt.docker("stop", row["Id"])
         elif op == "undeploy" or not slot["active"]:
-            rt.docker("rm", "-f", row["Id"])
+            rt._discard_container(row, slot.get("state"))

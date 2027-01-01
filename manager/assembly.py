@@ -30,7 +30,7 @@ def inspect(db, site, grant, args):
                       if ready else "没有可继续发布的应用。请汇总实际运行项，分别说明待处理项和缺少的输入。"))
 
 
-def _waiting(catalog, env, environment, choices, requested, inputs, spec, failure):
+def _waiting(catalog, env, environment, choices, requested, inputs, spec, projected):
     """Resolve only missing requirements against potential slots, never the live journal."""
     from manager import resources
     db, grant = catalog.db, catalog.grant
@@ -38,7 +38,21 @@ def _waiting(catalog, env, environment, choices, requested, inputs, spec, failur
                     deployment=deployment_ref(environment, inputs["name"]), bindings={})
     members = dict(catalog.deps)
     pending = set()
-    while failure.code == "missing_resource":
+    for peer in projected:
+        require(peer["deployment"] not in members, "stale_option")
+        members[peer["deployment"]] = peer
+        pending.add(peer["project"])
+    while True:
+        try:
+            # Slot metadata is a projection for ordering only. Each actual publish
+            # repeats full resolution after the provider has passed its probes.
+            selected, _ = resources.resolve(db, env, members, grant, consumer, spec, inputs.get("bindings", {}))
+            require(all(grant.has("modes", item["mode"]) for item in selected.values()), "binding_denied")
+            return pending
+        except Refusal as exc:
+            if exc.code != "missing_resource":
+                raise
+            failure = exc
         key = failure.details["dependency"]
         need = spec["document"]["dependencies"][key]
         caps = set(spec.get("templates", {}).get(key, {}).get("capabilities", need.get("capabilities", [])))
@@ -76,18 +90,10 @@ def _waiting(catalog, env, environment, choices, requested, inputs, spec, failur
         peer = candidates[0]
         pending.add(peer["project"])
         members[peer["deployment"]] = peer
-        try:
-            # Slot metadata is a projection for ordering only. Each actual publish
-            # repeats full resolution after the provider has passed its probes.
-            selected, _ = resources.resolve(db, env, members, grant, consumer, spec, inputs.get("bindings", {}))
-            require(all(grant.has("modes", item["mode"]) for item in selected.values()), "binding_denied")
-            return pending
-        except Refusal as exc:
-            failure = exc
     raise failure
 
 
-def _suite(catalog, environment, env, key, title, apps, *, selected=None, available=None):
+def _suite(catalog, environment, env, key, title, apps, *, selected=None, available=None, bind=None):
     db, grant, site = catalog.db, catalog.grant, catalog.site
     choices, running = defaultdict(list), defaultdict(list)
     for d in catalog.deps.values():
@@ -109,7 +115,7 @@ def _suite(catalog, environment, env, key, title, apps, *, selected=None, availa
     for app in queue:
         row = rows[app] = dict(application=app)
         edges[app] = set()
-        if running[app]:
+        if running[app] and not (selected and app in selected):
             healthy = all(d["state"] == "running" and d.get("health") == "healthy" for d in running[app])
             row.update(state="running" if healthy else "review", replicas=sum(
                 d.get("replicas", 1) for d in running[app]))
@@ -137,18 +143,24 @@ def _suite(catalog, environment, env, key, title, apps, *, selected=None, availa
             if create:
                 project = proposal(db, site, grant, "save_project", create,
                                    inspection_cache=cache)["bound"]["record"]
-            try:
-                plan = proposal(db, site, grant, "publish", inputs, project_record=project,
-                                inspection_cache=cache)
-            except Refusal as exc:
-                if exc.code != "missing_resource":
-                    raise
+            overrides, projected = bind(app, spec) if bind else ({}, [])
+            if overrides:
+                inputs = dict(inputs, **overrides)
+            plan = None
+            if not projected:
+                try:
+                    plan = proposal(db, site, grant, "publish", inputs, project_record=project,
+                                    inspection_cache=cache)
+                except Refusal as exc:
+                    if exc.code != "missing_resource":
+                        raise
+            if plan is None:
                 if others:
                     # A satisfactory ordinary preview needs no dependency search.
                     for extra in available(others):
                         choices[extra[0]["application"]].append(extra)
                     others.clear()
-                edges[app] = _waiting(catalog, env, environment, choices, apps, inputs, spec, exc)
+                edges[app] = _waiting(catalog, env, environment, choices, apps, inputs, spec, projected)
                 row.update(state="waiting", requires=sorted(edges[app]))
                 queue.extend(k for k in row["requires"] if k not in queue)
                 continue

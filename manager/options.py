@@ -5,7 +5,7 @@ for preview. Only a preview can create a durable, actor-bound submission plan.
 """
 from collections import defaultdict
 
-from manager import ingress, intake, resources
+from manager import ingress, intake, placement, resources
 from manager.plan import deployment_ref
 from manager.api import deployment_choices
 from manager.catalog import SERVICES
@@ -104,8 +104,11 @@ class Catalog:
         if kind in ("launch", "reuse", "update", "rollback"):
             info["hint"] = ("用 preview(ref) 先预览，选填项与 ref 同级，不传 changes。"
                             "新部署默认内部访问。已有入口沿用，配置节点路由用 route_set。")
-            info["optional"] = dict(launch=["domain", "bindings", "revision"], update=["domain", "bindings", "revision"],
-                                    reuse=["domain", "bindings"], rollback=[])[kind]
+            info["optional"] = dict(launch=["domain", "bindings", "state_mounts", "revision"],
+                                    update=["domain", "bindings", "state_mounts", "revision"],
+                                    reuse=["domain", "bindings", "state_mounts"], rollback=[])[kind]
+            if kind != "rollback":
+                info["hint"] += " 依赖和数据、身份默认自动选择。需改动时按 dependency_choices 和 state_choices 重新预览。"
         if kind in ("update","launch","switch_source","register","build") and info.get("source"):
             from manager.sources import describe
             source=self.site["sources"][info["source"]]
@@ -237,7 +240,7 @@ class Catalog:
                                     if rel["source"] == row["source"])
                 for rid, version in versions:
                     kind = "reuse" if rid else "launch"
-                    data = dict(row, revision=version, intent=kind, title=INTENTS[kind], optional=["domain"])
+                    data = dict(row, revision=version, intent=kind, title=INTENTS[kind], optional=["domain","bindings"])
                     config = self.site["sources"][row["source"]]
                     proof = origin(config, version, config["revisions"][version]["digest"])
                     data.update(intake.settings(proof or {}), candidate_origin=proof)
@@ -258,7 +261,7 @@ class Catalog:
                     continue
                 ref = "connect-{}-{}".format(self.key(env), digest([self.site_hash, env])[:20])
                 row = dict(env, intent=intent, ref=ref, title=INTENTS[intent],
-                           required=["repository"], optional=["domain", "application", "port", *intake.BUILD_FIELDS],
+                           required=["repository"], optional=["domain", "application", "port", "bindings", *intake.BUILD_FIELDS],
                            build_providers=["devops", "github_actions"],
                            hint="用 preview(ref, repository=仓库地址) 登记并首发。" + intake.BUILD_HINT)
                 yield row, "publish_github", dict(environment=env["environment"]), None
@@ -338,24 +341,43 @@ class Catalog:
                                   dict(item, revision=src["current"], revisions=src["revisions"]),
                                   register=create)
 
-    def supply_options(self, environment, avoid, missing):
+    def supply_options(self, environment, avoid, need, *, independent=False):
         """Separate consent is required for a new infrastructure deployment."""
-        if not self.grant.has("modes", "shared"):
-            return []
         env = self.site["environments"][environment]
+        mode = "shared" if need.get("allocate") or need["kind"] == "deployment" else "external"
+        if not self.grant.has("modes", mode) or mode not in env.get("modes", []):
+            return []
+        missing = set(need.get("capabilities", []))
+        if not missing and not need.get("project"):
+            return []
         alternatives = []
-        for item, *_ in self.proposals(dict(intent="launch", environment=environment)):
-            if item.get("readonly") or item["name"] == avoid:
+        for item, action, *_ in self.proposals(dict(intent="launch", environment=environment)):
+            if (action != "publish" or item.get("readonly") or item["name"] == avoid
+                    or need.get("project", item["application"]) != item["application"]):
                 continue
             dep = deployment_ref(environment, item["name"])
             slot = env["slots"][item["name"]]
-            for name, conf in slot.get("provides", {}).items():
-                ref = resources.resource_ref(self.db, environment, dep, name)
-                if (self.grant.has("allocations", ref) and self.grant.has("resources", ref)
-                        and set(missing).issubset(conf["capabilities"]) and conf["capacity"] > 0):
-                    alternatives.append(dict(item, capabilities=conf["capabilities"],
-                                             capacity=conf["capacity"]))
-                    break
+            if dep in self.deps or slot.get("adopt_only"):
+                continue
+            if independent and not placement.isolated(self.db, env, environment, item["name"]):
+                continue
+            if need["kind"] == "deployment":
+                if missing <= set(slot.get("capabilities", [])):
+                    alternatives.append(dict(item, capabilities=slot.get("capabilities", []),
+                                             binding=dict(strategy="reuse", mode=mode, ref=dep)))
+            elif need.get("allocate"):
+                for name, conf in slot.get("provides", {}).items():
+                    ref = resources.resource_ref(self.db, environment, dep, name)
+                    if (self.grant.has("allocations", ref) and self.grant.has("resources", ref)
+                            and missing <= set(conf["capabilities"]) and conf["capacity"] > 0):
+                        alternatives.append(dict(item, capabilities=conf["capabilities"], capacity=conf["capacity"],
+                                                 binding=dict(strategy="reuse", mode=mode, ref=ref)))
+            else:
+                for ref, resource in env.get("resources", {}).items():
+                    if (resource.get("deployment") == dep and resource.get("mode") == mode
+                            and self.grant.has("resources", ref) and missing <= set(resource["capabilities"])):
+                        alternatives.append(dict(item, capabilities=resource["capabilities"],
+                                                 binding=dict(strategy="reuse", mode=mode, ref=ref)))
         return alternatives
 
     def options(self, args):

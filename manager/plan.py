@@ -295,7 +295,10 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
             if action == "rollback":
                 options = {k: {f: v[f] for f in ("mode", "ref") if f in v}
                            for k, v in dep["versions"][args["release_id"]].items()}
-            selected, totals = resources.resolve(db, env, members, grant, dep, spec, options)
+            from manager import placement
+            selected, totals, choices = placement.resolve(db, env, members, grant, dep, spec, options)
+            if choices and action != "rollback":
+                effect["dependency_choices"] = choices
             require(
                 all(grant.has("modes", item["mode"]) for item in selected.values()),
                 "binding_denied",
@@ -316,6 +319,19 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
                     resource=resource,
                 )
             slot = config_for(env, dep["name"], candidate)
+            if ("state_mounts" in args or dep.get("state_mounts")
+                    or any("state_mounts" in unit for unit in slot.get("units", {}).values())):
+                from providers import state_mounts
+                try:
+                    mounts, menu = state_mounts.resolve(db, site, grant, slot, dep, args.get("state_mounts", {}))
+                except Refusal as error:
+                    if choices:
+                        error.details.update(dependency_choices=choices)
+                    raise
+                if mounts:
+                    dep["state_mounts"] = mounts
+                if menu and action != "rollback":
+                    effect["state_choices"] = menu
             if ref == site.get("self_deployment_ref") and os.getenv("LOOM_CLUSTER_NODES"):
                 from manager.fabric import nodes
                 effect.update(runtime="cluster", replicas=len(nodes()), units=["Manager", "Executor"],
@@ -386,6 +402,7 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
                 )
             if action == "change_runtime":
                 if args["intent"] == "scale":
+                    require(not dep.get("state_mounts") or args["replicas"] == 1, "state_requires_single_instance")
                     from manager.rollout import profile, policy
                     runtime = profile(slot).get("runtime")
                     require(
@@ -488,8 +505,11 @@ def proposal(db, site, grant, action, args, *, project_record=None, inspection_c
     pinned = dict(
         lock, dep=stable(lock["dep"]), peers=[stable(v) for v in lock.get("peers", [])]
     )
+    # Reserving a shared role on accept removes alternatives from the menu.
+    # Bind the actual selection (including state claims), not unchosen UI options.
+    impact = {k: v for k, v in effect.items() if k not in ("dependency_choices", "state_choices")}
     effect["fingerprint"] = digest(
-        [pinned, effect, dict(bound, deployed=stable(bound.get("deployed")))]
+        [pinned, impact, dict(bound, deployed=stable(bound.get("deployed")))]
     )
     return dict(
         **info, actor=grant.actor, action=action, args=args, bound=bound, effect=effect
