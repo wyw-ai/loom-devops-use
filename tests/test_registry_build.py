@@ -1,5 +1,6 @@
 """Local packaging tests. No network, credentials or sibling repositories required."""
 import hashlib
+import io
 import json
 import subprocess
 import sys
@@ -7,11 +8,13 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import yaml
 
-from catalog import build
+from catalog import build, registry_build
+from manager import registry_recipes
 
 
 class RegistryBuild(unittest.TestCase):
@@ -53,6 +56,58 @@ class RegistryBuild(unittest.TestCase):
         for release in releases:
             with zipfile.ZipFile(self.out / release["path"]) as z:
                 self.assertEqual(set(z.namelist()), {"app.yaml", "worker.py", "builds.py"})
+
+    def test_browser_plus_is_an_explicit_native_recipe(self):
+        recipe = build.APPS["browser-plus"]
+        self.assertEqual(
+            (recipe.repo, recipe.folder, recipe.worker, recipe.platforms),
+            ("loom-browser-plus", ".", "browser", ("linux",)),
+        )
+        args = SimpleNamespace(only="browser-plus", browser=False, repo=["loom-browser-plus"])
+        recipes = build.select_recipes(args, ["linux"], "linux", {})
+        self.assertEqual(set(recipes), {"browser-plus"})
+        self.assertEqual(
+            build.browser_archive_name("browser-plus", "linux"),
+            "browser-plus-linux-x64",
+        )
+
+    def test_bundled_registry_includes_browser_plus(self):
+        rows = registry_recipes.read(registry_recipes.BUNDLED)
+        self.assertIn(
+            "app/browser-plus",
+            rows["https://github.com/wyw-ai/loom-browser-plus"],
+        )
+
+    def test_root_recipe_reads_public_and_private_commit_archives(self):
+        commit = "a" * 40
+        task = dict(recipe="browser-plus", source="wyw-ai/loom-browser-plus", commit=commit,
+                    platforms=["linux"], publisher="fixture", version="1.0.0")
+
+        def package(src, platform, revision, name):
+            self.assertEqual((platform, revision, name), ("linux", commit, "browser-plus"))
+            self.assertEqual((src / "package.json").read_bytes(), b"{}")
+            self.assertEqual((src / "src/index.js").read_bytes(), b"entry")
+            return {"runtime/node": (b"node", 0o755), "index.js": (b"entry", 0o644),
+                    "checksums.txt": (b"", 0o644)}
+
+        for private in (False, True):
+            prefix = f"wyw-ai-loom-browser-plus-{commit[:7]}/" if private else f"loom-browser-plus-{commit}/"
+            archive = io.BytesIO()
+            with zipfile.ZipFile(archive, "w") as z:
+                z.comment = commit.encode()
+                z.writestr(prefix + "app.yaml", "app: {code: browser-plus}\nruntime: {command: [node, index.js]}")
+                z.writestr(prefix + "package.json", "{}")
+                z.writestr(prefix + "src/index.js", "entry")
+            data = archive.getvalue()
+            header = {}
+            if private:
+                header.update(archive_size=len(data), archive_sha256=hashlib.sha256(data).hexdigest())
+            with (self.subTest(private=private), patch.object(sys, "platform", "linux"),
+                  patch("urllib.request.urlopen", return_value=io.BytesIO(data)) as fetch,
+                  patch.object(build, "browser_files", side_effect=package) as native):
+                registry_build.execute(dict(task, **header), io.BytesIO(), io.BytesIO(data) if private else None)
+                native.assert_called_once()
+                self.assertEqual(fetch.call_count, 0 if private else 1)
 
     def test_documentation_is_explicit_and_read_from_the_pinned_tree(self):
         self.source("loom-oi-apps", {

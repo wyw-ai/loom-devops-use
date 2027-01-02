@@ -21,6 +21,12 @@
       ]
     },
     {
+      "repository": "https://github.com/wyw-ai/loom-browser-plus",
+      "packages": [
+        "app/browser-plus"
+      ]
+    },
+    {
       "repository": "https://github.com/wyw-ai/loom-chat",
       "packages": [
         "app/loom-chat",

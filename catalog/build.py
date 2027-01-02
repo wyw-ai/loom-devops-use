@@ -74,6 +74,7 @@ APPS = {name: App("loom-oi", "apps/" + name) for name in (
 APPS.update({
     "code-mode": App("loom-oi", "apps/code-mode", "rust"),
     "browser": App("loom-oi", "apps/browser", "browser"),
+    "browser-plus": App("loom-browser-plus", ".", "browser", platforms=("linux",)),
     "computer-use": App("loom-oi", "apps/computer-use", platforms=("windows",)),
     "obsidian": App("loom-oi", "apps/obsidian", "python", ("worker.py",)),
     "sql-use": App("loom-oi", "apps/sql-use", "python", ("worker.py",)),
@@ -280,29 +281,33 @@ def documentation_files(src, doc):
     return files
 
 
-def browser_files(src, platform, commit):
+def browser_archive_name(name, platform):
+    return f"{name}-{platform}-x64"
+
+
+def browser_files(src, platform, commit, name="browser"):
     """Run the upstream native package task including sandbox and license checks."""
     env = dict(os.environ, OI_SOURCE_COMMIT=commit)
     npm = "npm.cmd" if platform == "windows" else "npm"
     for cmd in (["ci", "--ignore-scripts", "--no-fund", "--no-audit"],
                 ["run", "install-browser"], ["run", "package"]):
         subprocess.run([npm, *cmd], check=True, cwd=src, env=env)
-    name = f"browser-{platform}-x64"
+    package_name = browser_archive_name(name, platform)
     files = {}
     if platform == "windows":
-        with zipfile.ZipFile(src / "dist" / (name + ".zip")) as z:
+        with zipfile.ZipFile(src / "dist" / (package_name + ".zip")) as z:
             for info in z.infolist():
                 if not info.is_dir():
-                    path = info.filename.removeprefix(name + "/")
+                    path = info.filename.removeprefix(package_name + "/")
                     files[path] = z.read(info), 0o755 if path.endswith(".exe") else 0o644
     else:
-        with tarfile.open(src / "dist" / (name + ".tar.gz")) as tar:
+        with tarfile.open(src / "dist" / (package_name + ".tar.gz")) as tar:
             for info in tar:
                 if info.isdir():
                     continue
                 if not info.isfile():
                     raise ValueError(f"Not a regular file in browser archive: {info.name}")
-                path = info.name.removeprefix(name + "/")
+                path = info.name.removeprefix(package_name + "/")
                 files[path] = tar.extractfile(info).read(), 0o755 if info.mode & 0o111 else 0o644
     if json.loads(files["release-lock.json"][0])["source_commit"] != commit:
         raise ValueError("Browser package provenance mismatch")
@@ -339,7 +344,7 @@ def package(src, name, recipe, platform, version, commit):
         module = src / "src" if name == "file-manager" else src
         files[worker] = native(module, recipe.worker, platform, src / "dist" / platform / worker), 0o755
     elif recipe.worker == "browser":
-        files = browser_files(src, platform, commit)
+        files = browser_files(src, platform, commit, name)
         command[0] = "./runtime/node" + suffix
         for arg in command:
             if arg.removeprefix("./") not in files:
@@ -507,13 +512,16 @@ def select_recipes(args, platforms, native_platform, exclusions):
         selected.update(KIT_CHILDREN)
     if "computer-use" in selected:
         selected.add("computer-use-linux")
-    if not args.browser and not (args.only and "browser" in selected):
-        selected.discard("browser")
-        exclusions["loom-oi/apps/browser"] = "Native Chromium build requires --browser and Node 24.13.0."
+    browser_apps = {key for key, app in APPS.items() if app.worker == "browser"}
+    if not args.browser and not (args.only and selected & browser_apps):
+        selected.difference_update(browser_apps)
+        for key in sorted(browser_apps):
+            app = APPS[key]
+            exclusions[f"{app.repo}/{app.folder}"] = "Native Chromium build requires --browser and Node 24.13.0."
     recipes = {name: app for name, app in APPS.items()
                if name in selected and (not args.repo or app.repo in args.repo)
                and any(p in app.platforms for p in platforms)}
-    if "browser" in recipes and native_platform not in platforms:
+    if any(app.worker == "browser" for app in recipes.values()) and native_platform not in platforms:
         raise ValueError("Browser must build on its native Windows or Linux runner")
     if "code-mode" in requested and native_platform != "windows" and "linux" not in platforms:
         raise ValueError("Windows Code Mode requires a native Windows MSVC runner")
@@ -583,7 +591,7 @@ def build_from_sources(args, work, recipes, sources, exclusions):
             if platform not in app.platforms:
                 continue
             if app.worker == "browser" and platform != native_platform:
-                exclusions["loom-oi/apps/browser/" + platform] = "Build with --browser on a native runner."
+                exclusions[f"{app.repo}/{app.folder}/{platform}"] = "Build with --browser on a native runner."
                 continue
             if key == "code-mode" and platform == "windows" and native_platform != "windows":
                 exclusions["loom-oi/apps/code-mode/windows"] = "Build on a native Windows MSVC runner."
