@@ -11,7 +11,7 @@ import psycopg
 from executor.jobs import drain, recover
 from manager.api import call
 from manager.state import Store, now
-from sdk.contract import Refusal, compact, loads, require
+from sdk.contract import Refusal, compact, digest, loads, require
 from sdk.manifest import snapshot
 
 
@@ -72,7 +72,7 @@ def recover_operation(db, operation_id):
         "cannot_recover",
     )
     old = db.get("deployment", job["deployment"], False)
-    if old and old["state"] == "removed":
+    if not old or old["state"] == "removed":
         old = None
     for key, prior in db.pending().items():
         if key != operation_id and (
@@ -82,11 +82,24 @@ def recover_operation(db, operation_id):
         ):
             require(False, "busy")
     bound = plan["bound"]["deployed"]
+    require(job["deployment"] == bound["deployment"], "cannot_recover")
+    # First installs have no previous release. Restoring a stopped target also
+    # needs the original site, since recovery must preserve its stopped state.
+    if bound["state"] in ("new", "stopped"):
+        site = db.site()
+        require("touched" in job and plan["site_hash"] == digest(site), "cannot_recover")
+        if bound["state"] == "new":
+            require(not old, "cannot_recover")
+        else:
+            require(old and old["state"] == "stopped" and old["release_id"] == bound["release_id"],
+                    "cannot_recover")
+        recover(db, site, job, old, bound, "manual_recovery")
+        return job
     require(
         old
         and old["deployment"] == bound["deployment"]
-        and old["release_id"] == bound["release_id"]
-        and old["state"] == "running",
+        and old["release_id"] == bound.get("release_id")
+        and old["state"] == bound["state"] == "running",
         "cannot_recover",
     )
     touched = job.get("touched")

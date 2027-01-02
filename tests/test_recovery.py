@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 import devops
-from sdk.contract import Refusal
+from sdk.contract import Refusal, digest
 
 
 class MemoryDB:
@@ -89,6 +89,34 @@ class Recovery(unittest.TestCase):
             devops.recover_operation(db, "op-1")
         recover.assert_called_once()
         self.assertEqual(recover.call_args.args[2], db.get("operation", "op-1"))
+
+    def test_interrupted_first_deploy_recovers_only_on_unchanged_site_without_a_replacement(self):
+        for checkpoint in (dict(touched=["app"]), dict(touched=[], preparing_resources=True)):
+            with self.subTest(checkpoint=checkpoint), patch.object(devops, "recover") as recover:
+                db = self.database(operation=checkpoint)
+                db.records["deployment"].clear()
+                plan = db.get("plan", "plan-1")
+                bound = dict(deployment="dep-1", state="new")
+                plan["bound"] = dict(deployed=bound)
+                plan["site_hash"] = digest(db.site())
+                job = devops.recover_operation(db, "op-1")
+                recover.assert_called_once_with(db, db.site(), job, None, bound, "manual_recovery")
+                db.site_value["changed"] = True
+                with self.assertRaises(Refusal):
+                    devops.recover_operation(db, "op-1")
+                db.site_value.clear()
+                db.put("deployment", "dep-1", self.deployment)
+                with self.assertRaises(Refusal):
+                    devops.recover_operation(db, "op-1")
+                recover.assert_called_once()
+
+    def test_interrupted_deploy_can_restore_a_stopped_target_on_unchanged_site(self):
+        self.bound["state"] = "stopped"
+        db = self.database(operation=dict(touched=["app"]), deployment=dict(state="stopped"))
+        db.get("plan", "plan-1")["site_hash"] = digest(db.site())
+        with patch.object(devops, "recover") as recover:
+            devops.recover_operation(db, "op-1")
+        recover.assert_called_once()
 
     def test_changed_target_or_other_pending_operation_cannot_recover(self):
         for changes in (
