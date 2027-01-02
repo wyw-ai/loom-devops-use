@@ -416,7 +416,8 @@ def run(root, stack, bins, app, consumer=None, local_ra=False, supervised=False)
                 result = record["runs"][-1]
                 assert result["session_id"] != consumer.original and result["session_id"] not in used
                 used.add(result["session_id"])
-                assert not consumer.ra.api("GET", "sessions/" + consumer.original)["selection"]
+                assert "selection" not in consumer.ra.api("GET", "sessions/" + consumer.original)
+                assert not consumer.admin("GET", "agents/musician")["default_selection"]
                 print("PASS automated Run for", record["key"], result["run_id"], result["oi_call"], flush=True)
 
         for version in (1, 2):
@@ -471,10 +472,10 @@ def run(root, stack, bins, app, consumer=None, local_ra=False, supervised=False)
     assert sent.count("install_app") == sent.count("publish_package") == 1
     check(1)
     if local_ra:
-        assert ra.api("GET", "sessions/" + sid)["selection"] == [
-            cmd("status", 1)["slot"]["choice"]
-        ]
-        assert not ra.api("GET", "sessions/" + untouched)["selection"]
+        agent = ra.api("GET", "agents/musician", token="admin-token")
+        assert agent["allowed_selection"] == [cmd("status", 1)["slot"]["choice"]]
+        assert agent["default_selection"] == []
+        assert all("selection" not in ra.api("GET", "sessions/" + s) for s in (sid, untouched))
     print(
         "PASS two lost responses reconciled, one registry write and one install",
         flush=True,

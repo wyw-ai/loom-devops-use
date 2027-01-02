@@ -201,23 +201,39 @@ class Supervision(unittest.TestCase):
         choice = dict(ref="one", actions=["echo"])
         slot = dict(member="one.echo", choice=choice, model_name="echo_use_echo", granted=True)
         agent = dict(
-            id="a", grants={}, tools=[], allowed_selection=[choice]
+            id="a", revision="1", grants={}, tools=[], allowed_selection=[choice]
         )
         self.config["ra"] = dict(agent="a", owner="qa")
         with (
-            patch.object(ra, "agent", return_value=agent),
+            patch.object(ra, "agent", return_value=agent) as read_agent,
             patch.object(ra, "api") as api,
         ):
             agent["allowed_selection"].append(dict(ref="other"))
             with self.assertRaisesRegex(Refusal, "isolated_agent_required"):
                 ra.start_check({}, slot, self.config)
-            api.assert_not_called()
             agent["allowed_selection"].pop()
-            api.side_effect = [
-                dict(id="old"),
-                dict(id="old", agent_id="a", selection=[dict(ref="other")]),
-            ]
+            for change in [dict(capability_mode="full"), dict(effective_default_selection=[dict(ref="other")])]:
+                with patch.dict(agent, change), self.assertRaisesRegex(Refusal, "isolated_agent_required"):
+                    ra.start_check({}, slot, self.config)
+            api.assert_not_called()
+            api.side_effect = [dict(id="new"), dict(id="new", agent_id="a")]
+            read_agent.side_effect = [agent, dict(agent, revision="2", allowed_selection=[dict(ref="other")])]
             with self.assertRaisesRegex(Refusal, "different_verification_scope"):
                 ra.start_check({}, slot, self.config)
             self.assertEqual(api.call_count, 2)
-            self.assertEqual(api.call_args_list[0].args[2], dict(agent_id="a", selection=[choice]))
+            self.assertEqual(api.call_args_list[0].args[2], dict(agent_id="a"))
+
+    def test_verification_uses_only_authorized_member_without_patching_defaults(self):
+        choice = dict(ref="one", actions=["echo"])
+        slot = dict(member="one.echo", choice=choice, model_name="echo_use_echo", granted=True)
+        agent = dict(id="a", revision="1", grants={}, tools=[], allowed_selection=[choice])
+        self.config["ra"] = dict(agent="a", owner="qa")
+        with patch.object(ra, "agent", return_value=agent), patch.object(ra, "api") as api:
+            api.side_effect = [dict(id="new"), dict(id="new", agent_id="a"), dict(id="e"),
+                               dict(id="d", event_id="e", session_id="new", run_id="r", status="processed")]
+            result = ra.start_check({"probe": {"input": {"value": 1}}}, slot, self.config)
+            self.assertEqual(result["run_id"], "r")
+            self.assertEqual(api.call_args_list[0].args[2], dict(agent_id="a"))
+            prompt = api.call_args_list[2].args[2]["content"]
+            self.assertIn("remote_agent_access", prompt)
+            self.assertEqual(json.loads(prompt.splitlines()[-1])["access"], choice)

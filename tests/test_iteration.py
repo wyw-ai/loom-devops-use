@@ -304,7 +304,7 @@ class Iteration(unittest.TestCase):
             with self.assertRaisesRegex(Refusal, "ra_binding_mismatch"):
                 ra.discover(self.config)
 
-    def test_grant_changes_only_selected_instance_action_and_session(self):
+    def test_grant_changes_only_agent_allowed_action_and_checks_session_owner(self):
         self.config["ra"] = dict(agent="tester", owner="qa", session="sid")
         choice = dict(ref="tools:one", actions=["echo"])
         tool = dict(id="tools.inst-speaker.echo", revision="v1", model_name="echo_use_echo")
@@ -314,28 +314,39 @@ class Iteration(unittest.TestCase):
         docs = {
             "agents/tester": dict(id="tester", owner="qa", revision="a", allowed_selection=original,
                                   default_selection=[other], tools=[dict(tool="clock")]),
-            "sessions/sid": dict(id="sid", agent_id="tester", revision="s", selection=original),
+            "sessions/sid": dict(id="sid", agent_id="tester", revision="s"),
         }
 
         def api(conf, path, data=None):
             doc = docs[path]
             if data:
                 self.assertEqual(data["expected_revision"], doc["revision"])
-                field = "selection" if path.startswith("sessions/") else "allowed_selection"
-                self.assertEqual(set(data), {"expected_revision", field})
-                doc.update({field: data[field], "revision": doc["revision"] + "1"})
+                self.assertEqual(path, "agents/tester")
+                keys = {"expected_revision", "allowed_selection"}
+                if doc["default_selection"] == updated:
+                    keys.add("default_selection")
+                self.assertEqual(set(data), keys)
+                doc.update({key: data[key] for key in keys if key != "expected_revision"})
+                doc["revision"] += "1"
             return doc
 
         slot, row = {}, {}
         with patch.object(ra, "discover", return_value=(tool, choice)), patch.object(ra, "api", api):
+            with patch.dict(docs["sessions/sid"], agent_id="other"), self.assertRaisesRegex(Refusal, "ra_session_changed"):
+                ra.grant(self.db, slot, row, self.config, lambda *a, **kw: None)
+            self.assertEqual(docs["agents/tester"]["allowed_selection"], original)
             ra.grant(self.db, slot, row, self.config, lambda *a, **kw: None)
             self.assertEqual(docs["agents/tester"]["allowed_selection"], updated)
-            self.assertEqual(docs["sessions/sid"]["selection"], updated)
+            self.assertEqual(docs["agents/tester"]["default_selection"], [other])
+            self.assertEqual(docs["sessions/sid"], dict(id="sid", agent_id="tester", revision="s"))
             self.assertEqual(row["grant_intent"]["choice"], choice)
             ra.revoke(slot, self.config)
             self.assertEqual(docs["agents/tester"]["allowed_selection"], original)
             self.assertEqual(docs["agents/tester"]["default_selection"], [other])
             self.assertEqual(docs["agents/tester"]["tools"], [dict(tool="clock")])
+            docs["agents/tester"].update(allowed_selection=updated, default_selection=updated)
+            ra.revoke(slot, self.config)
+            self.assertEqual(docs["agents/tester"]["default_selection"], original)
             docs["agents/tester"]["allowed_selection"] = [dict(ref=choice["ref"])]
             with self.assertRaisesRegex(Refusal, "ra_shared_grant"):
                 ra.revoke(slot, self.config)
@@ -384,7 +395,7 @@ class Iteration(unittest.TestCase):
                 allowed_selection=[choice],
             ),
             "sessions/sid": dict(
-                id="sid", agent_id="tester", selection=[choice]
+                id="sid", agent_id="tester"
             ),
             "runs/run": dict(
                 id="run",
@@ -392,6 +403,7 @@ class Iteration(unittest.TestCase):
                 agent_id="tester",
                 status="completed",
                 admitted_us=1000001,
+                selection=[choice],
             ),
             "runs/run/tool-calls": [refresh, proof],
         }
@@ -411,7 +423,8 @@ class Iteration(unittest.TestCase):
                 (refresh, dict(step=4)),
                 (docs["runs/run"], dict(admitted_us=999999)),
                 (docs["agents/tester"], dict(allowed_selection=[])),
-                (docs["sessions/sid"], dict(selection=[dict(ref="tools:one", actions=["read"])])),
+                (docs["sessions/sid"], dict(agent_id="other")),
+                (docs["runs/run"], dict(selection=[dict(ref="tools:one", actions=["read"])])),
             ]:
                 with patch.dict(obj, change), self.assertRaises(Refusal):
                     ra.verify(row, slot, self.config, "run")

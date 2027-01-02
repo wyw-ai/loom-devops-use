@@ -46,11 +46,15 @@ class Model(BaseHTTPRequestHandler):
         content = req["messages"][-1]["content"]
         self.server.prompts.append(content)
         msg = {"role": "assistant", "content": "done"}
-        if step == 0:
+        access = "remote_agent_access" in self.server.prompts[0]
+        refresh = 1 if access else 0
+        if step == 0 and access:
+            tool, args = "remote_agent_access", json.loads(content.splitlines()[-1])["access"]
+        elif step == refresh:
             tool, args = "refresh_context", {"scopes": ["tools"]}
-        elif step == 1:
+        elif step == refresh + 1:
             tool, args = "search_tools", {"query": "measure"}
-        elif step == 2 and "rhythm_use_measure" in content:
+        elif step == refresh + 2 and "rhythm_use_measure" in content:
             tool, args = (
                 "code_exec",
                 {
@@ -214,13 +218,16 @@ class Consumer:
             Instance(self.settings, home=self.root / "pod-b")
         )
 
-    def exercise(self, sid):
+    def exercise(self, sid, choice=None):
         self.model.prompts = []
         live = getattr(self.model, "live", False)
-        prompt = ("先刷新工具，再检索 measure。用已授权的节奏测量工具实际测量时间戳 "
+        prompt = ("刷新工具后检索 measure。用已授权的节奏测量工具实际测量时间戳 "
                   "[2,7,36,41] 的间隔、最大间隔和总时长。保留原参数，只测一次。"
-                  "如果缺少工具请说明，不要自己计算。")
-        rid = self.ra.send(sid, prompt if live else "Measure the rhythm")["run_id"]
+                  "如果缺少工具请说明，不要自己计算。" if live else "Measure the rhythm.")
+        if choice:
+            prompt = ("先用 remote_agent_access 启用 access 中已授权的动作。" + prompt
+                      + "\n" + json.dumps({"access": choice}))
+        rid = self.ra.send(sid, prompt)["run_id"]
         self.last_run = rid
         state = self.ra.wait(rid, ("failed", "completed", "waiting"), timeout=120 if live else 40)
         rows = self.ra.api("GET", f"runs/{rid}/tool-calls")
@@ -234,14 +241,14 @@ class Consumer:
         return [v for v in rows if v["tool_id"].endswith(".measure")]
 
     def use(self, revised=False):
-        assert not self.ra.api("GET", "sessions/" + self.original)["selection"]
+        assert "selection" not in self.ra.api("GET", "sessions/" + self.original)
         sid = self.ra.api(
-            "POST", "sessions", dict(agent_id="musician", selection=[self.choice])
+            "POST", "sessions", dict(agent_id="musician")
         )["id"]
         live = revised and os.getenv("ITERATION_REAL_PROBE") == "1" and not getattr(self, "live_done", False)
         self.model.live = live
         try:
-            matches = self.exercise(sid)
+            matches = self.exercise(sid, self.choice)
         finally:
             self.model.live = False
         if live:

@@ -211,4 +211,4 @@ python3 -B tests/run_iteration.py --lock "$DELIVERY/release.lock.json" \
   --first "$V1" --first-sha "$V1_SHA" --second "$V2" --second-sha "$V2_SHA"
 ~~~
 
-测试新建只含回环接口的一次性环境。DevOps 通过 OIC 计划和安装。RA 等待目录发现，仅为测试 Agent 授予 measure 成员。新 Session 刷新后通过 Code Mode、Core、OIS 和目标 OIC 执行。验证旧会话没有自动增加实例选择、OIC 重启、升级后新结果、回退后换 RA 目录重试、撤权后停止披露，最后停用并卸载。使用真实 PG、Redis、RA 和 OI。模型用预设请求保证断言可复现，授权由夹具中的测试管理员执行。此用例不会向真实站点授予安装或管理权。
+测试新建只含回环接口的一次性环境。DevOps 通过 OIC 计划和安装。RA 等待目录发现，仅为测试 Agent 授予 measure 成员。新 Run 启用已获准的动作并刷新工具后，通过 Code Mode、Core、OIS 和目标 OIC 执行。验证旧会话不保存权限、OIC 重启、升级后新结果、回退后换 RA 目录重试、撤权后停止披露，最后停用并卸载。使用真实 PG、Redis、RA 和 OI。模型用预设请求保证断言可复现，授权由夹具中的测试管理员执行。此用例不会向真实站点授予安装或管理权。

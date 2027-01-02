@@ -276,11 +276,11 @@ def new_session(access):
     selection = [dict(ref=row["ref"])]
     api(access, path, dict(allowed_selection=selection, default_selection=selection), "PATCH")
     sid = api(access, "sessions", dict(agent_id=agent))["id"]
-    tools = api(access, path + "/tools/preview", dict(session_id=sid))
+    tools = api(access, path + "/tools")
     external = [t for t in tools if t["source"] == "oi"]
     if len(external) != len(access["actions"]) or any(
             t["binding"]["instance_ref"] != access["instance_ref"] for t in external):
-        raise RuntimeError("Session must select exactly the DevOps OIApp")
+        raise RuntimeError("Agent must select exactly the DevOps OIApp")
     return dict(agent_id=agent, session_id=sid)
 
 
