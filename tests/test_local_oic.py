@@ -34,6 +34,7 @@ class LocalOIC(unittest.TestCase):
         self.lost = ""
         self.failed_run = False
         self.export_changes = False
+        self.instance_export_changes = False
         self.compatible = True
         self.preview_instances = False
         self.preview_revision = ""
@@ -105,6 +106,8 @@ class LocalOIC(unittest.TestCase):
                 self.view, out["installed"] = pkg, True
                 if self.export_changes:
                     self.view["exports"] = dict(instance_ref="registry", actions=["one", "two"])
+                if self.instance_export_changes:
+                    self.row["exports"] = dict(instance_ref="registry", actions=["one", "two"])
                 self.effects.append(cmd)
         elif cmd == "uninstall":
             self.assertIsNone(self.row)
@@ -254,6 +257,22 @@ class LocalOIC(unittest.TestCase):
         self.assertEqual(self.row["exports"], original)
         self.assertTrue(self.row["ready"] and self.row["registered"])
 
+    def test_failed_export_transition_keeps_previous_package_for_recovery(self):
+        self.action()
+        receipt, = Path(self.local["state_dir"]).glob("*.json")
+        self.preview_instances = True
+        self.instance_export_changes = True
+        new = self.release("2")
+        with self.assertRaisesRegex(Refusal, "unexpected_instance"):
+            self.action("apply", new)
+        packages = [item["digest"] for item in loads(receipt.read_bytes())["packages"]]
+        self.assertEqual(packages, [self.version, new])
+        self.instance_export_changes = False
+        self.action("apply", self.version)
+        self.assertTrue(self.row["ready"] and self.row["registered"])
+        packages = {item["digest"] for item in loads(receipt.read_bytes())["packages"]}
+        self.assertEqual(packages, {self.version, new})
+
     def test_incompatible_exports_fail_before_stop(self):
         self.action()
         self.compatible = False
@@ -352,7 +371,8 @@ class LocalOIC(unittest.TestCase):
         self.action(version=new)
         self.assertEqual(self.validated, [self.conf["releases"][self.version]])
         self.assertEqual(self.effects, ["stop", "upgrade", "start"])
-        self.assertEqual(loads(path.read_bytes())["packages"][0]["digest"], new)
+        packages = [item["digest"] for item in loads(path.read_bytes())["packages"]]
+        self.assertEqual(packages, [self.version, new])
         self.action(version=self.version)
         self.assertEqual(self.view["source"], self.conf["releases"][self.version])
 

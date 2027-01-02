@@ -10,8 +10,8 @@ import psycopg
 
 from executor.jobs import drain, recover
 from manager.api import call
-from manager.state import Store
-from sdk.contract import Refusal, compact, loads, require
+from manager.state import Store, now
+from sdk.contract import Refusal, compact, digest, loads, require
 from sdk.manifest import snapshot
 
 
@@ -60,6 +60,72 @@ def main():
         run(db, o)
     finally:
         db.close()
+
+
+def recover_operation(db, operation_id):
+    """Close or recover one uncertain mutation without widening its authority."""
+    job = db.get("operation", operation_id)
+    plan = db.get("plan", job["plan_ref"])
+    require(
+        job["status"] in ("unknown", "waiting", "running")
+        and job["action"] in ("publish", "deploy", "rollback"),
+        "cannot_recover",
+    )
+    old = db.get("deployment", job["deployment"], False)
+    if not old or old["state"] == "removed":
+        old = None
+    for key, prior in db.pending().items():
+        if key != operation_id and (
+            prior.get("network_change")
+            or prior.get("project") == job.get("project")
+            or prior.get("environment") == job.get("environment")
+        ):
+            require(False, "busy")
+    bound = plan["bound"]["deployed"]
+    require(job["deployment"] == bound["deployment"], "cannot_recover")
+    # First installs have no previous release. Restoring a stopped target also
+    # needs the original site, since recovery must preserve its stopped state.
+    if bound["state"] in ("new", "stopped"):
+        site = db.site()
+        require("touched" in job and plan["site_hash"] == digest(site), "cannot_recover")
+        if bound["state"] == "new":
+            require(not old, "cannot_recover")
+        else:
+            require(old and old["state"] == "stopped" and old["release_id"] == bound["release_id"],
+                    "cannot_recover")
+        recover(db, site, job, old, bound, "manual_recovery")
+        return job
+    require(
+        old
+        and old["deployment"] == bound["deployment"]
+        and old["release_id"] == bound.get("release_id")
+        and old["state"] == bound["state"] == "running",
+        "cannot_recover",
+    )
+    touched = job.get("touched")
+    if not touched:
+        require(
+            not job.get("preparing_resources")
+            and not any(step.get("step") in ("switching", "recovering", "recovered")
+                        for step in job.get("steps", [])),
+            "cannot_recover",
+        )
+        job.update(
+            status="failed",
+            finished=now(),
+            code=job.get("code", "provider_failed"),
+            recovery="not_started",
+            actual=old["release_id"],
+            health=old.get("health", "unknown"),
+        )
+        job["steps"].append(dict(at=now(), step="manual_resolution", touched=0))
+        db.put("operation", operation_id, job)
+        return job
+    # Observation refreshes and release-ledger growth change the site hash but do
+    # not change this deployment's authority. The target check above is the
+    # authority fence; recover still verifies and restores the prior release.
+    recover(db, db.site(), job, old, bound, "manual_recovery")
+    return job
 
 
 def run(db, o):
@@ -130,23 +196,7 @@ def run(db, o):
         return
     if o.command == "recover":
         with db.leader():
-            job = db.get("operation", o.args[0])
-            plan = db.get("plan", job["plan_ref"])
-            from sdk.contract import digest
-
-            require(
-                job["status"] in ("unknown", "waiting", "running")
-                and "touched" in job
-                and job["action"] in ("publish", "deploy", "rollback")
-                and plan["site_hash"] == digest(db.site()),
-                "cannot_recover",
-            )
-            old = db.get("deployment", job["deployment"], False)
-            if old and old["state"] == "removed":
-                old = None
-            recover(
-                db, db.site(), job, old, plan["bound"]["deployed"], "manual_recovery"
-            )
+            job = recover_operation(db, o.args[0])
             print(compact(job))
         return
     if o.command == "approve":

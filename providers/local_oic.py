@@ -153,6 +153,19 @@ def _save(path, record):
         Path(f.name).unlink(missing_ok=True)
 
 
+def _remember_package(record, package):
+    """Keep every package that can still identify this owned instance.
+
+    A failed switch may leave OIC on the previous package after the new package
+    has already been installed. Dropping the previous mapping at that point makes
+    the still-running old release impossible to adopt or roll back. The release
+    set is small and approved; retain its unique package receipts.
+    """
+    packages = record.setdefault("packages", [])
+    if package not in packages:
+        packages.append(package)
+
+
 def _transition_revision(row, settings, previous):
     """Only for ambiguous CLI failures. Reproduce OIC's deviceInstance JSON
     (instances.go) and hashValue (management.go). Any mismatch fails closed.
@@ -271,12 +284,12 @@ def _reconcile(conf, intent, package, digest, rollout):
             require(matches(pending["package"]) and row["autostart"]
                     and pending["exports"] == row.get("exports")
                     and pending["rollout"] == row.get("rollout"), "unexpected_instance")
-            record.update(revision=row["revision"], packages=[pending["package"]])
+            record["revision"] = row["revision"]
+            _remember_package(record, pending["package"])
             record.pop("pending_rollout")
             _save(path, record)
         match = next((item for item in record.get("packages", []) if matches(item)), None)
         require(match, "unexpected_package")
-        record["packages"] = [match]
         if not transition:
             require(record.get("revision") == (row["revision"] if row else None), "unexpected_instance")
         return match["digest"], row
@@ -430,7 +443,9 @@ def _reconcile(conf, intent, package, digest, rollout):
         if row and row["autostart"]:
             change("app", "stop", instance, running=False)
         record["binding"] = binding
-        record["packages"] = (record["packages"] if old else []) + [dict(digest=digest, sha256=sha)]
+        if not old:
+            record["packages"] = []
+        _remember_package(record, dict(digest=digest, sha256=sha))
         _save(path, record)
         result = call(*args, "--sha256", sha)
         require(result["installed"] and result["sha256"] == sha, "install_unverified")
