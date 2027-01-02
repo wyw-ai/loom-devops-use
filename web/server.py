@@ -3,9 +3,11 @@
 import hashlib
 import socket
 import threading
-from contextlib import closing, suppress
+from contextlib import closing, contextmanager, suppress
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import psycopg
 
@@ -17,7 +19,7 @@ from manager.state import Grant
 from manager.supervision import tick as supervise
 from providers import github_app, github_managed
 from sdk.contract import Refusal, compact, digest, fields, loads, require
-from web import sessions
+from web import loom_login, sessions
 from web.page import render
 
 
@@ -25,7 +27,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def send_result(self, status, data, mime="application/json", *, cookie=None):
+    def send_result(self, status, data, mime="application/json", *, cookie=None, location=None, clear_login=False):
         body = data if isinstance(data, bytes) else compact(data).encode()
         self.send_response(status)
         self.send_header("Content-Type", mime if mime == "application/octet-stream" else mime + "; charset=utf-8")
@@ -35,6 +37,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Artifact-SHA256", hashlib.sha256(body).hexdigest())
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if location:
+            self.send_header("Location", location)
+        if clear_login:
+            self.send_header("Set-Cookie", loom_login.cookie())
         if cookie:
             self.send_header("Set-Cookie", cookie)
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -46,6 +52,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_GET(self):
+        if self.path.partition("?")[0] in (loom_login.START, loom_login.CALLBACK):
+            return self.login()
         if self.path.startswith("/host-join/"):
             from manager.host_join import package
             if not self.server.connections.acquire(blocking=False):
@@ -64,11 +72,44 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_result(200, edge_control.runtime_source(), "application/octet-stream")
         if self.path == "/health":
             return self.health()
-        # Never consume a code on GET. The page cleans its URL and resumes
+        # Never consume a GitHub code on GET. The page cleans its URL and resumes
         # the same Strict-cookie browser session before the authenticated POST.
-        if self.path == "/" or self.path.partition("?")[0] == "/github/callback":
+        if self.path in ("/", "/?loom_login=failed") or self.path.partition("?")[0] == "/github/callback":
             return self.send_result(200, render().encode("utf-8"), "text/html")
         self.send_result(404, {})
+
+    @contextmanager
+    def login_store(self):
+        require(self.server.connections.acquire(blocking=False), "manager_busy")
+        try:
+            with closing(self.server.reopen()) as db:
+                yield db
+        finally:
+            self.server.connections.release()
+
+    def login(self):
+        cfg = self.server.loom_login
+        if not cfg or self.headers.get("Host", "").lower() != urlsplit(cfg["origin"]).netloc:
+            return self.send_result(404, {})
+        try:
+            if self.path == loom_login.START:
+                require(self.headers.get("Sec-Fetch-Site", "none") in ("same-origin", "none"))
+                with self.login_store() as db:
+                    location, setting = loom_login.begin(db, cfg)
+                return self.send_result(303, b"", location=location, cookie=setting)
+            path, _, query = self.path.partition("?")
+            require(path == loom_login.CALLBACK)
+            with self.login_store() as db:
+                code, verifier = loom_login.consume(db, cfg, self.headers, query)
+            # Never hold a database connection during a network round trip.
+            actor, identity = loom_login.exchange(cfg, code, verifier)
+            with self.login_store() as db:
+                _, setting = sessions.create(db, db.base_site(), self.headers,
+                                             cfg["origin"], actor, identity=identity)
+            return self.send_result(303, b"", location="/", cookie=setting, clear_login=True)
+        except (Refusal, ValueError, TypeError, KeyError, RecursionError,
+                HTTPException, OSError, psycopg.Error):
+            return self.send_result(303, b"", location="/?loom_login=failed", clear_login=True)
 
     def download(self):
         from manager.builds import download
@@ -79,7 +120,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with closing(self.server.reopen()) as db:
                 info, path = download(db, self.path[1:].split("/"),
-                                      lambda: sessions.authenticate(db, db.base_site(), self.headers))
+                                      lambda: sessions.authenticate(db, db.base_site(), self.headers,
+                                                                    self.server.loom_login))
         except (Refusal, OSError, ValueError):
             return self.send_result(404, {})
         except psycopg.Error:
@@ -169,9 +211,9 @@ class Handler(BaseHTTPRequestHandler):
                     site = db.base_site()
                     if req["action"] in sessions.ACTIONS:
                         result, cookie = sessions.handle(
-                            db, site, self.headers, req["action"], req["input"])
+                            db, site, self.headers, req["action"], req["input"], self.server.loom_login)
                         return self.send_result(200, result, cookie=cookie)
-                    actor = sessions.authenticate(db, site, self.headers)
+                    actor = sessions.authenticate(db, site, self.headers, self.server.loom_login)
                     if github_control:
                         require(not self.headers.get("Authorization"), "denied")
                         origin = sessions.origin(self.headers)
@@ -236,6 +278,7 @@ class ManagementServer(ThreadingHTTPServer):
 
 def server_at(db, port, *, bind="127.0.0.1"):
     server = ManagementServer((bind, port), Handler)
+    server.loom_login = loom_login.configuration()
     server.reopen = db.reopen
     # The manager runs from <release>/manager; the release label is the parent.
     server.release = Path.cwd().resolve().parent.name

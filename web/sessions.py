@@ -8,6 +8,7 @@ import secrets
 
 from manager.state import DATABASE_ENV, Grant, now
 from sdk.contract import compact, fields, require
+from web import loom_login
 
 ACTIONS = ("browser_login", "browser_resume", "browser_logout")
 KIND = "browser_session"
@@ -62,12 +63,13 @@ def _proof(site, key, record):
     # the cookie in the journal. Permission checks use live grants on every call.
     name = site["grants"][record["actor"]].get("token_env", "")
     require(name.upper() != DATABASE_ENV, "invalid_token_env")
-    data = compact([key, record["actor"], name, record["origin"],
-                    record["ref"], record["expires_at"]])
-    return hmac.new(os.environ[name].encode(), data.encode(), hashlib.sha256).hexdigest()
+    data = [key, record["actor"], name, record["origin"], record["ref"], record["expires_at"]]
+    if "identity" in record:
+        data.append(record["identity"])
+    return hmac.new(os.environ[name].encode(), compact(data).encode(), hashlib.sha256).hexdigest()
 
 
-def _current(db, site, headers):
+def _current(db, site, headers, login):
     source = origin(headers)
     key = _key(headers)
     record = db.get(KIND, key, False) if key else None
@@ -77,6 +79,8 @@ def _current(db, site, headers):
     name = grant.get("token_env", "")
     if (record["expires_at"] > now() and name and name.upper() != DATABASE_ENV
             and len(os.getenv(name, "")) >= 24
+            and ("identity" not in record or
+                 loom_login.mapped(login, source, record["identity"]) == record["actor"])
             and Grant(site, record["actor"]).has("actions", "discover")
             and hmac.compare_digest(record["proof"], _proof(site, key, record))):
         return record
@@ -89,46 +93,59 @@ def _discard(db, key):
                       (db.site_id, KIND, key))
 
 
-def authenticate(db, site, headers):
+def authenticate(db, site, headers, login=None):
     bearer = headers.get("Authorization", "")
     if bearer:
         require(not headers.get("X-Loom-Console"), "denied")
         return get_actor(site, bearer)
     require(headers.get("X-Loom-Console"), "denied")
-    current = _current(db, site, headers)
+    current = _current(db, site, headers, login)
     # A stale tab must not execute a prepared action as a different operator.
     require(current and headers["X-Loom-Console"] == current["ref"], "login_required")
     return current["actor"]
 
 
-def handle(db, site, headers, action, args):
+def create(db, site, headers, source, actor, *, remember=False, identity=None):
+    require(actor != "@local", "denied")
+    grant = Grant(site, actor)
+    grant.check("discover", {})
+    name = grant.data.get("token_env", "")
+    require(name and name.upper() != DATABASE_ENV and len(os.getenv(name, "")) >= 24, "denied")
+    lifetime = PERSISTENT if remember else TEMPORARY
+    value = secrets.token_hex(32)
+    key = hashlib.sha256(value.encode()).hexdigest()
+    record = dict(actor=actor, origin=source, ref=secrets.token_hex(16),
+                  expires_at=now() + lifetime * 1000)
+    if identity:
+        require(name.upper() != "LOOM_DEVOPS_LOCAL_AGENT", "denied")
+        record["identity"] = identity
+    record["proof"] = _proof(site, key, record)
+    with db.atomic():
+        _discard(db, _key(headers))
+        db.db.execute(
+            "DELETE FROM loom_devops.documents WHERE site_id=%s AND kind=%s "
+            "AND (data->>'expires_at')::bigint <= %s", (db.site_id, KIND, now()))
+        db.put(KIND, key, record)
+    return record, cookie(value, lifetime if remember else None)
+
+
+def handle(db, site, headers, action, args, login=None):
     source = origin(headers)
     if action == "browser_login":
         fields(args, "remember")
         require(isinstance(args["remember"], bool))
         actor = get_actor(site, headers.get("Authorization", ""))
-        Grant(site, actor).check("discover", {})
-        lifetime = PERSISTENT if args["remember"] else TEMPORARY
-        value = secrets.token_hex(32)
-        key = hashlib.sha256(value.encode()).hexdigest()
-        record = dict(actor=actor, origin=source, ref=secrets.token_hex(16),
-                      expires_at=now() + lifetime * 1000)
-        record["proof"] = _proof(site, key, record)
-        with db.atomic():
-            _discard(db, _key(headers))
-            db.db.execute(
-                "DELETE FROM loom_devops.documents WHERE site_id=%s AND kind=%s "
-                "AND (data->>'expires_at')::bigint <= %s", (db.site_id, KIND, now()))
-            db.put(KIND, key, record)
-        setting = cookie(value, lifetime if args["remember"] else None)
+        record, setting = create(db, site, headers, source, actor, remember=args["remember"])
     else:
         fields(args)
-        record = _current(db, site, headers)
+        record = _current(db, site, headers, login)
         if action == "browser_logout":
             require(not record or headers["X-Loom-Console"] == record["ref"], "login_required")
             _discard(db, _key(headers))
             return dict(authenticated=False), cookie("", 0)
         if not record:
-            return dict(authenticated=False), None
+            return dict(authenticated=False, loom_login=bool(login and login["origin"] == source)), None
         setting = None
-    return dict(authenticated=True, ref=record["ref"], expires_at=record["expires_at"]), setting
+    return dict(authenticated=True, ref=record["ref"], expires_at=record["expires_at"],
+                actor=record["actor"], identity=record.get("identity"),
+                loom_login=bool(login and login["origin"] == source)), setting

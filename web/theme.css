@@ -68,6 +68,9 @@ a:hover{text-decoration:underline}
 #login{width:min(432px,100%);border-radius:27px;padding:0 40px 34px;border:1px solid var(--line);background:var(--paper);box-shadow:0 4px 14px #36348106,0 20px 75px #40378e10;overflow:hidden}
 .splash{width:calc(100% + 80px);margin:0 -40px 1px;padding:22px 0 0;background:linear-gradient(170deg,var(--lavender),transparent 92%);display:block}
 #login h1{text-align:center;font-weight:650}
+#loomLogin{display:flex;justify-content:center;align-items:center;gap:8px;margin:0 0 20px;min-height:43px;color:var(--purple);font-size:14px;font-weight:570}
+#loomLogin:hover{background:var(--soft);text-decoration:none}
+#loomError{margin-bottom:16px;color:var(--red)}
 .site,.hint{justify-content:center}
 .site{margin:7px auto 33px}
 .site .ico,.hint .ico{width:15px;height:15px}

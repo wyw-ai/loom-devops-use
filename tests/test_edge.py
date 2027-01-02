@@ -45,6 +45,10 @@ class Backend(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             return self.reply(200, dict(status="ok", worker=self.server.worker))
+        if self.path.startswith("/api/loom-login/"):
+            self.server.seen.append((self.path, dict(self.headers)))
+            if self.server.outcome == "drop":
+                return
         self.reply(200, dict(id=self.server.server_port))
 
     def do_POST(self):
@@ -205,6 +209,13 @@ class TestEdge(unittest.TestCase):
                 reply.read()
         self.assertEqual([row[1]["Authorization"] for row in self.a.seen + self.b.seen],
                          ["Bearer test", "Bearer test"])
+
+    def test_lost_login_callback_is_not_replayed(self):
+        self.a.outcome = "drop"
+        path = "/api/loom-login/callback?code=test&state=test"
+        self.assertEqual(self.fetch(path=path)[0], 502)
+        self.assertEqual([p for p, _ in self.a.seen], [path])
+        self.assertEqual(self.b.seen, [])
 
     def test_join_paths_are_narrow_and_callbacks_never_replay(self):
         for path in ("/host-join/claim", "/host-join/op/../file", "/host-join/op/t?x",

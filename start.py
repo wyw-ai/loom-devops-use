@@ -209,6 +209,7 @@ def interpreter(home, offline):
     env = dict(os.environ, TEMP=str(tmp), TMP=str(tmp), TMPDIR=str(tmp),
                PIP_CACHE_DIR=str(home / "pip-cache"), PIP_DISABLE_PIP_VERSION_CHECK="1")
     env.pop(EXTERNAL, None)
+    env.pop("LOOM_LOGIN_JSON", None)
     flags = ["--no-index"] if offline else []
     if env.get("LOOM_DEVOPS_WHEELS"):
         flags += ["--find-links", str(Path(env["LOOM_DEVOPS_WHEELS"]).resolve())]
@@ -348,8 +349,9 @@ def up(home, args):
             "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "SYSTEMDRIVE", "COMSPEC", "PATHEXT")}
         if cfg["external"]:
             env[EXTERNAL] = os.environ[EXTERNAL]
-        if os.getenv("LOOM_GITHUB_BINDINGS_FILE"):
-            env["LOOM_GITHUB_BINDINGS_FILE"] = os.environ["LOOM_GITHUB_BINDINGS_FILE"]
+        for key in ("LOOM_GITHUB_BINDINGS_FILE", "LOOM_LOGIN_JSON"):
+            if os.getenv(key):
+                env[key] = os.environ[key]
         spawn = (dict(creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
                  if os.name == "nt" else dict(start_new_session=True))
         proc = subprocess.Popen([exe, "-I", "-B", ROOT / "manager/local_site.py", home, instance],

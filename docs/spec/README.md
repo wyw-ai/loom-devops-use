@@ -6,6 +6,7 @@
 
 | 要解决的问题 | 阅读位置 |
 | --- | --- |
+| 如何同时保留独立登录和 Loom Login，区分用户与 Agent 的权限 | [身份与授权](architecture/console.md#loom-login) · [登录验收](goals/acceptance.md#loom-login) |
 | 如何识别已有主机和部署、接管 OIS 设备并在原会话中继续扩容 | [主机目标](goals/acceptance.md#hosts) · [设备、执行器和接入任务](reference/hosts.md) |
 | 标准 OI 如何添加 RA、复用已有环境，怎样安装应用、工具包和套件 | [验收目标](goals/acceptance.md#app-center) · [操作流程与混合安装](reference/app-center.md) · [节点与来源](reference/store-nodes.md) · [官方目录](https://github.com/wyw-ai/loom-app-center) |
 | 如何发现构建节点、构建桌面软件并分发文件 | [交付目标](goals/acceptance.md#build-use) · [节点、执行与制品](architecture/builds.md) · [Agent 与管理台](reference/actions.md#build-use) · [四个交付场景验收记录](../lifecycle-verification.md) |

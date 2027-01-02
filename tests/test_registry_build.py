@@ -43,6 +43,20 @@ class RegistryBuild(unittest.TestCase):
                     "--publisher", "fixture", *args])
         return json.loads((self.out / "manifest.json").read_bytes())["releases"]
 
+    def test_memory_use_ships_actor_and_opportunity_queries(self):
+        files = {"app.yaml": "app: {code: memory-use}\nruntime: {command: [python, -B, memory_use.py]}",
+                 "memory_use.py": "from memorylib import actors, opportunities",
+                 "memorylib/schema.sql": "SELECT 1;", "memorylib/private.py": "private"}
+        files.update({f"memorylib/{module}.py": "pass" for module in build.MEMORY_LIB})
+        self.source("loom-memory", files)
+        releases = self.catalog("--only", "memory-use")
+        self.assertCountEqual([r["manifest"]["platform"] for r in releases], ["linux", "windows"])
+        for release in releases:
+            with zipfile.ZipFile(self.out / release["path"]) as z:
+                self.assertIn("memorylib/actors.py", z.namelist())
+                self.assertIn("memorylib/opportunities.py", z.namelist())
+                self.assertNotIn("memorylib/private.py", z.namelist())
+
     def test_build_use_ships_without_node_recipes_or_artifacts(self):
         self.source("loom-oi-apps", {
             "apps/build-use/app.yaml": "app: {code: build-use}\nruntime: {command: [python, -B, worker.py]}",

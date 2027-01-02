@@ -299,6 +299,8 @@ $('theme').onclick=()=>{
   $('theme').replaceChildren(svg(dark?'sun':'moon'));
 };
 function signout(initial=false){
+  $('loginActor').textContent=$('loginActor').title=$('loginGrant').textContent='';
+  $('loomError').hidden=true;
   if(!initial||!githubReturn)clearGithubDraft();
   clearTimeout(expiryTimer);clearTimeout(poll);
   epoch++;revision++;panel++;formVersion++;loginRef='';env='';currentRoute='';page='project';
@@ -357,11 +359,21 @@ async function connect(resume=false){
     if(!resume&&!credential)throw Error('请填写管理凭据');
     const auth=resume?await call('browser_resume',{}):
       await call('browser_login',{remember:$('remember').checked},credential);
+    $('loomLogin').hidden=!auth.loom_login;
+    if(location.search==='?loom_login=failed'){
+      history.replaceState(null,'','/');
+      $('loomError').hidden=false;
+    }
     if(!auth.authenticated){
       if(githubReturn)notice('管理台登录已过期。登录后请到「设置」重新绑定 GitHub App。',true);
       return;
     }
     loginRef=auth.ref;
+    const user=auth.identity;
+    $('loginActor').textContent=user?user.name:(auth.actor||'站点已连接');
+    $('loginActor').title=user?`${user.name} · ${user.actor.issuer} · ${user.actor.subject} → ${auth.actor}`:auth.actor||'';
+    $('loginGrant').hidden=!user;
+    $('loginGrant').textContent=user?`${user.actor.subject} → ${auth.actor}`:'';
     if(!resume)sessionChanges?.postMessage({login:loginRef});
     scheduleExpiry(auth.expires_at);
     if(resume&&githubReturn?.input){
