@@ -17,6 +17,8 @@
     <svg class="splash" aria-hidden="true" viewBox="0 0 440 192"><use href="#island"/></svg>
     <h1>连接管理台</h1>
     <div class="site"><i data-icon="link"></i><span class="host"></span></div>
+    <a id="loomLogin" class="normal" href="/api/loom-login/start" hidden><i data-icon="shield"></i>使用 Loom 登录</a>
+    <p id="loomError" role="alert" hidden>Loom 登录未成功。请重新登录，或请管理员检查本站授权。</p>
     <label for="credential">管理凭据</label>
     <div class="entry"><i data-icon="key"></i><input id="credential" type="password" required placeholder="输入站点签发的凭据" autocomplete="off" spellcheck="false"></div>
     <label class="remember"><input id="remember" type="checkbox" checked>在此浏览器保持登录 30 天</label>
@@ -40,7 +42,7 @@
       <button data-page="edge"><i data-icon="flow"></i>网关管理</button>
     </nav>
     <button id="settings" aria-haspopup="dialog"><i data-icon="settings"></i>设置</button>
-    <div class="site-info"><div class="dot"></div><div>站点已连接<small class="host"></small></div><button class="icon" id="logout" title="退出登录" aria-label="退出登录"><i data-icon="logout"></i></button></div>
+    <div class="site-info"><div class="dot"></div><div><span class="clip" id="loginActor"></span><small class="clip" id="loginGrant" hidden></small><small class="host"></small></div><button class="icon" id="logout" title="退出登录" aria-label="退出登录"><i data-icon="logout"></i></button></div>
   </aside>
   <main>
     <header class="top">

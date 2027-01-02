@@ -17,7 +17,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Callable
 
-from host.edge import POST_PATHS, file_request, stream_file
+from host.edge import POST_PATHS, file_request, public_get, stream_file
 
 
 def _digest(value):
@@ -81,9 +81,7 @@ class _Proxy(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if (self.path not in ("/", "/health", "/edge/runtime.py")
-                and self.path.partition("?")[0] != "/github/callback"
-                and not file_request("GET", self.path)):
+        if not public_get(self.path):
             return self.send_error(404)
         self.forward()
 

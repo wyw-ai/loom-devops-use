@@ -29,6 +29,16 @@ READS = {"browser_resume", "discover", "status", "inspect", "options", "get_oper
          "interaction.history"}
 
 
+def login_request(path):
+    return path == "/api/loom-login/start" or path.partition("?")[0] == "/api/loom-login/callback"
+
+
+def public_get(path):
+    return (path in ("/", "/health", "/edge/runtime.py", "/?loom_login=failed")
+            or path.partition("?")[0] == "/github/callback"
+            or login_request(path) or file_request("GET", path))
+
+
 def file_request(method, path):
     if method == "GET" and HOST_PACKAGE.fullmatch(path):
         return True
@@ -163,9 +173,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if (self.path not in ("/", "/health", "/edge/runtime.py")
-                and self.path.partition("?")[0] != "/github/callback"
-                and not file_request("GET", self.path)):
+        if not public_get(self.path):
             return self.send_error(404)
         self.forward()
 
@@ -191,7 +199,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(404)
         # Only the management API uses the action envelope. Never replay a
         # delivered enrollment, finish or heartbeat on another replica.
-        retry = not post or download or (self.path == "/v1/call" and read_only(body))
+        # Login GETs create or consume single-use state. A lost response must
+        # not repeat an exchange on a second Manager.
+        login = not post and login_request(self.path)
+        retry = not login and (not post or download or (self.path == "/v1/call" and read_only(body)))
         choices = self.server.candidates()
         busy_retries = 0
         for index, (name, entry) in enumerate(choices):
@@ -231,6 +242,8 @@ class Handler(BaseHTTPRequestHandler):
             with suppress(ConnectionError, TimeoutError):
                 self.send_response_only(reply.status)
                 self.send_header("X-DevOps-Upstream", name)
+                if login and reply.status == 303 and "Location" in reply.headers:
+                    self.send_header("Location", reply.getheader("Location"))
                 for key in RESPONSE_HEADERS:
                     for value in reply.headers.get_all(key, ()):
                         self.send_header(key, value)

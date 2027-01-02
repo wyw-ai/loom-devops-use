@@ -163,6 +163,7 @@ def build(output):
         "web/fonts/inter.woff2",
         "web/fonts/inter-OFL.txt",
         "web/server.py",
+        "web/loom_login.py",
         "web/sessions.py",
         "sdk/manifest.py",
         "sdk/applications.py",
