@@ -138,7 +138,8 @@ def _extract(archive, prefix, dest, paths):
             if info.is_dir():
                 continue
             name = info.filename[len(prefix):]
-            if not any(name == p or name.startswith(p + "/") for p in paths):
+            # A literal "." selects the repository root, just as in git archive.
+            if "." not in paths and not any(name == p or name.startswith(p + "/") for p in paths):
                 continue
             parts = PurePosixPath(name).parts
             check(parts and all(p not in ("", ".", "..") for p in parts)
