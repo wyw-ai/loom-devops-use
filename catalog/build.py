@@ -62,8 +62,8 @@ EVAL_FILES = (
 )
 LINUX = ("linux",)
 SDK = "shared/protocol/python/oiapp.py"
-MEMORY_LIB = ("__init__", "coverage", "experience", "maintenance", "match", "policy", "query",
-              "recall", "retention", "routes", "semantic", "spontaneous", "store", "types")
+MEMORY_LIB = ("__init__", "actors", "coverage", "experience", "maintenance", "match", "opportunities",
+              "policy", "query", "recall", "retention", "routes", "semantic", "spontaneous", "store", "types")
 
 
 # Explicit recipes only. A new app.yaml or a newly tracked config/fixture must
